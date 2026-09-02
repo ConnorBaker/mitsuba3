@@ -773,6 +773,12 @@ template <typename T> static T relative_grad(const T &x) {
 MI_VARIANT Spectrum Scene<Float, Spectrum>::ray_test_tr(
     const Ray3f &ray, uint32_t ray_flags, Mask coherent, UInt32 ray_mask,
     Mask active) const {
+    return ray_test_tr_limited(ray, ray_flags, coherent, ray_mask, active, -1);
+}
+
+MI_VARIANT Spectrum Scene<Float, Spectrum>::ray_test_tr_limited(
+    const Ray3f &ray, uint32_t ray_flags, Mask coherent, UInt32 ray_mask,
+    Mask active, int max_null) const {
     MI_MASKED_FUNCTION(ProfilerPhase::RayTest, active);
 
     // Without null shapes, this is an ordinary occlusion query. Otherwise,
@@ -803,7 +809,7 @@ MI_VARIANT Spectrum Scene<Float, Spectrum>::ray_test_tr(
 
     if (dr::any_or<true>(unresolved))
         tr *= null_walk(ray, ray_flags, ray_mask & (uint32_t) RayMask::Null,
-                        /* stop_at_surface = */ false, unresolved).second;
+                        /* stop_at_surface = */ false, unresolved, max_null).second;
 
     return tr;
 }
@@ -826,7 +832,7 @@ Scene<Float, Spectrum>::ray_intersect_tr(const Ray3f &ray, uint32_t ray_flags,
 MI_VARIANT std::pair<typename Scene<Float, Spectrum>::PreliminaryIntersection3f, Spectrum>
 Scene<Float, Spectrum>::null_walk(const Ray3f &ray, uint32_t ray_flags,
                                   UInt32 ray_mask, bool stop_at_surface,
-                                  Mask active) const {
+                                  Mask active, int max_null) const {
     // Copy shape differentiation bits from the caller, and compute the
     // default intersection fields
     uint32_t flags = (ray_flags & ((uint32_t) RayFlags::FollowShape |
@@ -842,14 +848,15 @@ Scene<Float, Spectrum>::null_walk(const Ray3f &ray, uint32_t ray_flags,
         PreliminaryIntersection3f pi; //< Last query result, 't' measured from 'ray.o'
         UInt32 mask;                  //< Ray mask of the queries
         Mask active;                  //< Lanes that are still walking
-        DRJIT_STRUCT(LoopState, ray, o, t, tr, rel, pi, mask, active)
+        UInt32 crossings = 0u;
+        DRJIT_STRUCT(LoopState, ray, o, t, tr, rel, pi, mask, active, crossings)
     } ls = { ray, dr::detach(ray.o), 0.f, Spectrum(1.f),
              UnpolarizedSpectrum(0.f), dr::zeros<PreliminaryIntersection3f>(),
              ray_mask, active };
 
     dr::tie(ls) = dr::while_loop(dr::make_tuple(ls),
         [](const LoopState &ls) { return ls.active; },
-        [this, flags, stop_at_surface](LoopState &ls) {
+        [this, flags, stop_at_surface, max_null](LoopState &ls) {
             Ray3f query = dr::detach(ls.ray);
             query.o = ls.o;
             query.maxt -= ls.t;
@@ -865,6 +872,17 @@ Scene<Float, Spectrum>::null_walk(const Ray3f &ray, uint32_t ray_flags,
 
             if (dr::none_or<false>(ls.active))
                 return;
+
+            // A shadow segment may pass exactly max_null panes. Beyond
+            // that the remaining light is blocked in the affected lanes.
+            if (max_null >= 0) {
+                Mask exceeded = ls.active && ls.crossings >= (uint32_t) max_null;
+                dr::masked(ls.tr, exceeded) = dr::zeros<Spectrum>();
+                ls.active &= !exceeded;
+                if (dr::none_or<false>(ls.active))
+                    return;
+                ls.crossings += dr::select(ls.active, 1u, 0u);
+            }
 
             // Evaluating the crossing along the input ray attaches it
             // according to 'flags'

@@ -23,6 +23,15 @@ Path tracer (:monosp:`path`)
      visible light sources. 2 will lead to single-bounce (direct-only)
      illumination, and so on. (Default: -1)
 
+ * - transparent_max_depth
+   - |int|
+   - Optional budget for null crossings, separate from the number of
+     scattering vertices. The default (-1) allows unlimited crossings.
+
+ * - blur_glossy
+   - |float|
+   - Cycles-style roughness floor after scattering. Zero disables it.
+
  * - rr_depth
    - |int|
    - Specifies the path depth, at which the implementation will begin to use
@@ -97,7 +106,21 @@ public:
                    m_clamp_direct, m_clamp_indirect, clamp_contribution)
     MI_IMPORT_TYPES(Scene, Sampler, Medium, Emitter, EmitterPtr, BSDF, BSDFPtr)
 
-    PathIntegrator(const Properties &props) : Base(props) { }
+    PathIntegrator(const Properties &props) : Base(props) {
+        m_transparent_max_depth = props.get<int>("transparent_max_depth", -1);
+        if (m_transparent_max_depth < -1)
+            Throw("transparent_max_depth must be non-negative or -1.");
+
+        ScalarFloat blur = props.get<ScalarFloat>("blur_glossy", 0.f);
+        if (blur < 0.f)
+            Throw("blur_glossy must be non-negative.");
+        m_filter_glossy = blur == 0.f ? 0.f : 1.f / blur;
+        for (const char *key : { "diffuse_max_depth", "glossy_max_depth",
+                                 "transmission_max_depth" })
+            if (props.has_property(key))
+                Throw("Unsupported per-lobe limit '%s'. Set the per-lobe "
+                      "limits to max_bounces in the source scene.", key);
+    }
 
     std::pair<Spectrum, Bool> sample(const Scene *scene,
                                      Sampler *sampler,
@@ -149,9 +172,13 @@ public:
             Vertex vertex;
             Bool active;
             Sampler* sampler;
+            UInt32 null_depth = 0u;
+            Bool stop_next = false;
+            Float min_ray_pdf = dr::Infinity<Float>;
 
             DRJIT_STRUCT(LoopState, ray, pi, throughput, result, eta,
-                         valid_ray, vertex, active, sampler)
+                         valid_ray, vertex, active, sampler, null_depth,
+                         stop_next, min_ray_pdf)
         } ls = {
             ray,
             pi,
@@ -181,6 +208,13 @@ public:
             // Fill out all information of the interaction
             SurfaceInteraction3f si = scene->compute_surface_interaction(
                 ls.ray, ls.pi, +RayFlags::Default);
+
+            // The first scattering vertex is untouched. Null events leave
+            // the PDF bound and previous MIS vertex unchanged.
+            if (m_filter_glossy != 0.f) {
+                Float pdf = m_filter_glossy * ls.min_ray_pdf;
+                si.min_alpha = .5f * dr::safe_sqrt(1.f - pdf);
+            }
 
             // ---------------------- Direct emission ----------------------
 
@@ -219,7 +253,7 @@ public:
             Bool depth_ok  = ls.vertex.depth + 1 < m_max_depth,
                  can_cross = has_null ? has_flag(bsdf_flags, BSDFFlags::Null)
                                       : Mask(false),
-                 active_next = si.is_valid() && (depth_ok || can_cross);
+                 active_next = si.is_valid() && !ls.stop_next && (depth_ok || can_cross);
 
             if (dr::none_or<false>(active_next)) {
                 ls.active = false;
@@ -239,9 +273,17 @@ public:
             if (dr::any_or<true>(active_em)) {
                 // Sample the emitter. The sample is detached, and its weight
                 // is attached to the emitter and to the motion of 'si'.
+                bool limited = has_null && m_transparent_max_depth >= 0;
                 std::tie(ds, em_weight) = scene->sample_emitter_direction(
-                    si, ls.sampler->next_2d(), true, active_em);
+                    si, ls.sampler->next_2d(), !limited, active_em);
                 active_em &= (ds.pdf != 0.f);
+                if (limited && dr::any_or<true>(active_em)) {
+                    Spectrum tr = scene->ray_test_tr_limited(
+                        si.spawn_ray_to(ds), +RayFlags::Default, false,
+                        +RayMask::Secondary, active_em, m_transparent_max_depth);
+                    active_em &= dr::any(unpolarized_spectrum(tr) != 0.f);
+                    em_weight *= tr;
+                }
 
                 wo = si.to_local(ds.d);
             }
@@ -301,6 +343,18 @@ public:
             ls.throughput *= bsdf_weight;
             ls.eta *= bsdf_sample.eta;
 
+            // At the limit collect emission on the far side of the pane,
+            // then stop before the next scattering event.
+            if (has_null && m_transparent_max_depth >= 0) {
+                Mask crossing = active_next && !scattered;
+                ls.null_depth += dr::select(crossing, 1u, 0u);
+                ls.stop_next |= crossing &&
+                                ls.null_depth >= (uint32_t) m_transparent_max_depth;
+            }
+            if (m_filter_glossy != 0.f)
+                dr::masked(ls.min_ray_pdf, scattered && active_next) =
+                    dr::minimum(ls.min_ray_pdf, bsdf_sample.pdf);
+
             ls.valid_ray |= scattered && si.is_valid();
             dr::masked(ls.vertex, scattered) = Vertex{
                 Interaction3f(si), bsdf_sample.pdf,
@@ -350,6 +404,9 @@ public:
             "  clamp_indirect = %f\n"
             "]", m_max_depth, m_rr_depth, m_clamp_direct, m_clamp_indirect);
     }
+
+    int m_transparent_max_depth = -1;
+    ScalarFloat m_filter_glossy = 0.f;
 
     /// Compute a multiple importance sampling weight using the power heuristic
     Float mis_weight(Float pdf_a, Float pdf_b) const {

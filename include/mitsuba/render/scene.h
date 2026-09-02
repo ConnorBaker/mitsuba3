@@ -260,6 +260,11 @@ public:
                          UInt32 ray_mask = (uint32_t) RayMask::Secondary,
                          Mask active = true) const;
 
+    /// As ray_test_tr, with an optional limit on transparent crossings.
+    Spectrum ray_test_tr_limited(const Ray3f &ray, uint32_t ray_flags,
+                                 Mask coherent, UInt32 ray_mask, Mask active,
+                                 int max_null) const;
+
     /**
      * Ray intersection that passes through surfaces with null transmission
      *
@@ -742,7 +747,7 @@ protected:
               uint32_t ray_flags,
               UInt32 ray_mask,
               bool stop_at_surface,
-              Mask active) const;
+              Mask active, int max_null = -1) const;
 
     /// Repack the per-instance transform records (see below)
     void update_instance_transforms();
