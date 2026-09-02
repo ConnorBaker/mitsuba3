@@ -234,16 +234,16 @@ public:
     /// Microfacet distribution matching the roughness at the surface position
     MicrofacetDistribution distribution(const SurfaceInteraction3f &si,
                                         Mask active) const {
-        if (m_uniform_alpha)
-            return m_distr;
-
-        Float alpha_u = m_alpha_u->eval_1(si, active);
+        // The material can be uniform while the path-dependent lower bound
+        // varies between lanes. Sampling, evaluation and PDF use this helper.
+        Float alpha_u = filter_glossy_alpha(
+            m_uniform_alpha ? m_distr.alpha_u() : m_alpha_u->eval_1(si, active), si);
         if (m_alpha_u == m_alpha_v)
             return MicrofacetDistribution(m_type, alpha_u, m_sample_visible);
 
-        return MicrofacetDistribution(m_type, alpha_u,
-                                      m_alpha_v->eval_1(si, active),
-                                      m_sample_visible);
+        Float alpha_v = filter_glossy_alpha(
+            m_uniform_alpha ? m_distr.alpha_v() : m_alpha_v->eval_1(si, active), si);
+        return MicrofacetDistribution(m_type, alpha_u, alpha_v, m_sample_visible);
     }
 
     void traverse(TraversalCallback *cb) override {
@@ -288,6 +288,12 @@ public:
         bs.eta = 1.f;
         bs.sampled_component = 0;
         bs.sampled_type = +BSDFFlags::GlossyReflection;
+
+        /* Report the lobe's squared roughness so an integrator can widen the ray
+           differential after this bounce (Cycles'
+           `bsdf_get_specular_roughness_squared` -> `bsdf_widen_dD`). Without it a
+           texture footprint is meaningless past the camera hit. */
+        bs.sampled_roughness_squared = distr.alpha_u() * distr.alpha_v();
 
         // Ensure that this is a valid sample
         active &= (bs.pdf != 0.f) && Frame3f::cos_theta(bs.wo) > 0.f;

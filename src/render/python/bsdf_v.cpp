@@ -29,9 +29,11 @@ MI_PY_EXPORT(BSDFSample) {
         .def_rw("sampled_component", &BSDFSample3f::sampled_component, D(BSDFSample3, sampled_component))
         .def("is_delta", &BSDFSample3f::is_delta, D(BSDFSample3, is_delta))
         .def("is_null", &BSDFSample3f::is_null, D(BSDFSample3, is_null))
+        .def_rw("sampled_roughness_squared", &BSDFSample3f::sampled_roughness_squared, D(BSDFSample3, sampled_roughness_squared))
         .def_repr(BSDFSample3f);
 
-    MI_PY_DRJIT_STRUCT(bs, BSDFSample3f, wo, pdf, eta, sampled_type, sampled_component);
+    MI_PY_DRJIT_STRUCT(bs, BSDFSample3f, wo, pdf, eta, sampled_type, sampled_component,
+                       sampled_roughness_squared);
     }
 
     {

@@ -666,6 +666,8 @@ private:
             Vector3f wo = reflect(wi, m);
 
             dr::masked(bs.wo, sample_spec_reflect) = wo;
+            dr::masked(bs.sampled_roughness_squared, sample_spec_reflect) =
+                p.spec_reflect_distr.alpha_u() * p.spec_reflect_distr.alpha_v();
             dr::masked(bs.sampled_component, sample_spec_reflect) = 3;
             dr::masked(bs.sampled_type, sample_spec_reflect) =
                 +BSDFFlags::GlossyReflection;
@@ -683,6 +685,8 @@ private:
             wo.z() = -wo.z();
 
             dr::masked(bs.wo, sample_spec_trans) = wo;
+            dr::masked(bs.sampled_roughness_squared, sample_spec_trans) =
+                p.spec_trans_distr.alpha_u() * p.spec_trans_distr.alpha_v();
             dr::masked(bs.sampled_component, sample_spec_trans) = 2;
             dr::masked(bs.sampled_type, sample_spec_trans) =
                 +BSDFFlags::GlossyTransmission;

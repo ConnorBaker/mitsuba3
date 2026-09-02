@@ -855,6 +855,8 @@ private:
         if (dr::any_or<true>(sample_spec_reflect)) {
             Vector3f wo = reflect(si.wi, m_spec);
             dr::masked(bs.wo, sample_spec_reflect) = wo;
+            dr::masked(bs.sampled_roughness_squared, sample_spec_reflect) =
+                p.spec_distr.alpha_u() * p.spec_distr.alpha_v();
             dr::masked(bs.sampled_component, sample_spec_reflect) =
                 m_spec_reflect_index;
             dr::masked(bs.sampled_type, sample_spec_reflect) =
@@ -869,6 +871,8 @@ private:
         if (m_has_spec_trans && dr::any_or<true>(sample_spec_trans)) {
             Vector3f wo = refract(si.wi, m_spec, cos_theta_t, eta_ti);
             dr::masked(bs.wo, sample_spec_trans) = wo;
+            dr::masked(bs.sampled_roughness_squared, sample_spec_trans) =
+                p.spec_distr.alpha_u() * p.spec_distr.alpha_v();
             dr::masked(bs.sampled_component, sample_spec_trans) =
                 m_spec_trans_index;
             dr::masked(bs.sampled_type, sample_spec_trans) =
@@ -886,6 +890,8 @@ private:
             Normal3f m_cc = p.cc_distr.sample(sample2);
             Vector3f wo   = reflect(si.wi, m_cc);
             dr::masked(bs.wo, sample_clearcoat) = wo;
+            dr::masked(bs.sampled_roughness_squared, sample_clearcoat) =
+                dr::square(dr::lerp(0.1f, 0.001f, p.clearcoat_gloss));
             dr::masked(bs.sampled_component, sample_clearcoat) =
                 m_clearcoat_index;
             dr::masked(bs.sampled_type, sample_clearcoat) =
