@@ -552,6 +552,7 @@ MI_PY_EXPORT(Shape) {
         .def_method(Shape, is_mesh)
         .def_method(Shape, visibility)
         .def_method(Shape, has_null)
+        .def_method(Shape, visibility_mask)
         .def_method(Shape, parameters_grad_enabled)
         .def_method(Shape, set_bsdf, "bsdf"_a)
         .def_method(Shape, primitive_count)

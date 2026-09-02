@@ -832,6 +832,9 @@ public:
      */
     ShapeVisibility visibility() const { return m_visibility; }
 
+    /// Per-event visibility from the renderer's visible_* properties.
+    uint32_t visibility_mask() const { return m_visibility_mask; }
+
     /// Does the shape's BSDF have a `BSDFFlags.Null` component?
     bool has_null() const {
         return m_bsdf && has_flag(m_bsdf->flags(), BSDFFlags::Null);
@@ -934,6 +937,7 @@ protected:
 
     /// Ray categories that can see the shape (see visibility())
     ShapeVisibility m_visibility = ShapeVisibility::All;
+    uint32_t m_visibility_mask = (uint32_t) RayMask::All;
 
     std::map<std::string, ref<Field>, std::less<>> m_texture_attributes;
 
@@ -1042,6 +1046,7 @@ DRJIT_CALL_TEMPLATE_BEGIN(mitsuba::Shape)
     DRJIT_CALL_GETTER(silhouette_sampling_weight)
     DRJIT_CALL_GETTER(shape_type)
     DRJIT_CALL_GETTER(has_null)
+    DRJIT_CALL_GETTER(visibility_mask)
     auto is_emitter() const { return emitter() != nullptr; }
     auto is_sensor() const { return sensor() != nullptr; }
     auto is_mesh() const { return (shape_type() & +mitsuba::ShapeType::Mesh) != 0; }

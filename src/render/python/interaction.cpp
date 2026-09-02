@@ -16,6 +16,12 @@ MI_PY_EXPORT(RayFlags) {
         .def_value(RayMask, Null)
         .def_value(RayMask, Primary)
         .def_value(RayMask, Secondary)
+        .def_value(RayMask, Camera)
+        .def_value(RayMask, Diffuse)
+        .def_value(RayMask, Glossy)
+        .def_value(RayMask, Transmission)
+        .def_value(RayMask, VolumeScatter)
+        .def_value(RayMask, Shadow)
         .def_value(RayMask, All);
 
     nb::enum_<ShapeVisibility>(m, "ShapeVisibility", D(ShapeVisibility))

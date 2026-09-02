@@ -160,8 +160,21 @@ enum class RayMask : uint32_t {
     /// Shapes visible to shadow and indirect rays
     Secondary = 0x12,
 
+    /// Visibility on the camera segment, including null crossings
+    Camera        = 0x0100,
+    /// Diffuse scattering
+    Diffuse       = 0x0200,
+    /// Glossy and specular scattering
+    Glossy        = 0x0400,
+    /// Transmission, combined with the scattering lobe
+    Transmission  = 0x0800,
+    /// Volume scattering
+    VolumeScatter = 0x1000,
+    /// Direct illumination visibility
+    Shadow        = 0x2000,
+
     /// Every shape, including hidden ones
-    All       = 0x3F
+    All           = 0x3F3F
 };
 
 MI_DECLARE_ENUM_OPERATORS(RayMask)

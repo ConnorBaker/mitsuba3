@@ -60,7 +60,7 @@ MI_VARIANT Sensor<Float, Spectrum>::Sensor(const Properties &props) : Base(props
         }
     }
 
-    if (const Texture *film_srf = m_film->sensor_response_function()) {
+    if (const Field *film_srf = m_film->sensor_response_function()) {
         if (m_srf != nullptr) {
             Throw("Sensor(): Spectral response function defined previously in sensor, "
                   "but another was found in film.");

@@ -78,6 +78,20 @@ MI_VARIANT Shape<Float, Spectrum>::Shape(const Properties &props)
     m_visibility = parse_visibility(
         props.get<std::string_view>("visibility", "all"));
 
+    struct { const char *name; RayMask bit; } vis[] = {
+        { "visible_camera",         RayMask::Camera        },
+        { "visible_diffuse",        RayMask::Diffuse       },
+        { "visible_glossy",         RayMask::Glossy        },
+        { "visible_transmission",   RayMask::Transmission  },
+        { "visible_volume_scatter", RayMask::VolumeScatter },
+        { "visible_shadow",         RayMask::Shadow        }
+    };
+    m_visibility_mask = (uint32_t) RayMask::All;
+    for (auto &v : vis) {
+        if (!props.get<bool>(v.name, true))
+            m_visibility_mask &= ~((uint32_t) v.bit);
+    }
+
     // The shape owns this property. The emitter still reports its own field
     // here because initialize() has not attached it to this shape yet.
     if (m_emitter && m_emitter->visibility() != ShapeVisibility::All)

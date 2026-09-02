@@ -700,9 +700,8 @@ Scene<Float, Spectrum>::ray_intersect(const Ray3f &ray, uint32_t ray_flags,
 
     // Locate the intersection using the backend, then expand it into a full
     // SurfaceInteraction. This composition is backend-independent.
-    PreliminaryIntersection3f pi = m_accel.ray_intersect_preliminary(
-        this, ray, coherent, reorder, reorder_hint, reorder_hint_bits, active,
-        ray_mask);
+    PreliminaryIntersection3f pi = ray_intersect_preliminary(
+        ray, coherent, ray_mask, active, reorder, reorder_hint, reorder_hint_bits);
     return compute_surface_interaction(ray, pi, ray_flags, active);
 }
 
@@ -718,9 +717,68 @@ Scene<Float, Spectrum>::ray_intersect_preliminary(const Ray3f &ray,
     DRJIT_MARK_USED(reorder_hint);
     DRJIT_MARK_USED(reorder_hint_bits);
 
-    return m_accel.ray_intersect_preliminary(this, ray, coherent, reorder,
-                                             reorder_hint, reorder_hint_bits,
-                                             active, ray_mask);
+    // OptiX only provides eight hardware visibility bits. Preserve the
+    // upstream opaque/null x primary/secondary/hidden partition in the low
+    // six. Only scenes that request per-event filtering need a second test.
+    UInt32 coarse = ray_mask & 0x3fu, event = ray_mask & 0x3f00u;
+    dr::masked(coarse, (coarse == 0u) && (event != 0u)) =
+        dr::select(event == +RayMask::Camera, UInt32(+RayMask::Primary),
+                   UInt32(+RayMask::Secondary));
+    if (!m_has_ray_visibility)
+        return m_accel.ray_intersect_preliminary(this, ray, coherent, reorder,
+                                                 reorder_hint, reorder_hint_bits,
+                                                 active, coarse);
+
+    // An explicit All query bypasses all per-event exclusions.
+    event = dr::select(event == 0x3f00u, UInt32(0u), event);
+    struct State {
+        Ray3f query;
+        PreliminaryIntersection3f pi;
+        Float distance;
+        Mask active;
+        DRJIT_STRUCT(State, query, pi, distance, active)
+    } st = { dr::detach(ray), dr::zeros<PreliminaryIntersection3f>(), 0.f, active };
+
+    dr::tie(st) = dr::while_loop(dr::make_tuple(st),
+        [](const State &s) { return s.active; },
+        [this, coarse, event, coherent, ray](State &s) {
+            // Reordering inside the skip loop could separate lanes from
+            // their ray state. Leave that optimization to the fast path.
+            s.pi = m_accel.ray_intersect_preliminary(
+                this, s.query, coherent, false, 0u, 0u, s.active, coarse);
+            s.active &= s.pi.is_valid();
+            if (dr::none_or<false>(s.active))
+                return;
+
+            UInt32 enabled = s.pi.shape->visibility_mask();
+            if (!m_instances.empty())
+                enabled &= dr::gather<UInt32>(m_instance_visibility,
+                                              s.pi.instance_index, s.active);
+
+            // Each requested bit must be enabled, also for a transmitted
+            // glossy or diffuse ray. Null crossings do not change the bits.
+            s.active &= (event & enabled) != event;
+            Float t = s.pi.t;
+            s.pi.t += s.distance;
+            if (dr::none_or<false>(s.active))
+                return;
+
+            // March past excluded geometry without spending path depth,
+            // changing the visibility class or evaluating a BSDF.
+            auto local = s.pi;
+            local.t = t;
+            auto si = compute_surface_interaction(s.query, local,
+                            +RayFlags::Minimal | +RayFlags::DetachShape, s.active);
+            dr::masked(s.pi.valid, s.active) = false;
+            dr::masked(s.pi.t, s.active) = dr::Infinity<Float>;
+            Normal3f n = dr::detach(si.n);
+            Float err = dr::detach(si.p_err), cos_n = dr::dot(n, s.query.d);
+            s.query.o = dr::fmadd(n, dr::mulsign(err, cos_n), dr::detach(si.p));
+            s.distance += dr::fmadd(err, dr::abs(cos_n), t);
+            s.query.maxt = dr::detach(ray.maxt) - s.distance;
+            s.active &= s.query.maxt > 0.f;
+        }, "Scene::ray_visibility()", -1);
+    return st.pi;
 }
 
 MI_VARIANT typename Scene<Float, Spectrum>::Mask
@@ -729,7 +787,14 @@ Scene<Float, Spectrum>::ray_test(const Ray3f &ray, Mask coherent,
     MI_MASKED_FUNCTION(ProfilerPhase::RayTest, active);
     DRJIT_MARK_USED(coherent);
 
-    return m_accel.ray_test(this, ray, coherent, active, ray_mask,
+    if (m_has_ray_visibility)
+        return ray_intersect_preliminary(ray, coherent, ray_mask, active).is_valid();
+
+    UInt32 coarse = ray_mask & 0x3fu;
+    dr::masked(coarse, (coarse == 0u) && (ray_mask != 0u)) =
+        dr::select(ray_mask == +RayMask::Camera, UInt32(+RayMask::Primary),
+                   UInt32(+RayMask::Secondary));
+    return m_accel.ray_test(this, ray, coherent, active, coarse,
                             /* skip_null = */ false).occluded;
 }
 
@@ -780,6 +845,21 @@ MI_VARIANT Spectrum Scene<Float, Spectrum>::ray_test_tr_limited(
     const Ray3f &ray, uint32_t ray_flags, Mask coherent, UInt32 ray_mask,
     Mask active, int max_null) const {
     MI_MASKED_FUNCTION(ProfilerPhase::RayTest, active);
+
+    if (m_has_ray_visibility) {
+        // Keep the event tags on BOTH queries. Otherwise a hidden opaque
+        // blocker or a hidden null pane still attenuates direct lighting.
+        UInt32 opaque = ray_mask & ~uint32_t(RayMask::Null),
+               panes = ray_mask & ~uint32_t(RayMask::Opaque);
+        Mask blocked = ray_test(ray, coherent, opaque,
+                                active && ((opaque & +RayMask::Opaque) != 0u));
+        Spectrum tr(dr::select(blocked, Float(0.f), Float(1.f)));
+        Mask walk = active && !blocked && ((panes & +RayMask::Null) != 0u);
+        if (m_has_null_shapes && dr::any_or<true>(walk))
+            tr *= null_walk(ray, ray_flags, panes, false, walk, max_null).second;
+        return tr;
+    }
+    ray_mask &= 0x3fu;
 
     // Without null shapes, this is an ordinary occlusion query. Otherwise,
     // null shapes do not occlude but are reported, and only lanes that
@@ -1064,7 +1144,7 @@ Scene<Float, Spectrum>::sample_emitter_direction(const Interaction3f &ref, const
     // transmittance (zero when occluded)
     if (test_visibility && dr::any_or<true>(active)) {
         Spectrum tr = ray_test_tr(ref.spawn_ray_to(ds), +RayFlags::Default,
-                                  false, +RayMask::Secondary, active);
+                                  false, +RayMask::Secondary | +RayMask::Shadow, active);
         Mask occluded = !dr::any(unpolarized_spectrum(tr) != 0.f);
         spec *= tr;
         dr::masked(ds.pdf, occluded) = 0.f;
@@ -1301,9 +1381,11 @@ MI_VARIANT void Scene<Float, Spectrum>::static_accel_shutdown() {
 
 MI_VARIANT void Scene<Float, Spectrum>::clear_shapes_dirty() {
     bool has_null = false;
+    m_has_ray_visibility = false;
     for (auto &s : m_shapes) {
         s->m_dirty = false;
         has_null |= s->has_null();
+        m_has_ray_visibility |= s->visibility_mask() != +RayMask::All;
     }
     for (auto &s : m_shapegroups) {
         s->m_dirty = false;
@@ -1312,9 +1394,17 @@ MI_VARIANT void Scene<Float, Spectrum>::clear_shapes_dirty() {
         for (auto &c : s->shapes()) {
             const_cast<Shape *>(c.get())->m_dirty = false;
             has_null |= c->has_null();
+            m_has_ray_visibility |= c->visibility_mask() != +RayMask::All;
         }
     }
     m_has_null_shapes = has_null;
+    if (m_has_ray_visibility && !m_instances.empty()) {
+        std::vector<uint32_t> masks{ +RayMask::All }; // 0 means uninstanced
+        for (const Shape *instance : m_instances)
+            masks.push_back(instance->visibility_mask());
+        m_instance_visibility =
+            dr::load<DynamicBuffer<UInt32>>(masks.data(), masks.size());
+    }
 }
 
 MI_IMPLEMENT_TRAVERSE_CB(Scene, Object)

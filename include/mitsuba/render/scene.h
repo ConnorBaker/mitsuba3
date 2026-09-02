@@ -810,6 +810,10 @@ protected:
     bool m_compact_accel_auto;
     /// Does the scene contain shapes with 'null' BSDFs?
     bool m_has_null_shapes = false;
+
+    // The acceleration mask and the per-lobe switches are independent.
+    bool m_has_ray_visibility = false;
+    DynamicBuffer<UInt32> m_instance_visibility;
     /// Does any texture perform filtered lookups?
     bool m_has_filtered_textures = false;
 
@@ -860,7 +864,7 @@ protected:
                            m_emitter_pmf, m_emitter_distr, m_silhouette_shapes,
                            m_silhouette_shapes_dr, m_silhouette_distr,
                            m_instance_transforms, m_instance_kf_data,
-                           m_instance_kf_meta)
+                           m_instance_kf_meta, m_instance_visibility)
 };
 
 // See interaction.h

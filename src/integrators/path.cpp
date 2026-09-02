@@ -155,7 +155,7 @@ public:
             UInt32 ray_mask;
             DRJIT_STRUCT(Vertex, si, bsdf_pdf, bsdf_delta, depth, ray_mask)
         } vertex = { dr::zeros<Interaction3f>(), 1.f, true, 0,
-                     +RayMask::Primary };
+                     +RayMask::Primary | +RayMask::Camera };
 
         // Set up a Dr.Jit loop. This optimizes away to a normal loop in scalar
         // mode, and it generates either a megakernel (default) or
@@ -195,7 +195,7 @@ public:
         // camera mask hides emitters marked as invisible.
         ls.pi = scene->ray_intersect_preliminary(ls.ray,
                                                  /* coherent = */ true,
-                                                 +RayMask::Primary,
+                                                 +RayMask::Primary | +RayMask::Camera,
                                                  ls.active);
 
         dr::tie(ls) = dr::while_loop(dr::make_tuple(ls),
@@ -280,7 +280,8 @@ public:
                 if (limited && dr::any_or<true>(active_em)) {
                     Spectrum tr = scene->ray_test_tr_limited(
                         si.spawn_ray_to(ds), +RayFlags::Default, false,
-                        +RayMask::Secondary, active_em, m_transparent_max_depth);
+                        +RayMask::Secondary | +RayMask::Shadow, active_em,
+                        m_transparent_max_depth);
                     active_em &= dr::any(unpolarized_spectrum(tr) != 0.f);
                     em_weight *= tr;
                 }
@@ -356,13 +357,18 @@ public:
                     dr::minimum(ls.min_ray_pdf, bsdf_sample.pdf);
 
             ls.valid_ray |= scattered && si.is_valid();
+            UInt32 event = dr::select(
+                has_flag(bsdf_sample.sampled_type, BSDFFlags::Diffuse),
+                UInt32(+RayMask::Diffuse), UInt32(+RayMask::Glossy));
+            dr::masked(event, has_flag(bsdf_sample.sampled_type, BSDFFlags::Transmission))
+                |= +RayMask::Transmission;
             dr::masked(ls.vertex, scattered) = Vertex{
                 Interaction3f(si), bsdf_sample.pdf,
                 bsdf_sample.is_delta(),
                 ls.vertex.depth + 1,
                 // A specular event leaves the visibility class unchanged
-                dr::select(bsdf_sample.is_delta(), ls.vertex.ray_mask,
-                           +RayMask::Secondary) };
+                dr::select(bsdf_sample.is_delta(), ls.vertex.ray_mask & 0x3fu,
+                           UInt32(+RayMask::Secondary)) | event };
 
             // -------------------- Stopping criterion ---------------------
 
