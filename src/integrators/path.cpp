@@ -120,6 +120,20 @@ public:
             if (props.has_property(key))
                 Throw("Unsupported per-lobe limit '%s'. Set the per-lobe "
                       "limits to max_bounces in the source scene.", key);
+
+        ScalarFloat reg_r0 = props.get<ScalarFloat>("regularize_roughness", 0.f);
+        if (reg_r0 < 0.f)
+            Throw("PathIntegrator: regularize_roughness must be non-negative (0 "
+                  "disables regularization); got %f", reg_r0);
+        ScalarFloat reg_lambda = props.get<ScalarFloat>("regularize_decay", 1.f / 6.f);
+        if (reg_lambda <= 0.f || reg_lambda >= 0.5f)
+            Throw("PathIntegrator: regularize_decay must lie in the open interval "
+                  "(0, 0.5) -- the consistency condition for a 2D angular "
+                  "mollification, O(n^{-1/2}) < r_n < O(1) (Kaplanyan & Dachsbacher "
+                  "2013, Eq. 6); got %f", reg_lambda);
+        m_regularize_enabled = reg_r0 != 0.f;
+        m_regularize_r0 = reg_r0;
+        m_regularize_lambda = reg_lambda;
     }
 
     std::pair<Spectrum, Bool> sample(const Scene *scene,
@@ -156,6 +170,22 @@ public:
             DRJIT_STRUCT(Vertex, si, bsdf_pdf, bsdf_delta, depth, ray_mask)
         } vertex = { dr::zeros<Interaction3f>(), 1.f, true, 0,
                      +RayMask::Primary | +RayMask::Camera };
+
+        /* Consistent regularization: THIS sample's roughness floor,
+           r0 * n^{-lambda} with n the 1-BASED per-pixel sample index (Kaplanyan &
+           Dachsbacher 2013, Sect. 5.1, decayed in roughness space as in Weier et
+           al. 2021, Sect. 4.2 -- see the constructor). Constant along the path (one
+           lane is one sample) but per-LANE, not per-render: the megakernel launches
+           every sample of a pixel as its own lane of one wavefront, so the index
+           must come from the sampler's own per-lane bookkeeping
+           (`current_sample_index`, which also folds in the pass counter when spp is
+           split across passes) rather than from any scalar loop variable. Computed
+           once here and captured read-only by the loop body, like `ray_`. */
+        Float reg_alpha = 0.f;
+        if (m_regularize_enabled)
+            reg_alpha = m_regularize_r0 *
+                        dr::pow(Float(sampler->current_sample_index()) + 1.f,
+                                -m_regularize_lambda);
 
         // Set up a Dr.Jit loop. This optimizes away to a normal loop in scalar
         // mode, and it generates either a megakernel (default) or
@@ -200,7 +230,7 @@ public:
 
         dr::tie(ls) = dr::while_loop(dr::make_tuple(ls),
             [](const LoopState& ls) { return ls.active; },
-            [this, scene, bsdf_ctx, has_null](LoopState& ls) {
+            [this, scene, bsdf_ctx, has_null, reg_alpha](LoopState& ls) {
 
             // dr::while_loop implicitly masks all code in the loop using the
             // 'active' flag, so there is no need to pass it to every function
@@ -215,6 +245,12 @@ public:
                 Float pdf = m_filter_glossy * ls.min_ray_pdf;
                 si.min_alpha = .5f * dr::safe_sqrt(1.f - pdf);
             }
+
+            // Raise the floor only after a real scatter, leaving direct
+            // views through any number of null panes unaffected.
+            if (m_regularize_enabled)
+                dr::masked(si.min_alpha, ls.min_ray_pdf < dr::Infinity<Float>) =
+                    dr::maximum(si.min_alpha, reg_alpha);
 
             // ---------------------- Direct emission ----------------------
 
@@ -413,6 +449,9 @@ public:
 
     int m_transparent_max_depth = -1;
     ScalarFloat m_filter_glossy = 0.f;
+    ScalarFloat m_regularize_r0 = 0.f;
+    ScalarFloat m_regularize_lambda = 1.f / 6.f;
+    bool m_regularize_enabled = false;
 
     /// Compute a multiple importance sampling weight using the power heuristic
     Float mis_weight(Float pdf_a, Float pdf_b) const {
