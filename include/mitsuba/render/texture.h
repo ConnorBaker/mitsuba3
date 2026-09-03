@@ -229,7 +229,7 @@ public:
      * (`SurfaceInteraction3f.footprint`). The scene skips the footprint
      * computation when no texture returns ``true``.
      */
-    virtual bool filtered() const { return false; }
+    bool filtered() const override { return false; }
 
     FieldValueType out_type() const override;
     FieldDomain domain() const override;

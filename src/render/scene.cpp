@@ -330,7 +330,7 @@ MI_VARIANT void Scene<Float, Spectrum>::update_portal_data() {
 }
 
 MI_VARIANT void Scene<Float, Spectrum>::update_filtered_textures() {
-    using Texture = mitsuba::Texture<Float, Spectrum>;
+    using Field = mitsuba::Field<Float, Spectrum>;
 
     // Recursively searches an object graph for a texture with filtered lookups
     struct Scan : public TraversalCallback {
@@ -339,7 +339,7 @@ MI_VARIANT void Scene<Float, Spectrum>::update_filtered_textures() {
         void put_object(std::string_view, Object *obj, uint32_t) override {
             if (found || !obj)
                 return;
-            if (Texture *texture = dynamic_cast<Texture *>(obj))
+            if (Field *texture = dynamic_cast<Field *>(obj))
                 found = texture->filtered();
             if (!found)
                 obj->traverse(this);

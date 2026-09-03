@@ -243,6 +243,10 @@ public:
         return BaseField::wavelength_range();
     }
 
+    bool filtered() const override {
+        NB_OVERRIDE(filtered);
+    }
+
     bool is_spatially_varying() const override {
         nb::detail::ticket ticket(nb_trampoline, "is_spatially_varying",
                                   nb::detail::str_hash("is_spatially_varying"), false);
@@ -925,6 +929,7 @@ template <typename Ptr, typename Cls> void bind_field_generic(Cls &cls) {
     if constexpr (std::is_pointer_v<Ptr>) {
         cls.def("max",
              [](Ptr field) { return field->max(); }, D(Field, max))
+        .def("filtered", [](Ptr field) { return field->filtered(); }, D(Field, filtered))
         .def("is_spatially_varying",
              [](Ptr field) { return field->is_spatially_varying(); },
              D(Field, is_spatially_varying))

@@ -36,15 +36,9 @@ class Bump(TextureBase):
        implementation was flat to four digits. A texel is the same size however many pixels
        cover it.
 
-    2. Feeding `si.duv_dx` / `si.duv_dy` straight in is the right MECHANISM at the wrong
-       SCALE. It moved the ladder to 0.6415 / 0.6915 / 0.7596 / 0.8355 -- from 35% too
-       bright to 30% too dark, and still not tracking. The cause is not in this plugin:
-       `SamplingIntegrator::render` shrinks the sensor differential by `rsqrt(spp)`, which
-       reconstructs a pixel-wide filter for a LINEAR consumer and does not for a normal
-       perturbation. `path.cpp` now divides by `ray_.diff_scale` to hand this plugin the
-       one-pixel footprint Cycles carries; see the long comment there for the spp sweep
-       that pins it (mi/cy 1.0998 at spp 1, falling to 0.6720 at spp 256, with the Cycles
-       arm spread 0.000000).
+    2. The sampling integrator scales the cone by rsqrt(spp). Bump is
+       nonlinear. Recover a full-pixel footprint here by undoing that
+       scale, leaving filtered bitmap lookups at their native sample size.
 
     3. Cycles' footprint is ISOTROPIC, and this turned out NOT to be the level error --
        recorded because the wrong diagnosis is the useful part. `svm_node_set_bump` reads
@@ -66,13 +60,8 @@ class Bump(TextureBase):
     differ whenever a Normal Map feeds this node, and then `det = r^2 * (Ng . N_in)` rather
     than `r^2`), `max(strength, 0)`, and the final `normalize(mix(N, N', strength))`.
 
-    THE FALLBACK, AND WHY IT IS NOT SILENT. `duv_dx` is only populated where a ray carries
-    differentials -- the camera hit. Mitsuba does not propagate them past the first bounce
-    (Cycles carries an approximate widened differential), so at deeper vertices the radius
-    falls back to a texel-sized world-space length, i.e. the old behaviour. Bump seen
-    directly is now correct; bump seen in a mirror or after a rough bounce is still
-    differenced at texel scale. That is a known residual, recorded here and in the
-    integrator, not a silent substitution.
+    A zero or unavailable cone (for example after a bounce that does
+    not propagate it) falls back to a texel-sized world-space length.
 
     WHY NOT `eval_1_grad`. It is exact but implemented by `bitmap` and `uniform` only --
     every Python-side Blender node plugin inherits the pure-virtual stub, so a Bump fed by a
@@ -163,16 +152,16 @@ class Bump(TextureBase):
         a = dr.normalize(a)
         return a, dr.cross(n, a)
 
-    def _radius(self, si):
-        """Cycles' compacted differential: the scalar `0.5*(|dP.dx| + |dP.dy|)`.
+    def filtered(self):
+        """Ask the scene to compute UV footprints, even for procedural heights."""
+        return True
 
-        Where the shading point carries ray differentials this is the screen-space pixel
-        footprint radius, which is what Cycles uses. Where it does not -- every vertex past
-        the camera hit, since Mitsuba drops differentials there -- it degenerates to a
-        texel-sized world-space length, chosen per lane rather than globally so a scene with
-        both kinds of vertex gets each treated correctly.
-        """
-        dx, dy = mi.Vector2f(si.duv_dx), mi.Vector2f(si.duv_dy)
+    def _radius(self, si):
+        """Mean length of the two full-pixel cone diameters in world space."""
+        scale = si.footprint_scale
+        inv = dr.rcp(dr.select(scale > 0.0, scale, 1.0))
+        dx = mi.Vector2f(si.footprint[0, 0], si.footprint[1, 0]) * inv
+        dy = mi.Vector2f(si.footprint[0, 1], si.footprint[1, 1]) * inv
         have = (dr.abs(dx.x) + dr.abs(dx.y) + dr.abs(dy.x) + dr.abs(dy.y)) > 0.0
         dp_du, dp_dv = mi.Vector3f(si.dp_du), mi.Vector3f(si.dp_dv)
         r_diff = 0.5 * (dr.norm(dp_du * dx.x + dp_dv * dx.y) +

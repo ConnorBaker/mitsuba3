@@ -364,6 +364,9 @@ public:
     /// Return whether evaluation varies over surface position.
     virtual bool is_spatially_varying() const;
 
+    /// Does this field need the projected ray cone at a surface interaction?
+    virtual bool filtered() const { return false; }
+
     // ======================================================================
 
     // =============================================================
@@ -466,4 +469,5 @@ DRJIT_CALL_TEMPLATE_BEGIN(mitsuba::Field)
     DRJIT_CALL_METHOD(mean)
     DRJIT_CALL_METHOD(max)
     DRJIT_CALL_METHOD(is_spatially_varying)
+    DRJIT_CALL_GETTER(filtered)
 DRJIT_CALL_END()
