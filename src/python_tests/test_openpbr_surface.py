@@ -68,6 +68,7 @@ def test_diffuse_limit_and_alpha_zero(variant_cuda_ad_rgb):
     {'transmission_weight': 0.8, 'transmission_color': _color(0.2, 0.5, 1)},
     {'specular_roughness_anisotropy': 0.65, 'base_diffuse_roughness': 0.3},
     {'layer_model': 'cycles', 'coat_weight': 0.3, 'coat_roughness': 0.4},
+    {'layer_model': 'cycles', 'fuzz_weight': 0.8, 'fuzz_roughness': 0.7},
 ])
 def test_sample_eval_pdf_agree(variant_cuda_ad_rgb, kwargs):
     b = mi.load_dict({'type': 'open_pbr_surface', **kwargs})
@@ -95,3 +96,37 @@ def test_unsupported_lobe_is_named(variant_cuda_ad_rgb, key):
 def test_no_implicit_spectral_profile(variant_cuda_ad_spectral):
     with pytest.raises((ValueError, RuntimeError), match='RGB'):
         mi.load_dict({'type': 'open_pbr_surface'})
+
+
+def test_sheen_table_endpoints_and_bilinear(variant_cuda_ad_rgb):
+    from mitsuba.python.ad.bsdfs import microfiber
+    # Three consecutive 32x32 tables in Blender 5.3.1's shader.tables.
+    a, b, r = microfiber.lookup(mi.Float(16 / 31), mi.Float(16 / 31))
+    assert dr.allclose(a, 0.49060, atol=2e-6)
+    assert dr.allclose(b, -0.05014, atol=2e-6)
+    assert dr.allclose(r, 0.15718, atol=2e-6)
+    a, b, r = microfiber.lookup(mi.Float(30 / 31), mi.Float(1))
+    assert dr.allclose(a, 0.87952, atol=2e-6)
+    assert dr.allclose(b, 0.00009, atol=2e-6)
+    assert dr.allclose(r, 0.34897, atol=2e-6)
+    # A directional albedo of zero disables the entire lobe.
+    assert dr.allclose(microfiber.lookup(mi.Float(1), mi.Float(0))[2], 0)
+
+
+def test_roughness_changes_sheen(variant_cuda_ad_rgb):
+    from mitsuba.python.ad.bsdfs import microfiber
+    wi = dr.normalize(mi.Vector3f(0.8, 0.1, 0.5))
+    rng = mi.PCG32(size=2048)
+    sample2 = mi.Point2f(rng.next_float32(), rng.next_float32())
+    albedos = []
+    for roughness in (0.4, 0.85):
+        rough = mi.Float(roughness)
+        wo = microfiber.sample(wi, rough, sample2)
+        value, pdf = microfiber.eval_pdf(wi, wo, rough)
+        assert dr.all(pdf > 0)
+        assert dr.all(wo.z >= 0)
+        assert dr.allclose(dr.norm(wo), 1)
+        actual = dr.mean(value / pdf)
+        assert dr.allclose(actual, microfiber.lookup(wi.z, rough)[2])
+        albedos.append(actual[0])
+    assert abs(albedos[0] - albedos[1]) > 0.01

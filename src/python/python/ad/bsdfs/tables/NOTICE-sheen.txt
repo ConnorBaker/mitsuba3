@@ -1,0 +1,16 @@
+The three 32 by 32 arrays in sheen_ltc.npy are from Blender 5.3.1,
+intern/cycles/scene/shader.tables, table_sheen_ltc. Copyright 2011-2022
+Blender Foundation. Apache License 2.0, see LICENSE-sheen.txt.
+Changes here convert the decimal literals into a 3 by 32 by 32 array of
+little-endian float32 values in NumPy format. No values are refitted.
+
+The original fit is by Tizian Zeltner, Brent Burley and Matt Jen-Yuan
+Chiang, "Practical Multiple-Scattering Sheen Using Linearly Transformed
+Cosines", SIGGRAPH 2022, https://tizianzeltner.com/projects/Zeltner2022Practical/.
+The full set of coefficients matches the volume table (not the approximate
+table) at https://github.com/tizian/ltc-sheen/blob/92624114a8ffc433389256f79a10332e54ba17f6/fitting/python/data/ltc_table_sheen_volume.cpp .
+That repository is licensed under Apache License 2.0.
+
+The associated Dr.Jit implementation in microfiber.py adapts the equations
+from intern/cycles/kernel/closure/bsdf_sheen.h in Blender 5.3.1 and the
+paper to Mitsuba local frames. It implements its own lookup and sampling.

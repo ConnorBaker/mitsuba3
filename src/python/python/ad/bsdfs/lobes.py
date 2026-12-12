@@ -299,7 +299,8 @@ def microfacet_estimate_albedo(
 
 def sheen_directional_albedo(cos_theta: mi.Float) -> mi.Float:
     """
-    Directional albedo of `SheenLobe`, i.e. the integral of its `eval` over the hemisphere.
+    Legacy Schlick sheen reference for historical comparisons.
+    BlenderPrincipledBSDF now uses the tabulated microfiber model in microfiber.py.
 
     Needed because the layering code used to budget for this lobe with
     `microfacet_estimate_albedo(NONE, r0=0)`, which returns a flat 1.0 -- between 15x and
