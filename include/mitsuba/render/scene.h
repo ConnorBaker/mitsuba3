@@ -619,6 +619,38 @@ public:
         return it != m_shape_index.end() ? it->second : 0u;
     }
 
+    /// Return the 1-based top-level scene index, including instances. Misses map to zero.
+    UInt32 surface_shape_index(const SurfaceInteraction3f &si, Mask active) const {
+        if constexpr (dr::is_jit_v<Float>) {
+            Mask instanced = si.instance_index != 0u;
+            UInt32 id = dr::reinterpret_array<UInt32>(si.shape);
+            Mask direct = active && !instanced && (id != 0u);
+            uint32_t first = (uint32_t) m_instances.size() + 1;
+            // Indices 1..first-1 are instance slots. The remaining slots
+            // are sorted by Dr.Jit registry id to bound storage by scene
+            // size even when unrelated shapes are alive in the process.
+            UInt32 slot = 0u;
+            if (first <= m_shapes.size()) {
+                slot = dr::binary_search<UInt32>(
+                    first, (uint32_t) m_shapes.size(), [&](UInt32 i) {
+                        return dr::gather<UInt32>(m_shape_id_keys, i, direct) < id;
+                    });
+                direct &= dr::gather<UInt32>(m_shape_id_keys, slot, direct) == id;
+            } else {
+                direct = false;
+            }
+            return dr::gather<UInt32>(m_shape_id_indices,
+                       dr::select(instanced, si.instance_index, slot),
+                       (active && instanced) || direct);
+        } else {
+            if (!active)
+                return 0;
+            const Shape *target = si.instance_index != 0
+                                      ? instance(si.instance_index - 1) : si.shape;
+            return shape_index(target);
+        }
+    }
+
     /// Return the list of shape groups
     std::vector<ref<ShapeGroup>> &shapegroups() { return m_shapegroups; }
     /// Return the list of shape groups
@@ -777,6 +809,7 @@ protected:
 
     std::vector<ref<Shape>> m_shapes;
     DynamicBuffer<ShapePtr> m_shapes_dr;
+    DynamicBuffer<UInt32> m_shape_id_keys, m_shape_id_indices;
     tsl::robin_map<const Shape *, uint32_t, PointerHasher> m_shape_index;
     std::vector<ref<ShapeGroup>> m_shapegroups;
 
@@ -858,7 +891,8 @@ protected:
     friend SceneAccel<Float, Spectrum>;
 
     MI_DECLARE_TRAVERSE_CB(m_accel, m_emitters, m_emitters_dr, m_shapes,
-                           m_shapes_dr, m_shapegroups, m_portals,
+                           m_shapes_dr, m_shape_id_keys, m_shape_id_indices,
+                           m_shapegroups, m_portals,
                            m_portal_data, m_sensors, m_sensors_dr,
                            m_children, m_integrator, m_environment,
                            m_emitter_pmf, m_emitter_distr, m_silhouette_shapes,

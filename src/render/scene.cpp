@@ -171,6 +171,23 @@ MI_VARIANT Scene<Float, Spectrum>::Scene(const Properties &props)
         }
         for (ShapeGroup *group : m_shapegroups)
             group->unregister();
+
+        // JIT registry IDs are process-wide, may have gaps and cannot
+        // identify an instance, since the latter was deregistered above.
+        // Sort once on the host. Sorting by scene index breaks ties at
+        // zero in the same order as the 1-based instance table.
+        std::vector<uint32_t> order(m_shapes.size() + 1, 0u);
+        for (size_t i = 1; i < order.size(); ++i)
+            order[i] = (uint32_t) i;
+        std::sort(order.begin() + 1, order.end(), [&](uint32_t a, uint32_t b) {
+            uint32_t x = ids[a - 1], y = ids[b - 1];
+            return x < y || (x == y && a < b);
+        });
+        std::vector<uint32_t> keys(order.size(), 0u);
+        for (size_t i = 1; i < order.size(); ++i)
+            keys[i] = ids[order[i] - 1];
+        m_shape_id_keys = dr::load<DynamicBuffer<UInt32>>(keys.data(), keys.size());
+        m_shape_id_indices = dr::load<DynamicBuffer<UInt32>>(order.data(), order.size());
         m_shapes_dr = dr::reinterpret_array<DynamicBuffer<ShapePtr>>(
             dr::load<DynamicBuffer<UInt32>>(ids.get(), m_shapes.size()));
     } else {

@@ -228,7 +228,7 @@ public:
 
         SurfaceInteraction3f si =
             scene->ray_intersect(ray, +RayFlags::Default, /* coherent = */ true,
-                                 +RayMask::Primary, active);
+                                 +RayMask::Primary | +RayMask::Camera, active);
         dr::masked(si, !si.is_valid()) = dr::zeros<SurfaceInteraction3f>();
 
         // All material-related AOVs are answered by this record
@@ -328,14 +328,7 @@ public:
                     break;
 
                 case AOVType::ShapeIndex:
-                    if constexpr (!dr::is_jit_v<Float>) {
-                        ShapePtr target = si.instance_index != 0
-                            ? scene->instance(si.instance_index - 1)
-                            : si.shape;
-                        *aovs++ = Float(scene->shape_index(target));
-                    } else {
-                        *aovs++ = Float(dr::reinterpret_array<UInt32>(si.shape));
-                    }
+                    *aovs++ = Float(scene->surface_shape_index(si, valid));
                     break;
             }
         }

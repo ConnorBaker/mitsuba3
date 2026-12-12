@@ -429,3 +429,39 @@ def test09_material_aovs(variants_all_rgb):
     expected = [1, 1, 1, 0, 0, 0, r, r, r, 1 - r, 1 - r, 1 - r, 0]
     assert dr.allclose(image[:, :, 3:], mi.TensorXf(expected * 16, (4, 4, 13)),
                        atol=1e-5)
+
+
+@pytest.mark.parametrize('instanced', [False, True])
+def test_scene_local_shape_indices(variants_all_rgb, instanced):
+    """AOV integers must agree with scene.shapes(), even with live unrelated shapes."""
+    import numpy as np
+    # Shift the process-wide registry and keep these shapes alive for this test.
+    unrelated = [mi.load_dict({'type': 'sphere'}) for _ in range(7)]
+    T = mi.ScalarTransform4f
+    scene = {
+        'type': 'scene',
+        'sensor': {'type': 'orthographic',
+                   'to_world': T().look_at(origin=[0, 0, 2], target=[0, 0, 0], up=[0, 1, 0]),
+                   'film': {'type': 'hdrfilm', 'width': 80, 'height': 16,
+                            'rfilter': {'type': 'box'}}},
+        'integrator': {'type': 'aov', 'aovs': 'surface:shape_index',
+                       'image': {'type': 'path', 'max_depth': 1}},
+    }
+    if instanced:
+        scene['prototype'] = {'type': 'shapegroup', 'child': {'type': 'rectangle'}}
+    ids = ['left', 'middle', 'right']
+    for i, name in enumerate(ids):
+        entry = {'type': 'rectangle'}
+        if instanced and i != 1:
+            entry = {'type': 'instance', 'shape': {'type': 'ref', 'id': 'prototype'}}
+        entry['to_world'] = T().translate([.6 * (i - 1), 0, 0]).scale([.15, 1, 1])
+        scene[name] = entry
+    loaded = mi.load_dict(scene)
+    index = {shape.id(): i + 1 for i, shape in enumerate(loaded.shapes())}
+    image = np.asarray(loaded.integrator().render(loaded, spp=1, seed=17))
+    values = image[:, :, -1]
+    assert len(unrelated) == 7
+    assert set(np.unique(values)) == {0, 1, 2, 3}
+    for col, name in zip((16, 40, 64), ids):
+        assert np.all(values[:, col] == index[name])
+    assert np.all(values[:, 28] == 0)
