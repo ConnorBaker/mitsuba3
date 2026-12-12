@@ -326,7 +326,7 @@ public:
 
         Vector3f local_d(ref_p);
         Float dist     = dr::norm(local_d);
-        Float inv_dist = dr::rcp(dist);
+        Float inv_dist = dr::rcp(dr::select(active, dist, 1.f));
         local_d *= inv_dist;
 
         ds.p    = trafo * Point3f(0.0f);
@@ -335,7 +335,7 @@ public:
         ds.n    = trafo * Vector3f(0.0f, 0.0f, 1.0f);
         ds.pdf  = dr::select(active, Float(1.f), Float(0.f));
 
-        return { ds, Spectrum(importance(local_d) * inv_dist * inv_dist * rs_weight) };
+        return { ds, Spectrum(importance(local_d, active) * inv_dist * inv_dist * rs_weight) };
     }
 
     ScalarBoundingBox3f bbox() const override { return position_bounds(); }
@@ -349,7 +349,7 @@ public:
      *     d: A normalized direction vector from the aperture position to the
      *         reference point in question (all in local camera space)
      */
-    Float importance(const Vector3f &d) const {
+    Float importance(const Vector3f &d, const Mask &active) const {
         // How is this derived? Imagine a hypothetical image plane at a
         // distance of d=1 away from the pinhole in camera space.
         //
@@ -386,17 +386,10 @@ public:
         //
         //    d_omega = 1 / (A' * cos^3(theta))
 
-        Float ct     = Frame3f::cos_theta(d),
-              inv_ct = dr::rcp(ct);
-
-        // Compute the position on the plane at distance 1
-        Point2f p(d.x() * inv_ct, d.y() * inv_ct);
-
-        // Check if the point lies to the front and inside the
-        // chosen crop rectangle
-        Mask valid = ct > 0 && m_image_rect.contains(p);
-
-        return dr::select(valid, m_normalization * inv_ct * inv_ct * inv_ct, 0.f);
+        // sample_direction already tested clipping and the shifted crop
+        // bounds. Rechecking m_image_rect here would use an unshifted film.
+        Float inv_ct = dr::rcp(dr::select(active, Frame3f::cos_theta(d), 1.f));
+        return dr::select(active, m_normalization * inv_ct * inv_ct * inv_ct, 0.f);
     }
 
     std::string to_string() const override {

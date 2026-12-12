@@ -378,21 +378,24 @@ public:
         // Compute the normalized direction vector from the aperture position to the referent point
         Vector3f local_d = ref_p - aperture_p;
         Float dist     = dr::norm(local_d);
-        Float inv_dist = dr::rcp(dist);
+        Float inv_dist = dr::rcp(dr::select(active, dist, 1.f));
         local_d *= inv_dist;
 
         // Compute importance value
         Float ct     = Frame3f::cos_theta(local_d),
-              inv_ct = dr::rcp(ct);
+              inv_ct = dr::rcp(dr::select(active, ct, 1.f));
         Point3f scr = projection_transform() *
             (aperture_p + local_d * (m_focus_distance * inv_ct));
-        Mask valid = dr::all(scr >= 0.f) && dr::all(scr <= 1.f);
+        // The reference point was clipped above. A focal plane beyond
+        // far_clip still yields valid film coordinates for closer points.
+        Point2f uv = dr::head<2>(scr);
+        Mask valid = active && dr::all(uv >= 0.f) && dr::all(uv <= 1.f);
         Float value = dr::select(valid, m_normalization * inv_ct * inv_ct * inv_ct, 0.f);
 
         if (dr::none_or<false>(valid))
             return { ds, dr::zeros<Spectrum>() };
 
-        ds.uv   = dr::head<2>(scr) * m_resolution;
+        ds.uv   = uv * m_resolution;
         ds.p    = trafo * aperture_p;
         ds.d    = (ds.p - it.p) * inv_dist;
         ds.dist = dist;
@@ -402,7 +405,7 @@ public:
         ds.pdf = dr::select(valid, aperture_pdf * dist * dist * inv_ct, 0.f);
 
         return { ds, Spectrum(value * inv_dist * inv_dist *
-                              eval_rolling_shutter_weight(it.time, dr::head<2>(scr))) };
+                              eval_rolling_shutter_weight(it.time, uv)) };
     }
 
 

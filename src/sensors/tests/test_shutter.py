@@ -204,3 +204,35 @@ def test_shutter_batch(variants_all_backends_once):
         mi.load_dict(dict(spec, shutter_open=0.))
     with pytest.raises(RuntimeError, match="child cameras"):
         mi.load_dict(dict(spec, shutter_table="0,1"))
+
+
+@pytest.mark.parametrize("kind", ["perspective", "thinlens"])
+def test_shutter_shifted_connections(variants_all_backends_once, kind):
+    spec = {
+        "type": kind, "near_clip": 0.25, "far_clip": 5.,
+        "principal_point_offset_x": 0.25,
+        "shutter_open": 0., "shutter_close": 1.,
+        "rolling_shutter_type": "top", "rolling_shutter_duration": 0.5,
+        "film": {
+            "type": "hdrfilm", "width": 32, "height": 16,
+            "crop_offset_x": 4, "crop_width": 16,
+            "crop_offset_y": 2, "crop_height": 8,
+        },
+    }
+    if kind == "thinlens":
+        spec.update(aperture_radius=0.02, focus_distance=8.)
+    sensor = mi.load_dict(spec)
+    # A point inside the shifted crop and outside the unshifted crop.
+    ray, _ = sensor.sample_ray(0.5, 0.5, [0.9375, 0.375], [0.5, 0.5])
+    it = dr.zeros(mi.Interaction3f)
+    it.time, it.p = ray.time, ray(2.)
+    ds, weight = sensor.sample_direction(it, [0.5, 0.5])
+    assert dr.allclose(ds.uv, [15, 3])
+    assert dr.all(ds.pdf > 0)
+    assert dr.any(weight > 0, axis=None)
+    # A reference point beyond the far plane must not contribute even
+    # when its projected image position falls inside the crop.
+    it.p = ray(10.)
+    ds, weight = sensor.sample_direction(it, [0.5, 0.5])
+    assert dr.allclose(ds.pdf, 0.)
+    assert dr.allclose(weight, 0.)
