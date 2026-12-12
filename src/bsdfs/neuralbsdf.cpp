@@ -179,9 +179,9 @@ public:
                  dr::select(active, pdf, 0.f) };
     }
 
-    Spectrum eval_diffuse_reflectance(const SurfaceInteraction3f &si,
+    BSDFFeatures3f eval_features(const SurfaceInteraction3f &si,
                                       Mask active) const override {
-        return depolarizer<Spectrum>(reflectance(si, active)) & active;
+        return { reflectance(si, active), 0.f, 0.f, si.sh_frame, 1.f };
     }
 
     void traverse(TraversalCallback *cb) override {

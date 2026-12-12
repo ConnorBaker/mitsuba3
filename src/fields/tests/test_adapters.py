@@ -72,7 +72,7 @@ def test01_texture_and_field_tags_can_instantiate_bitmap(variant_scalar_rgb, tmp
     </scene>"""
     scene = mi.load_string(xml)
     bsdf = scene.shapes()[0].bsdf()
-    assert dr.allclose(bsdf.eval_diffuse_reflectance(make_si()), value)
+    assert dr.allclose(bsdf.eval_features(make_si()).diffuse_albedo, value)
 
 
 def test02_volume_and_field_tags_can_instantiate_gridvolume(variant_scalar_rgb, tmpdir):
@@ -340,7 +340,7 @@ def test08_object_valued_expandable_fields_are_role_expanded(variant_scalar_rgb)
         "type": "diffuse",
         "reflectance": raw,
     })
-    assert dr.allclose(bsdf.eval_diffuse_reflectance(si), 0.5)
+    assert dr.allclose(bsdf.eval_features(si).diffuse_albedo, 0.5)
 
     props = mi.Properties("bitmap")
     props["data"] = mi.TensorXf([0.2, 0.3, 0.4], shape=(1, 1, 3))
@@ -352,7 +352,7 @@ def test08_object_valued_expandable_fields_are_role_expanded(variant_scalar_rgb)
         "type": "diffuse",
         "reflectance": bitmap,
     })
-    assert dr.allclose(bsdf.eval_diffuse_reflectance(si), [0.2, 0.3, 0.4])
+    assert dr.allclose(bsdf.eval_features(si).diffuse_albedo, [0.2, 0.3, 0.4])
 
     props = mi.Properties("gridvolume")
     props["data"] = mi.TensorXf([0.75] * 8, shape=(2, 2, 2, 1))

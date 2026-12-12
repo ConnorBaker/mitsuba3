@@ -183,8 +183,8 @@ def test01_constant_field_neuralbsdf_matches_diffuse_eval_pdf_sample_and_reflect
 
     assert neural.flags() == diffuse.flags()
     assert neural.component_count() == diffuse.component_count()
-    assert dr.allclose(neural.eval_diffuse_reflectance(si),
-                       diffuse.eval_diffuse_reflectance(si))
+    assert dr.allclose(neural.eval_features(si).diffuse_albedo,
+                       diffuse.eval_features(si).diffuse_albedo)
 
     for theta in dr.linspace(dr.scalar.ArrayXf, 0.0, dr.pi / 2 - 1e-4, 8):
         wo = mi.Vector3f(dr.sin(theta), 0, dr.cos(theta))
@@ -294,7 +294,7 @@ def test08_neuralbsdf_uses_cached_reflectance_dispatch_after_setup(
     wo = mi.Vector3f(0, 0, 1)
     ctx = mi.BSDFContext()
 
-    assert dr.allclose(bsdf.eval_diffuse_reflectance(si), expected)
+    assert dr.allclose(bsdf.eval_features(si).diffuse_albedo, expected)
     assert dr.allclose(bsdf.eval(ctx, si, wo),
                        mi.Color3f(*expected) * dr.inv_pi)
 
@@ -303,4 +303,4 @@ def test09_neuralbsdf_clamps_diffuse_reflectance_to_albedo_range(variant_scalar_
     bsdf = mi.load_dict(neuralbsdf_dict(albedo_field((1.5, -0.25, 0.5))))
     si = make_si()
 
-    assert dr.allclose(bsdf.eval_diffuse_reflectance(si), [1.0, 0.0, 0.5])
+    assert dr.allclose(bsdf.eval_features(si).diffuse_albedo, [1.0, 0.0, 0.5])

@@ -237,7 +237,7 @@ public:
     }
 
     ScalarVector2i resolution() const override {
-        return m_input->resolution();
+        return m_input->resolution_2d();
     }
 
     bool is_spatially_varying() const override {
