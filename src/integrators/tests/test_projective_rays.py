@@ -50,3 +50,56 @@ def test_silhouette_time(variants_all_backends_once):
     ss.time = 0.625
     ss.d = mi.Vector3f(0, 0, 1)
     assert dr.allclose(ss.spawn_ray().time, 0.625)
+
+
+def _check_camera_transmittance():
+    """A visible boundary is attenuated by the pane between it and the lens."""
+    class UnitContrast:
+        @staticmethod
+        def sample_radiance_difference(scene, ss, depth, sampler, wavelengths, active):
+            return dr.select(active, mi.Spectrum(1), 0), active
+
+    camera = {"type": "perspective"}
+    tint = 0.5
+    if mi.is_spectral:
+        camera["srf"] = {
+            "type": "uniform", "value": 1, "wavelength_min": 400, "wavelength_max": 700,
+        }
+        tint = {
+            "type": "regular", "wavelength_min": 400, "wavelength_max": 700,
+            "values": "0.2,0.8",
+        }
+    sensor = mi.load_dict(camera)
+    scene = mi.load_dict({
+        "type": "scene",
+        "pane": {
+            "type": "rectangle",
+            "to_world": mi.ScalarTransform4f().translate([0, 0, 1]),
+            "bsdf": {
+                "type": "thindielectric",
+                "int_ior": 1.5,
+                "ext_ior": 1.0,
+                "specular_transmittance": tint,
+            },
+        },
+    })
+    ss = mi.SilhouetteSample3f()
+    ss.time, ss.offset = 0, 0.001
+    ss.p, ss.d, ss.n = [0, 0, 2], [0, 0, 1], [0, 1, 0]
+    sampler = mi.load_dict({"type": "independent"})
+    sampler.seed(7, 1 if mi.is_scalar else 4)
+    detail = mi.ad.ProjectiveDetail(UnitContrast())
+    value, wl = detail.eval_primary_silhouette_radiance_difference(
+        scene, sampler, ss, sensor, mi.Bool(True)
+    )
+    # Normal incidence gives r=0.04 and T=(1-r)/(1+r)=12/13.
+    expected = 300 * (0.2 + 0.002 * (wl - 400)) if mi.is_spectral else 0.5
+    assert dr.allclose(mi.unpolarized_spectrum(value), (12 / 13) * expected)
+
+
+def test_primary_camera_transmittance_rgb(variants_vec_backends_once_rgb):
+    _check_camera_transmittance()
+
+
+def test_primary_camera_transmittance_spectral(variants_vec_backends_once_spectral):
+    _check_camera_transmittance()

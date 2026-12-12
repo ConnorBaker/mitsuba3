@@ -162,10 +162,16 @@ class ProjectiveDetail():
             to_world = sensor.world_transform()
             sensor_center = to_world @ mi.Point3f(0)
 
+            # Trace the camera segment at the same wavelengths as the
+            # foreground and background radiance estimates.
+            sample = sampler.next_1d() if mi.is_spectral else 0
+            wavelengths, weight = sensor.sample_wavelengths(
+                dr.zeros(mi.SurfaceInteraction3f), sample, active)
+
             # Is the boundary point visible or is occluded?
             ss_invert = mi.SilhouetteSample3f(ss)
             ss_invert.d = -ss_invert.d
-            ray_test = ss_invert.spawn_ray()
+            ray_test = ss_invert.spawn_ray(wavelengths)
 
             dist = dr.norm(sensor_center - ray_test.o)
             ray_test.maxt = dist * (1 - mi.math.ShadowEpsilon)
@@ -177,22 +183,15 @@ class ProjectiveDetail():
 
             # Is the boundary point within the view frustum?
             it = dr.zeros(mi.Interaction3f)
-            it.p = ss.p
+            it.p, it.time, it.wavelengths = ss.p, ss.time, wavelengths
             ds, _ = sensor.sample_direction(it, mi.Point2f(0), active)
             visible &= ds.pdf != 0
-
-            # Sample wavelengths
-            wavelength_sample = 0
-            if mi.is_spectral:
-                wavelength_sample = sampler.next_1d()
-            wavelengths, weight = sensor.sample_wavelengths(
-                dr.zeros(mi.SurfaceInteraction3f),  wavelength_sample, active)
 
             # Estimate the radiance difference along that path
             radiance_diff, _ = self.parent.sample_radiance_difference(
                 scene, ss, 0, sampler, wavelengths, visible)
 
-        return radiance_diff * weight, wavelengths
+        return dr.select(visible, tr * radiance_diff * weight, 0), wavelengths
 
     #####################################################################
     ##               Indirect discontinuous derivatives                ##
