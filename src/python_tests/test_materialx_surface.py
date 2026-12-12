@@ -59,6 +59,7 @@ def test_document_relative_textures(variant_cuda_ad_rgb, tmp_path, monkeypatch):
     import mitsuba as mi
     file = tmp_path / 'texture.exr'
     image = np.full((4, 4, 3), [0.1, 0.2, 0.4], dtype=np.float32)
+    image[:2, :, :] = [.4, .8, .1]
     mi.Bitmap(image).write(str(file))
     doc, shader = _material()
     tex = doc.addNode('image', 'Albedo', 'color3')
@@ -73,9 +74,13 @@ def test_document_relative_textures(variant_cuda_ad_rgb, tmp_path, monkeypatch):
     props = load_materialx(path)['bsdf']
     field = mi.load_dict(props['base_color'])
     si = mi.SurfaceInteraction3f()
-    si.uv = [0.5, 0.5]
+    si.uv = [0.5, 0.25]
     np.testing.assert_allclose(np.array(field.eval(si)).reshape(3),
                                [0.05, 0.1, 0.2], atol=1e-5)
+    flipped = load_materialx(path, uv_origin='upper_left')['bsdf']
+    field = mi.load_dict(flipped['base_color'])
+    np.testing.assert_allclose(np.array(field.eval(si)).reshape(3),
+                               [0.2, 0.4, 0.05], atol=1e-5)
     assert mi.load_dict(props) is not None
 
 

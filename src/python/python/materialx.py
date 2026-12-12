@@ -149,8 +149,11 @@ def _field(value):
 
 
 class _Graph:
-    def __init__(self, directory):
+    def __init__(self, directory, uv_origin):
         self.directory = directory
+        if uv_origin not in ('lower_left', 'upper_left'):
+            raise MaterialXError("uv_origin must be 'lower_left' or 'upper_left'.")
+        self.uv_origin = uv_origin
         self.cache = {}
 
     def value(self, node, key):
@@ -214,10 +217,15 @@ class _Graph:
         if space in _SRGB and path.suffix.lower() not in ('.jpg', '.jpeg', '.png'):
             raise MaterialXError("sRGB decoding requires a tagged PNG or JPEG image.")
         # The bitmap field decodes sRGB before bilinear filtering. Keep raw
-        # access for linear and non-color data. Mesh UVs use file-row order.
+        # access for linear and non-color data.
         image = {'type': 'bitmap', 'filename': str(path.resolve()),
                  'filter_type': filters[mode], 'wrap_mode': wrap[u],
                  'raw': space not in _SRGB}
+        if self.uv_origin == 'lower_left':
+            # The MaterialX image node assigns UV (0, 0) to the lower
+            # left. Mitsuba's bitmap addresses row zero at the top.
+            import mitsuba as mi
+            image['to_uv'] = mi.ScalarTransform4f().translate([0, 1, 0]).scale([1, -1, 1])
         if node.getType() == 'float':
             return {'type': 'math', 'expr': 'in[0].r', 'in0': image}
         return image
@@ -280,7 +288,8 @@ _SURFACE = ('base_weight', 'base_color', 'base_diffuse_roughness', 'base_metalne
 
 
 def load_materialx(source, material=None, *, translate_standard_surface=False,
-                   layer_model='openpbr', luminance_scale=None, directory=None):
+                   layer_model='openpbr', luminance_scale=None, directory=None,
+                   uv_origin='lower_left'):
     """Return shape properties for a MaterialX document or file.
 
     The default accepts the paired OpenPBR RGB surface subset. Select
@@ -288,10 +297,12 @@ def load_materialx(source, material=None, *, translate_standard_surface=False,
     Standard Surface translation uses MaterialX's own approximate translation
     graph and is never automatic. Emissive graphs require an explicit scene
     radiance per nit. Relative files resolve against the source document or
-    the optional directory. Input documents are left untouched.
+    the optional directory. By default UVs follow the MaterialX lower-left
+    convention. Select ``uv_origin='upper_left'`` for geometry loaders that
+    already flip V. Input documents are left untouched.
     """
     doc, shader, root = _shader(source, material, translate_standard_surface)
-    graph = _Graph(Path(directory) if directory is not None else root)
+    graph = _Graph(Path(directory) if directory is not None else root, uv_origin)
     names = {p.getName() for p in shader.getInputs()}
 
     def value(key):
