@@ -193,5 +193,11 @@ if _os.environ.get('NB_STUBGEN'):
     # Score and set the variant with the largest API surface for stub generation
     _S = {'scalar': 1, 'llvm': 200, 'cuda': 300, 'mono': 10, 'rgb': 20,
           'spectral': 30, 'polarized': 100}
-    set_variant(max(variants(),
+    # A headless build can compile CUDA variants without a CUDA driver.
+    # Importing such a variant during stub generation initializes device
+    # arrays before the first render. Prefer a backend the builder can run.
+    _available = [v for v in variants()
+                  if not (v.startswith('cuda') and not _dr.has_backend(_dr.JitBackend.CUDA))
+                  and not (v.startswith('llvm') and not _dr.has_backend(_dr.JitBackend.LLVM))]
+    set_variant(max(_available,
                     key=lambda v: sum(s for f, s in _S.items() if f in v)))

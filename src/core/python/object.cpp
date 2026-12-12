@@ -20,6 +20,7 @@ MI_PY_EXPORT(Object) {
         .def_value(ObjectType, Scene)
         .def_value(ObjectType, Sensor)
         .def_value(ObjectType, Film)
+        .def_value(ObjectType, PostProcess)
         .def_value(ObjectType, Emitter)
         .def_value(ObjectType, Sampler)
         .def_value(ObjectType, Shape)

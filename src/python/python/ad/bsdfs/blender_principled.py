@@ -1217,11 +1217,13 @@ class BlenderPrincipledBSDF(mi.BSDF):
         attr = self.fetch_attributes(si, active)
         return self._sample_impl(attr, ctx, si, sample1, sample2, active)
 
-    def eval_null_transmission(self, si, active):
-        if self.has_alpha:
-            return 1.0 - dr.clip(self.alpha.eval_1(si, active), 0.0, 1.0)
-        else:
-            return 0.0
+    def eval_null(self, si, active=True):
+        # The shadow walk uses the same unscattered fraction as sample().
+        if not self.has_alpha:
+            return mi.Spectrum(0.0)
+        t = 1.0 - dr.clip(self.alpha.eval_1(si, active), 0.0, 1.0)
+        t = mi.UnpolarizedSpectrum(dr.select(active, t, 0.0))
+        return mi.mueller.absorber(t) if mi.is_polarized else t
 
     def to_string(self):
         return (
