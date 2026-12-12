@@ -3,6 +3,8 @@
 #include <mitsuba/core/transform.h>
 #include <mitsuba/core/bbox.h>
 
+#include "projection_motion.h"
+
 NAMESPACE_BEGIN(mitsuba)
 
 /**!
@@ -70,6 +72,16 @@ Perspective pinhole camera (:monosp:`perspective`)
    - Specifies the ratio of vertical to horizontal focal length (fy / fx).
      (Default: :monosp:`1.0`)
    - |exposed|
+
+ * - projection_scale_open, projection_scale_close
+   - |float|
+   - Optional positive ratios of the projected film size at shutter opening
+     and closing to its size at mid-exposure. For a fixed sensor, divide the
+     focal length at the midpoint by that at each endpoint. The projection
+     interpolates linearly in camera space through the midpoint using the
+     actual ray time after applying the shutter profile. The camera's usual
+     field of view and :monosp:`projection_transform()` describe the midpoint.
+     (Default: :monosp:`1` for both)
 
  * - shutter_table
    - |string|
@@ -178,7 +190,7 @@ public:
                    world_transform_string, check_to_world, position_bounds)
     MI_IMPORT_TYPES()
 
-    PerspectiveCamera(const Properties &props) : Base(props) {
+    PerspectiveCamera(const Properties &props) : Base(props), m_zoom(props) {
         ScalarVector2i size = m_film->size();
         double aspect =
             (size.x() / (double) size.y()) * (double) dr::slice(m_pixel_aspect_ratio);
@@ -267,6 +279,12 @@ public:
                                  position_sample.y() + m_scaled_principal_point_offset.y(),
                                  0.f);
 
+        Float scale = m_zoom.scale(ray.time, m_shutter_open, m_shutter_open_time);
+        if (m_zoom.enabled()) {
+            near_p.x() *= scale;
+            near_p.y() *= scale;
+        }
+
         // Convert into a normalized ray direction; adjust the ray interval accordingly.
         Vector3f d = dr::normalize(Vector3f(near_p));
 
@@ -286,7 +304,9 @@ public:
         // tangentially. The factor cos^1.5 is the geometric mean and gives a
         // circular cone of equal area.
         ray.cone.spread = m_pixel_spread * d.z() * dr::sqrt(d.z());
-        ray.cone.width  = ray.cone.spread * near_t;
+        if (m_zoom.enabled())
+            ray.cone.spread *= scale;
+        ray.cone.width = ray.cone.spread * near_t;
 
         return { ray, wav_weight };
     }
@@ -313,7 +333,13 @@ public:
         if (dr::none_or<false>(active))
             return { ds, dr::zeros<Spectrum>() };
 
-        Point3f screen_sample = m_sample_to_camera.inverse() * ref_p;
+        Float scale = m_zoom.scale(it.time, m_shutter_open, m_shutter_open_time);
+        Point3f projected = ref_p;
+        if (m_zoom.enabled()) {
+            projected.x() /= scale;
+            projected.y() /= scale;
+        }
+        Point3f screen_sample = m_sample_to_camera.inverse() * projected;
         ds.uv = Point2f(screen_sample.x() - m_scaled_principal_point_offset.x(),
                         screen_sample.y() - m_scaled_principal_point_offset.y());
         active &= (ds.uv.x() >= 0) && (ds.uv.x() <= 1) && (ds.uv.y() >= 0) &&
@@ -335,7 +361,10 @@ public:
         ds.n    = trafo * Vector3f(0.0f, 0.0f, 1.0f);
         ds.pdf  = dr::select(active, Float(1.f), Float(0.f));
 
-        return { ds, Spectrum(importance(local_d, active) * inv_dist * inv_dist * rs_weight) };
+        Float value = importance(local_d, active);
+        if (m_zoom.enabled())
+            value /= dr::square(scale);
+        return { ds, Spectrum(value * inv_dist * inv_dist * rs_weight) };
     }
 
     ScalarBoundingBox3f bbox() const override { return position_bounds(); }
@@ -415,6 +444,7 @@ public:
 
     MI_DECLARE_CLASS(PerspectiveCamera)
 private:
+    ProjectionMotion<Float> m_zoom;
     ProjectiveTransform4f m_sample_to_camera;
     BoundingBox2f m_image_rect;
     Float m_normalization;

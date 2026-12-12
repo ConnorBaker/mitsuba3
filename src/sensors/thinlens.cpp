@@ -4,6 +4,8 @@
 #include <mitsuba/core/bbox.h>
 #include "aperture.h"
 
+#include "projection_motion.h"
+
 NAMESPACE_BEGIN(mitsuba)
 
 /**!
@@ -94,6 +96,16 @@ Perspective camera with a thin lens (:monosp:`thinlens`)
    - Specifies the ratio of vertical to horizontal focal length (fy / fx).
      (Default: :monosp:`1.0`)
    - |exposed|
+
+ * - projection_scale_open, projection_scale_close
+   - |float|
+   - Optional positive ratios of the projected film size at shutter opening
+     and closing to its size at mid-exposure. For a fixed sensor, divide the
+     focal length at the midpoint by that at each endpoint. The projection
+     interpolates linearly in camera space through the midpoint using the
+     actual ray time after applying the shutter profile. The camera's usual
+     field of view and :monosp:`projection_transform()` describe the midpoint.
+     (Default: :monosp:`1` for both)
 
  * - shutter_table
    - |string|
@@ -212,7 +224,8 @@ public:
                     check_to_world, position_bounds)
     MI_IMPORT_TYPES()
 
-    ThinLensCamera(const Properties &props) : Base(props), m_aperture(props) {
+    ThinLensCamera(const Properties &props)
+        : Base(props), m_zoom(props), m_aperture(props) {
         ScalarVector2i size = m_film->size();
         double aspect =
             (size.x() / (double) size.y()) * (double) dr::slice(m_pixel_aspect_ratio);
@@ -326,6 +339,12 @@ public:
                                  position_sample.y() + m_scaled_principal_point_offset.y(),
                                  0.f);
 
+        Float scale = m_zoom.scale(ray.time, m_shutter_open, m_shutter_open_time);
+        if (m_zoom.enabled()) {
+            near_p.x() *= scale;
+            near_p.y() *= scale;
+        }
+
         // Aperture position
         Point2f tmp = m_aperture_radius * m_aperture.sample(aperture_sample);
         Point3f aperture_p(tmp.x(), tmp.y(), 0.f);
@@ -351,7 +370,9 @@ public:
         // See the perspective camera for the off-axis cosine term and the
         // initial width at the near plane.
         ray.cone.spread = m_pixel_spread * d.z() * dr::sqrt(d.z());
-        ray.cone.width  = ray.cone.spread * near_t;
+        if (m_zoom.enabled())
+            ray.cone.spread *= scale;
+        ray.cone.width = ray.cone.spread * near_t;
 
         return { ray, wav_weight };
     }
@@ -384,13 +405,20 @@ public:
         // Compute importance value
         Float ct     = Frame3f::cos_theta(local_d),
               inv_ct = dr::rcp(dr::select(active, ct, 1.f));
-        Point3f scr = projection_transform() *
-            (aperture_p + local_d * (m_focus_distance * inv_ct));
+        Point3f focus_p = aperture_p + local_d * (m_focus_distance * inv_ct);
+        Float scale = m_zoom.scale(it.time, m_shutter_open, m_shutter_open_time);
+        if (m_zoom.enabled()) {
+            focus_p.x() /= scale;
+            focus_p.y() /= scale;
+        }
+        Point3f scr = projection_transform() * focus_p;
         // The reference point was clipped above. A focal plane beyond
         // far_clip still yields valid film coordinates for closer points.
         Point2f uv = dr::head<2>(scr);
         Mask valid = active && dr::all(uv >= 0.f) && dr::all(uv <= 1.f);
         Float value = dr::select(valid, m_normalization * inv_ct * inv_ct * inv_ct, 0.f);
+        if (m_zoom.enabled())
+            value /= dr::square(scale);
 
         if (dr::none_or<false>(valid))
             return { ds, dr::zeros<Spectrum>() };
@@ -435,6 +463,7 @@ public:
 
     MI_DECLARE_CLASS(ThinLensCamera)
 private:
+    ProjectionMotion<Float> m_zoom;
     ProjectiveTransform4f m_sample_to_camera;
     BoundingBox2f m_image_rect;
     CameraAperture<Float> m_aperture;

@@ -236,3 +236,46 @@ def test_shutter_shifted_connections(variants_all_backends_once, kind):
     ds, weight = sensor.sample_direction(it, [0.5, 0.5])
     assert dr.allclose(ds.pdf, 0.)
     assert dr.allclose(weight, 0.)
+
+
+@pytest.mark.parametrize("kind", ["perspective", "thinlens"])
+def test_shutter_projection_motion(variants_all_backends_once, kind):
+    """Interpolation of projected coordinates agrees with a static lens."""
+    import math
+
+    spec = {
+        "type": kind, "fov": 50, "fov_axis": "y", "pixel_aspect_ratio": 1.3,
+        "near_clip": 0.25, "far_clip": 10., "principal_point_offset_x": 0.1,
+        "shutter_open": -2., "shutter_close": 2.,
+        "film": {"type": "hdrfilm", "width": 32, "height": 16},
+    }
+    if kind == "thinlens":
+        spec.update(aperture_radius=0.1, focus_distance=3.)
+    zoom = {"projection_scale_open": 1.5, "projection_scale_close": 0.4}
+    sensor = mi.load_dict({**spec, **zoom})
+    pos, pupil = [0.375, 0.625], [0.7, 0.8]
+    for time, scale in [(-2., 1.5), (-1., 1.25), (0., 1.), (1., 0.7), (2., 0.4)]:
+        fov = math.degrees(2 * math.atan(scale * math.tan(math.radians(25))))
+        reference = mi.load_dict(dict(spec, fov=fov))
+        a, _ = sensor.sample_ray(time, 0.5, pos, pupil)
+        b, _ = reference.sample_ray(time, 0.5, pos, pupil)
+        assert dr.allclose(a.o, b.o, atol=1e-6)
+        assert dr.allclose(a.d, b.d, atol=1e-6)
+        assert dr.allclose(a.cone.spread, b.cone.spread)
+        it = dr.zeros(mi.Interaction3f)
+        it.p, it.time = a(2.), a.time
+        ds, weight = sensor.sample_direction(it, pupil)
+        _, expected = reference.sample_direction(it, pupil)
+        assert dr.allclose(ds.uv, [12., 10.])
+        assert dr.any(weight > 0, axis=None)
+        assert dr.allclose(weight, expected)
+
+    # Remap the ray time before evaluating zoom.
+    rolling = mi.load_dict({**spec, **zoom, "rolling_shutter_type": "top"})
+    ray, _ = rolling.sample_ray(-2., 0.5, pos, pupil)
+    ref, _ = sensor.sample_ray(0.5, 0.5, pos, pupil)
+    assert dr.allclose(ray.time, 0.5)
+    assert dr.allclose(ray.d, ref.d)
+
+    with pytest.raises(RuntimeError, match="projection_scale"):
+        mi.load_dict(dict(spec, projection_scale_close=0.))
