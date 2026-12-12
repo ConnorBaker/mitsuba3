@@ -129,14 +129,25 @@ def fresnel_schlick_approx(
     )
 
 
-def fresnel_f82_tint(cosine, r0, tint):
-    """OpenPBR 1.1 metallic Fresnel, including the Cycles F82 edge tint."""
-    mu = dr.clip(dr.abs(cosine), 0.0, 1.0)
+def _f82_coefficient(r0, tint):
+    """Cycles' F82-tint coefficient at cos(theta) = 1/7."""
     edge = 1.0 / 7.0
     reference = dr.lerp(r0, 1.0, (1.0 - edge) ** 5)
-    basis = mu * (1.0 - mu) ** 6 / (edge * (1.0 - edge) ** 6)
-    return (dr.lerp(r0, 1.0, (1.0 - mu) ** 5)
-            - reference * (1.0 - dr.clip(tint, 0.0, 1.0)) * basis)
+    return (reference * (1.0 - dr.clip(tint, 0.0, 1.0))
+            / (edge * (1.0 - edge) ** 6))
+
+
+def fresnel_f82_tint(cosine, r0, tint):
+    """OpenPBR metallic Fresnel with Cycles' nonnegative reflectance bound."""
+    mu = dr.clip(dr.abs(cosine), 0.0, 1.0)
+    result = (dr.lerp(r0, 1.0, (1.0 - mu) ** 5)
+              - _f82_coefficient(r0, tint) * mu * (1.0 - mu) ** 6)
+    return dr.clip(result, 0.0, 1.0)
+
+
+def fresnel_f82_average(r0, tint):
+    """Cosine-weighted single-scatter average used by Cycles' GGX compensation."""
+    return dr.lerp(r0, 1.0, 1 / 21) - _f82_coefficient(r0, tint) / 126
 
 
 def microfacet_fresnel(
