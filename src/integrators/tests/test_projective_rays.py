@@ -43,3 +43,10 @@ def test_projective_foreground_spectrum(variants_vec_backends_once_spectral,
         assert dr.all(active)
         assert dr.allclose(mi.unpolarized_spectrum(delta),
                            1 + (wavelength - 400) / 100)
+
+
+def test_silhouette_time(variants_all_backends_once):
+    ss = dr.zeros(mi.SilhouetteSample3f)
+    ss.time = 0.625
+    ss.d = mi.Vector3f(0, 0, 1)
+    assert dr.allclose(ss.spawn_ray().time, 0.625)

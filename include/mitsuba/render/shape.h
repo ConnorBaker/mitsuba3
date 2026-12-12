@@ -175,7 +175,7 @@ struct SilhouetteSample : public PositionSample<Float_, Spectrum_> {
     Ray3f spawn_ray(Wavelength wavelengths = dr::zeros<Wavelength>()) const {
         Vector3f o_offset = (1 + dr::max(dr::abs(p))) *
                             (d * offset + n * math::PositionEpsilon<Float>);
-        return Ray3f(p + o_offset, d, 0.f, wavelengths);
+        return Ray3f(p + o_offset, d, time, wavelengths);
     }
 
     // =============================================================

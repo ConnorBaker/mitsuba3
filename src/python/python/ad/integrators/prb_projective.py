@@ -448,8 +448,7 @@ class PathProjectiveIntegrator(PSIntegrator):
 
         # Create a dummy ray that we never perform ray-intersection with to
         # compute other fields in ``si``
-        dummy_ray = mi.Ray3f(ss.p - ss.d, ss.d)
-        dummy_ray.wavelengths = wavelengths
+        dummy_ray = mi.Ray3f(ss.p - ss.d, ss.d, ss.time, wavelengths)
 
         # The ray origin is wrong, but this is fine if we only need the primal
         # radiance
