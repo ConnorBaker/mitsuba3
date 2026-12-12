@@ -371,3 +371,65 @@ def test10_postprocess_aov(variants_all_rgb):
     # The filter scales every channel of the linear image
     linear = mi.render(scene, spp=4, postprocess=False)
     assert dr.allclose(image, linear * 0.5)
+
+
+@pytest.mark.parametrize('window', [(2, 1, 3, 2), (0, 0, 2, 4), (6, 4, 1, 1), (0, 0, 7, 5)])
+@pytest.mark.parametrize('weight', [0, 4])
+def test11_pad_crop_channels(variants_all_rgb, window, weight):
+    """Preserve row order, AOVs, alpha and both weight layouts."""
+    x0, y0, w, h = window
+    film = mi.load_dict({
+        'type': 'hdrfilm', 'width': 7, 'height': 5, 'pixel_format': 'rgba',
+        'crop_offset_x': x0, 'crop_offset_y': y0, 'crop_width': w,
+        'crop_height': h, 'pad_crop': True, 'rfilter': {'type': 'box'},
+    })
+    film.prepare(['aux.X', 'aux.Y'], pixel_weight=weight)
+    block = film.create_block()
+    target = np.zeros((5, 7, 6), dtype=np.float32)
+    for y in range(y0, y0 + h):
+        for x in range(x0, x0 + w):
+            target[y, x] = (x + 1, y + 2, y * 7 + x, 0.5, 72, 83)
+            values = (4 * target[y, x]).tolist()
+            block.put([x + 0.5, y + 0.5], values if weight else values + [4.0])
+    film.put_block(block)
+
+    assert film.storage().shape == (h, w, 7)
+    assert np.array_equal(np.array(film.develop()), target)
+    assert np.array_equal(np.array(film.bitmap()), target)
+    assert film.channels() == ['R', 'G', 'B', 'A', 'aux.X', 'aux.Y']
+
+
+@pytest.mark.parametrize('pad', [False, True])
+def test12_pad_crop_render(variants_all_rgb, pad, tmp_path):
+    """Postprocessing only touches the crop in mi.render and file output."""
+    register_affine()
+    scene = mi.load_dict({
+        'type': 'scene',
+        'integrator': {'type': 'path'},
+        'emitter': {'type': 'constant', 'radiance': 0.5},
+        'sensor': {
+            'type': 'perspective',
+            'film': {
+                'type': 'hdrfilm', 'width': 9, 'height': 7,
+                'crop_width': 5, 'crop_height': 2,
+                'crop_offset_x': 1, 'crop_offset_y': 3,
+                **({'pad_crop': True} if pad else {}),
+                'pixel_format': 'rgba', 'rfilter': {'type': 'box'},
+                'filter': {'type': 'affine', 'offset': 0.125}
+            }
+        }
+    })
+    film = scene.sensors()[0].film()
+    target = np.zeros((7, 9, 4), dtype=np.float32)
+    region = target[3:5, 1:6]
+    region[:] = [0.5, 0.5, 0.5, 1]
+    linear = mi.render(scene, spp=1, postprocess=False)
+    assert np.allclose(np.array(linear), target if pad else region)
+    region += 0.125
+    image = mi.render(scene, spp=1)
+    assert np.allclose(np.array(image), target if pad else region)
+    assert np.allclose(np.array(film.develop()), target if pad else region)
+    assert film.storage().shape == (2, 5, 5)
+    path = str(tmp_path / 'padded.exr')
+    film.write(path)
+    assert np.allclose(np.array(mi.Bitmap(path)), target if pad else region)

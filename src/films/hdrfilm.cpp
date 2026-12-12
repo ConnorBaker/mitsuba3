@@ -18,7 +18,7 @@ High dynamic range film (:monosp:`hdrfilm`)
 -------------------------------------------
 
 .. pluginparameters::
- :extra-rows: 8
+ :extra-rows: 9
 
  * - width, height
    - |int|
@@ -47,6 +47,12 @@ High dynamic range film (:monosp:`hdrfilm`)
    - These parameters can optionally be provided to select a sub-rectangle
      of the output. In this case, only the requested regions
      will be rendered. (Default: Unused)
+
+ * - pad_crop
+   - |bool|
+   - If set to |true|, return full-sized images with zeros in every channel
+     outside the crop. Only the crop is sampled, stored and post-processed.
+     (Default: |false|, return the cropped image)
 
  * - sample_border
    - |bool|
@@ -156,6 +162,7 @@ public:
     MI_IMPORT_TYPES(ImageBlock)
 
     HDRFilm(const Properties &props) : Base(props) {
+        this->m_pad_crop = props.get<bool>("pad_crop", false);
         std::string pixel_format = string::to_lower(
             props.get<std::string_view>("pixel_format", "rgb"));
 

@@ -289,6 +289,9 @@ protected:
     /// Rebuild the buffer underlying \ref launch_params()
     void update_launch_params();
 
+    // Embed the crop in a zero-filled full frame, or extract it for filtering.
+    TensorXf remap_crop(const TensorXf &image, bool pad) const;
+
     /// Divide the channels of a storage tensor by its trailing weight channel
     TensorXf divide_by_weight(const TensorXf &raw) const;
 
@@ -297,6 +300,7 @@ protected:
     ScalarVector2u m_crop_size;
     ScalarPoint2u m_crop_offset;
     bool m_sample_border;
+    bool m_pad_crop = false;
     ref<ReconstructionFilter> m_filter;
     ref<Field> m_srf;
     std::vector<ref<PostProcess>> m_postprocess;

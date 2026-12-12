@@ -305,10 +305,51 @@ Film<Float, Spectrum>::develop(bool postprocess) const {
         image = divide_by_weight(raw);
     }
 
-    if (!postprocess || m_postprocess.empty())
-        return image;
+    if (postprocess && !m_postprocess.empty())
+        image = apply_postprocess(image, m_channels);
 
-    return apply_postprocess(image, m_channels);
+    if (m_pad_crop && dr::any(m_crop_size != m_size))
+        image = remap_crop(image, true);
+    return image;
+}
+
+MI_VARIANT typename Film<Float, Spectrum>::TensorXf
+Film<Float, Spectrum>::remap_crop(const TensorXf &image, bool pad) const {
+    using Array = typename TensorXf::Array;
+
+    uint32_t w = m_size.x(), h = m_size.y(),
+             cw = m_crop_size.x(), ch = m_crop_size.y();
+    size_t channels = image.shape(2);
+    if (!w || !h || !cw || !ch || !channels || channels > UINT32_MAX / w / h)
+        Throw("pad_crop: invalid or oversized frame (%u x %u x %zu).",
+              w, h, channels);
+
+    // Each row of the crop maps to one contiguous run, including every AOV.
+    uint32_t row = (uint32_t) channels * cw,
+             stride = (uint32_t) channels * w,
+             start = stride * m_crop_offset.y() + (uint32_t) channels * m_crop_offset.x();
+
+    const Array &source = image.array();
+    Array result;
+    if (pad)
+        result = dr::zeros<Array>(stride * h);
+    if constexpr (dr::is_jit_v<Float>) {
+        UInt32 i = dr::arange<UInt32>(row * ch),
+               j = start + i + (i / row) * (stride - row);
+        if (pad)
+            dr::scatter(result, source, j);
+        else
+            result = dr::gather<Float>(source, j);
+    } else {
+        if (!pad)
+            result = dr::empty<Array>(row * ch);
+        for (uint32_t y = 0; y < ch; ++y) {
+            uint32_t i = y * row, j = start + y * stride;
+            memcpy(result.data() + (pad ? j : i),
+                   source.data() + (pad ? i : j), row * sizeof(ScalarFloat));
+        }
+    }
+    return TensorXf(result, { pad ? h : ch, pad ? w : cw, channels });
 }
 
 MI_VARIANT typename Film<Float, Spectrum>::TensorXf
@@ -427,7 +468,12 @@ MI_VARIANT void Film<Float, Spectrum>::write(const fs::path &path) const {
 MI_VARIANT typename Film<Float, Spectrum>::TensorXf
 Film<Float, Spectrum>::apply_postprocess(
     const TensorXf &image, const std::vector<std::string> &channels) const {
-    TensorXf result = image;
+    // The Python AD wrapper calls this separately on develop(false), which
+    // is already padded. Run the same filters on the same crop in both paths.
+    bool padded = m_pad_crop && !m_postprocess.empty() &&
+                  dr::any(m_crop_size != m_size) && image.ndim() == 3 &&
+                  image.shape(0) == m_size.y() && image.shape(1) == m_size.x();
+    TensorXf result = padded ? remap_crop(image, false) : image;
 
     for (size_t i = 0; i < m_postprocess.size(); ++i) {
         TensorXf output = m_postprocess[i]->eval(result, channels);
@@ -443,7 +489,7 @@ Film<Float, Spectrum>::apply_postprocess(
         result = std::move(output);
     }
 
-    return result;
+    return padded ? remap_crop(result, true) : result;
 }
 
 // -----------------------------------------------------------------------------
@@ -457,7 +503,7 @@ Film<Float, Spectrum>::sensor_response_function() {
 
 MI_VARIANT void Film<Float, Spectrum>::set_crop_window(const ScalarPoint2u &crop_offset,
                                                        const ScalarVector2u &crop_size) {
-    if (dr::any(crop_offset + crop_size > m_size))
+    if (dr::any(crop_size > m_size) || dr::any(crop_offset > m_size - crop_size))
         Throw("Invalid crop window specification: crop_offset(%u, %u) + "
               "crop_size(%u, %u) > size(%u, %u)", crop_offset.x(), crop_offset.y(),
               crop_size.x(), crop_size.y(), m_size.x(), m_size.y());
