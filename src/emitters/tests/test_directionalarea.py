@@ -49,7 +49,7 @@ def test01_constructor(variant_scalar_rgb):
 
 @pytest.mark.parametrize("spectrum_key", spectrum_dicts.keys())
 def test02_eval(variants_vec_spectral, spectrum_key):
-    # Check that eval() always returns 0.0 for a 
+    # Check that eval() always returns 0.0 for a
     # directional area emitter since it is a degenerate light source.
 
     shape, _ = create_emitter_and_spectrum(spectrum_key)
