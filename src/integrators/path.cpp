@@ -28,6 +28,23 @@ Path tracer (:monosp:`path`)
    - Optional budget for null crossings, separate from the number of
      scattering vertices. The default (-1) allows unlimited crossings.
 
+ * - film_transparent
+   - |bool|
+   - Suppress camera views of the environment, including through null
+     boundaries. Lighting and reflections still see it. Use an RGBA film
+     to retain coverage. (Default: false)
+
+ * - cycles_lobe_limits
+   - |bool|
+   - Enable the Cycles per-lobe path truncation controls below. These
+     bias light transport and are disabled by default.
+
+ * - diffuse_max_depth, glossy_max_depth, transmission_max_depth
+   - |int|
+   - Blender bounce counts for diffuse reflection, other reflection and
+     non-null transmission respectively. Zero keeps direct light, -1
+     leaves a lobe unlimited. Requires :monosp:`cycles_lobe_limits`.
+
  * - blur_glossy
    - |float|
    - Cycles-style roughness floor after scattering. Zero disables it.
@@ -115,11 +132,21 @@ public:
         if (blur < 0.f)
             Throw("blur_glossy must be non-negative.");
         m_filter_glossy = blur == 0.f ? 0.f : 1.f / blur;
-        for (const char *key : { "diffuse_max_depth", "glossy_max_depth",
-                                 "transmission_max_depth" })
-            if (props.has_property(key))
+        m_film_transparent = props.get<bool>("film_transparent", false);
+        bool limits = props.get<bool>("cycles_lobe_limits", false);
+        auto read_limit = [&](const char *key) {
+            if (!limits && props.has_property(key))
                 Throw("Unsupported per-lobe limit '%s'. Set the per-lobe "
-                      "limits to max_bounces in the source scene.", key);
+                      "limits to max_bounces in the source scene or explicitly "
+                      "enable cycles_lobe_limits to truncate transport.", key);
+            int value = props.get<int>(key, -1);
+            if (value < -1)
+                Throw("%s must be non-negative or -1.", key);
+            return value;
+        };
+        m_diffuse_max_depth = read_limit("diffuse_max_depth");
+        m_glossy_max_depth = read_limit("glossy_max_depth");
+        m_transmission_max_depth = read_limit("transmission_max_depth");
 
         ScalarFloat reg_r0 = props.get<ScalarFloat>("regularize_roughness", 0.f);
         if (reg_r0 < 0.f)
@@ -205,10 +232,13 @@ public:
             UInt32 null_depth = 0u;
             Bool stop_next = false;
             Float min_ray_pdf = dr::Infinity<Float>;
+            UInt32 diffuse_depth = 0u, glossy_depth = 0u, transmission_depth = 0u;
+            Bool stop_scattering = false;
 
             DRJIT_STRUCT(LoopState, ray, pi, throughput, result, eta,
                          valid_ray, vertex, active, sampler, null_depth,
-                         stop_next, min_ray_pdf)
+                         stop_next, min_ray_pdf, diffuse_depth, glossy_depth,
+                         transmission_depth, stop_scattering)
         } ls = {
             ray,
             pi,
@@ -256,6 +286,11 @@ public:
 
             // The emitter lookup uses the mask of the ray that produced 'si'
             EmitterPtr emitter = si.emitter(scene, ls.vertex.ray_mask);
+            // A specular reflection can retain camera visibility. A real
+            // path vertex, unlike a null crossing, ends camera transparency.
+            if (m_film_transparent)
+                emitter = dr::select(!si.is_valid() && ls.vertex.depth == 0u,
+                                     EmitterPtr(nullptr), emitter);
             ls.valid_ray |= emitter != nullptr;
 
             if (dr::any_or<true>(emitter != nullptr)) {
@@ -286,10 +321,12 @@ public:
 
             // Continue tracing the path at this point? Null crossings don't
             // count when checking for the max_depth cutoff.
-            Bool depth_ok  = ls.vertex.depth + 1 < m_max_depth,
+            Bool depth_ok  = ls.vertex.depth + 1 < m_max_depth && !ls.stop_scattering,
                  can_cross = has_null ? has_flag(bsdf_flags, BSDFFlags::Null)
                                       : Mask(false),
                  active_next = si.is_valid() && !ls.stop_next && (depth_ok || can_cross);
+            if (m_film_transparent)
+                ls.valid_ray |= si.is_valid() && !can_cross;
 
             if (dr::none_or<false>(active_next)) {
                 ls.active = false;
@@ -388,6 +425,26 @@ public:
                 ls.stop_next |= crossing &&
                                 ls.null_depth >= (uint32_t) m_transparent_max_depth;
             }
+
+            // Cycles 5.3 passes UI count + 1 to path_state_next(), then
+            // compares after incrementing. At the limit keep terminal
+            // emission and null crossings (TERMINATE_AFTER_TRANSPARENT).
+            // Translucent transmission spends only the transmission budget.
+            if (m_diffuse_max_depth >= 0 || m_glossy_max_depth >= 0 ||
+                m_transmission_max_depth >= 0) {
+                Mask real = active_next && scattered,
+                     transmit = has_flag(bsdf_sample.sampled_type, BSDFFlags::Transmission),
+                     diffuse = has_flag(bsdf_sample.sampled_type, BSDFFlags::Diffuse);
+                auto charge = [&](UInt32 &count, int limit, Mask event) {
+                    if (limit >= 0) {
+                        count += dr::select(real && event, 1u, 0u);
+                        ls.stop_scattering |= count > (uint32_t) limit;
+                    }
+                };
+                charge(ls.transmission_depth, m_transmission_max_depth, transmit);
+                charge(ls.diffuse_depth, m_diffuse_max_depth, !transmit && diffuse);
+                charge(ls.glossy_depth, m_glossy_max_depth, !transmit && !diffuse);
+            }
             // Both roughness controls use this history. Null events do not
             // make a directly visible surface an indirect scattering vertex.
             if (m_filter_glossy != 0.f || m_regularize_enabled)
@@ -450,6 +507,8 @@ public:
     }
 
     int m_transparent_max_depth = -1;
+    int m_diffuse_max_depth = -1, m_glossy_max_depth = -1, m_transmission_max_depth = -1;
+    bool m_film_transparent = false;
     ScalarFloat m_filter_glossy = 0.f;
     ScalarFloat m_regularize_r0 = 0.f;
     ScalarFloat m_regularize_lambda = 1.f / 6.f;
