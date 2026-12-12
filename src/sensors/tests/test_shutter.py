@@ -182,3 +182,25 @@ def test_shutter_scanline_render(variant_cuda_ad_rgb):
     t = (np.arange(8)[:, None] + 1) / 8
     image = np.array(mi.render(scene, spp=1, seed=41))
     assert np.allclose(image[:, :, 0], (x < 0.03 - t).astype(float))
+
+
+def test_shutter_batch(variants_all_backends_once):
+    child = {"type": "orthographic", "rolling_shutter_discrete": True,
+             "shutter_open": -1., "shutter_close": 1.}
+    spec = {
+        "type": "batch",
+        "shutter_open": -1., "shutter_close": 1.,
+        "film": {"type": "hdrfilm", "width": 16, "height": 8},
+        "sensor_0": dict(child, rolling_shutter_type="left"),
+        "sensor_1": dict(child, rolling_shutter_type="right"),
+    }
+    batch = mi.load_dict(spec)
+    # Local x=0.3 on both children selects column 2 of 8.
+    for x, expected in [(0.15, -0.25), (0.65, 0.5)]:
+        ray, _ = batch.sample_ray(0., 0.5, [x, 0.5], [0.5, 0.5])
+        assert dr.allclose(ray.time, expected)
+
+    with pytest.raises(RuntimeError, match="batch shutter interval"):
+        mi.load_dict(dict(spec, shutter_open=0.))
+    with pytest.raises(RuntimeError, match="child cameras"):
+        mi.load_dict(dict(spec, shutter_table="0,1"))

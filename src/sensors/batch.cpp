@@ -31,6 +31,11 @@ sub-sensors. In addition, all of the sub-sensors' films, samplers and shutter
 timings are typically ignored and superseded by the film, sampler and shutter
 timings specified for the `batch` sensor itself.
 
+For rolling shutters or nonuniform exposures, set the readout and exposure
+profile on each child camera and give it the same shutter interval as the
+batch. The batch samples a uniform time in that interval. Each child maps it
+to its own exposure using the position within its view.
+
 .. tabs::
     .. code-tab:: xml
         :name: batch-sensor
@@ -91,6 +96,10 @@ public:
     MI_IMPORT_TYPES(Shape, SensorPtr)
 
     BatchSensor(const Properties &props) : Base(props) {
+        if (this->has_shutter_profile())
+            Throw("BatchSensor: set rolling shutter or shutter_table on the "
+                  "child cameras, using the batch shutter interval.");
+
         for (auto &prop : props.objects()) {
             if (Base *sensor = prop.try_get<Base>()) {
                 m_sensors.push_back(sensor);
@@ -118,6 +127,7 @@ public:
                   "be divisible by the number of child sensors (%zu)!",
                   size.x(), m_sensors.size());
 
+        validate_shutter_intervals();
         m_needs_sample_3 = false;
         for (size_t i = 0; i < m_sensors.size(); ++i) {
             m_sensors[i]->film()->set_size(ScalarPoint2u(sub_size, size.y()));
@@ -240,6 +250,11 @@ public:
         return result;
     }
 
+    void parameters_changed(const std::vector<std::string> &keys) override {
+        Base::parameters_changed(keys);
+        validate_shutter_intervals();
+    }
+
     void traverse(TraversalCallback *cb) override {
         Base::traverse(cb);
         std::string id;
@@ -270,6 +285,16 @@ public:
 
     MI_DECLARE_CLASS(BatchSensor)
 private:
+    void validate_shutter_intervals() const {
+        for (const auto &sensor : m_sensors) {
+            if (sensor->has_shutter_profile() &&
+                (sensor->shutter_open() != this->shutter_open() ||
+                 sensor->shutter_open_time() != this->shutter_open_time()))
+                Throw("BatchSensor: a child using rolling shutter or "
+                      "shutter_table must use the batch shutter interval.");
+        }
+    }
+
     std::vector<ref<Shape>> m_shapes;
     std::vector<ref<Base>> m_sensors;
     DynamicBuffer<SensorPtr> m_sensors_dr;

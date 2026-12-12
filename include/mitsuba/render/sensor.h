@@ -67,7 +67,7 @@ public:
     MI_INLINE Float
     sample_rolling_shutter_time(const Float &time,
                                 const Point2f &position_sample) const {
-        if (m_rolling_shutter_type == RollingShutterType::None && !m_shutter_table_size)
+        if (!has_shutter_profile())
             return time;
         return sample_rolling_shutter_time_impl(time, position_sample);
     }
@@ -78,7 +78,7 @@ public:
     MI_INLINE Float
     eval_rolling_shutter_weight(const Float &time,
                                 const Point2f &position_sample) const {
-        if (m_rolling_shutter_type == RollingShutterType::None && !m_shutter_table_size)
+        if (!has_shutter_profile())
             return 1.f;
         return eval_rolling_shutter_weight_impl(time, position_sample);
     }
@@ -94,6 +94,11 @@ public:
 
     /// Return the length, for which the shutter remains open
     ScalarFloat shutter_open_time() const { return m_shutter_open_time; }
+
+    /// Does the sensor remap the integrator's uniform shutter time?
+    bool has_shutter_profile() const {
+        return m_rolling_shutter_type != RollingShutterType::None || m_shutter_table_size;
+    }
 
     /// Does the sampling technique require a sample for the aperture position?
     bool needs_aperture_sample() const { return m_needs_sample_3; }
