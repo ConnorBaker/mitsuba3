@@ -4,6 +4,7 @@
 #include <mitsuba/render/emitter.h>
 #include <mitsuba/render/integrator.h>
 #include <mitsuba/render/records.h>
+#include "cycles_path.h"
 
 NAMESPACE_BEGIN(mitsuba)
 
@@ -123,31 +124,7 @@ public:
                    m_clamp_direct, m_clamp_indirect, clamp_contribution)
     MI_IMPORT_TYPES(Scene, Sampler, Medium, Emitter, EmitterPtr, BSDF, BSDFPtr)
 
-    PathIntegrator(const Properties &props) : Base(props) {
-        m_transparent_max_depth = props.get<int>("transparent_max_depth", -1);
-        if (m_transparent_max_depth < -1)
-            Throw("transparent_max_depth must be non-negative or -1.");
-
-        ScalarFloat blur = props.get<ScalarFloat>("blur_glossy", 0.f);
-        if (blur < 0.f)
-            Throw("blur_glossy must be non-negative.");
-        m_filter_glossy = blur == 0.f ? 0.f : 1.f / blur;
-        m_film_transparent = props.get<bool>("film_transparent", false);
-        bool limits = props.get<bool>("cycles_lobe_limits", false);
-        auto read_limit = [&](const char *key) {
-            if (!limits && props.has_property(key))
-                Throw("Unsupported per-lobe limit '%s'. Set the per-lobe "
-                      "limits to max_bounces in the source scene or explicitly "
-                      "enable cycles_lobe_limits to truncate transport.", key);
-            int value = props.get<int>(key, -1);
-            if (value < -1)
-                Throw("%s must be non-negative or -1.", key);
-            return value;
-        };
-        m_diffuse_max_depth = read_limit("diffuse_max_depth");
-        m_glossy_max_depth = read_limit("glossy_max_depth");
-        m_transmission_max_depth = read_limit("transmission_max_depth");
-
+    PathIntegrator(const Properties &props) : Base(props), m_controls(props, false) {
         ScalarFloat reg_r0 = props.get<ScalarFloat>("regularize_roughness", 0.f);
         if (reg_r0 < 0.f)
             Throw("PathIntegrator: regularize_roughness must be non-negative (0 "
@@ -229,16 +206,11 @@ public:
             Vertex vertex;
             Bool active;
             Sampler* sampler;
-            UInt32 null_depth = 0u;
-            Bool stop_next = false;
             Float min_ray_pdf = dr::Infinity<Float>;
-            UInt32 diffuse_depth = 0u, glossy_depth = 0u, transmission_depth = 0u;
-            Bool stop_scattering = false;
+            typename CyclesPathControls<Float>::State budgets = { };
 
             DRJIT_STRUCT(LoopState, ray, pi, throughput, result, eta,
-                         valid_ray, vertex, active, sampler, null_depth,
-                         stop_next, min_ray_pdf, diffuse_depth, glossy_depth,
-                         transmission_depth, stop_scattering)
+                         valid_ray, vertex, active, sampler, min_ray_pdf, budgets)
         } ls = {
             ray,
             pi,
@@ -271,8 +243,8 @@ public:
 
             // The first scattering vertex is untouched. Null events leave
             // the PDF bound and previous MIS vertex unchanged.
-            if (m_filter_glossy != 0.f) {
-                Float pdf = m_filter_glossy * ls.min_ray_pdf;
+            if (m_controls.filter_glossy != 0.f) {
+                Float pdf = m_controls.filter_glossy * ls.min_ray_pdf;
                 si.min_alpha = .5f * dr::safe_sqrt(1.f - pdf);
             }
 
@@ -288,7 +260,7 @@ public:
             EmitterPtr emitter = si.emitter(scene, ls.vertex.ray_mask);
             // A specular reflection can retain camera visibility. A real
             // path vertex, unlike a null crossing, ends camera transparency.
-            if (m_film_transparent)
+            if (m_controls.film_transparent)
                 emitter = dr::select(!si.is_valid() && ls.vertex.depth == 0u,
                                      EmitterPtr(nullptr), emitter);
             ls.valid_ray |= emitter != nullptr;
@@ -321,11 +293,11 @@ public:
 
             // Continue tracing the path at this point? Null crossings don't
             // count when checking for the max_depth cutoff.
-            Bool depth_ok  = ls.vertex.depth + 1 < m_max_depth && !ls.stop_scattering,
+            Bool depth_ok  = ls.vertex.depth + 1 < m_max_depth && !ls.budgets.stop_scattering,
                  can_cross = has_null ? has_flag(bsdf_flags, BSDFFlags::Null)
                                       : Mask(false),
-                 active_next = si.is_valid() && !ls.stop_next && (depth_ok || can_cross);
-            if (m_film_transparent)
+                 active_next = si.is_valid() && !ls.budgets.stop_next && (depth_ok || can_cross);
+            if (m_controls.film_transparent)
                 ls.valid_ray |= si.is_valid() && !can_cross;
 
             if (dr::none_or<false>(active_next)) {
@@ -346,7 +318,7 @@ public:
             if (dr::any_or<true>(active_em)) {
                 // Sample the emitter. The sample is detached, and its weight
                 // is attached to the emitter and to the motion of 'si'.
-                bool limited = has_null && m_transparent_max_depth >= 0;
+                bool limited = has_null && m_controls.transparent >= 0;
                 std::tie(ds, em_weight) = scene->sample_emitter_direction(
                     si, ls.sampler->next_2d(), !limited, active_em);
                 active_em &= (ds.pdf != 0.f);
@@ -354,7 +326,7 @@ public:
                     Spectrum tr = scene->ray_test_tr_limited(
                         si.spawn_ray_to(ds), +RayFlags::Default, false,
                         +RayMask::Secondary | +RayMask::Shadow, active_em,
-                        m_transparent_max_depth);
+                        m_controls.transparent);
                     active_em &= dr::any(unpolarized_spectrum(tr) != 0.f);
                     em_weight *= tr;
                 }
@@ -417,37 +389,11 @@ public:
             ls.throughput *= bsdf_weight;
             ls.eta *= bsdf_sample.eta;
 
-            // At the limit collect emission on the far side of the pane,
-            // then stop before the next scattering event.
-            if (has_null && m_transparent_max_depth >= 0) {
-                Mask crossing = active_next && !scattered;
-                ls.null_depth += dr::select(crossing, 1u, 0u);
-                ls.stop_next |= crossing &&
-                                ls.null_depth >= (uint32_t) m_transparent_max_depth;
-            }
-
-            // Cycles 5.3 passes UI count + 1 to path_state_next(), then
-            // compares after incrementing. At the limit keep terminal
-            // emission and null crossings (TERMINATE_AFTER_TRANSPARENT).
-            // Translucent transmission spends only the transmission budget.
-            if (m_diffuse_max_depth >= 0 || m_glossy_max_depth >= 0 ||
-                m_transmission_max_depth >= 0) {
-                Mask real = active_next && scattered,
-                     transmit = has_flag(bsdf_sample.sampled_type, BSDFFlags::Transmission),
-                     diffuse = has_flag(bsdf_sample.sampled_type, BSDFFlags::Diffuse);
-                auto charge = [&](UInt32 &count, int limit, Mask event) {
-                    if (limit >= 0) {
-                        count += dr::select(real && event, 1u, 0u);
-                        ls.stop_scattering |= count > (uint32_t) limit;
-                    }
-                };
-                charge(ls.transmission_depth, m_transmission_max_depth, transmit);
-                charge(ls.diffuse_depth, m_diffuse_max_depth, !transmit && diffuse);
-                charge(ls.glossy_depth, m_glossy_max_depth, !transmit && !diffuse);
-            }
+            m_controls.surface(ls.budgets, bsdf_sample.sampled_type,
+                               active_next && scattered, active_next && !scattered);
             // Both roughness controls use this history. Null events do not
             // make a directly visible surface an indirect scattering vertex.
-            if (m_filter_glossy != 0.f || m_regularize_enabled)
+            if (m_controls.filter_glossy != 0.f || m_regularize_enabled)
                 dr::masked(ls.min_ray_pdf, scattered && active_next) =
                     dr::minimum(ls.min_ray_pdf, bsdf_sample.pdf);
 
@@ -506,10 +452,7 @@ public:
             "]", m_max_depth, m_rr_depth, m_clamp_direct, m_clamp_indirect);
     }
 
-    int m_transparent_max_depth = -1;
-    int m_diffuse_max_depth = -1, m_glossy_max_depth = -1, m_transmission_max_depth = -1;
-    bool m_film_transparent = false;
-    ScalarFloat m_filter_glossy = 0.f;
+    CyclesPathControls<Float> m_controls;
     ScalarFloat m_regularize_r0 = 0.f;
     ScalarFloat m_regularize_lambda = 1.f / 6.f;
     bool m_regularize_enabled = false;

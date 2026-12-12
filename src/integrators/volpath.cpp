@@ -4,6 +4,7 @@
 #include <mitsuba/render/emitter.h>
 #include <mitsuba/render/integrator.h>
 #include <mitsuba/render/records.h>
+#include "cycles_path.h"
 #include <mitsuba/render/medium.h>
 #include <mitsuba/render/phase.h>
 
@@ -24,6 +25,17 @@ Volumetric path tracer (:monosp:`volpath`)
    - Specifies the longest path depth in the generated output image (where -1 corresponds to
      :math:`\infty`). A value of 1 will only render directly visible light sources. 2 will lead
      to single-bounce (direct-only) illumination, and so on. (Default: -1)
+
+ * - cycles_lobe_limits
+   - |bool|
+   - Enable Cycles bounce limits as on :monosp:`path`. In addition,
+     :paramtype:`volume_max_depth` limits real volume scatters. Zero
+     allows direct scattering, -1 leaves the count unlimited. Neither
+     transparent boundaries nor tracking collisions spend this budget.
+
+ * - film_transparent, transparent_max_depth, blur_glossy
+   - |bool|, |int|, |float|
+   - Same background, null surface and roughness controls as :monosp:`path`.
 
  * - rr_depth
    - |int|
@@ -78,8 +90,8 @@ public:
     MI_IMPORT_TYPES(Scene, Sampler, Emitter, EmitterPtr, BSDF, BSDFPtr,
                      Medium, MediumPtr, PhaseFunctionContext)
 
-    VolumetricPathIntegrator(const Properties &props) : Base(props) {
-    }
+    VolumetricPathIntegrator(const Properties &props)
+        : Base(props), m_controls(props, true) { }
 
     MI_INLINE
     Float index_spectrum(const UnpolarizedSpectrum &spec, const UInt32 &idx) const {
@@ -112,7 +124,7 @@ public:
         MediumInteraction3f mei = dr::zeros<MediumInteraction3f>();
         Mask specular_chain = active;
         UInt32 depth = 0;
-        UInt32 ray_mask = +RayMask::Primary;
+        UInt32 ray_mask = +RayMask::Primary | +RayMask::Camera;
 
         // Null tests fold to literals in scenes without null shapes
         bool has_null = scene->has_null_shapes();
@@ -148,11 +160,13 @@ public:
             Mask valid_ray;
             UInt32 ray_mask;
             Sampler* sampler;
+            typename CyclesPathControls<Float>::State budgets = { };
+            Float min_ray_pdf = dr::Infinity<Float>;
 
             DRJIT_STRUCT(LoopState, active, depth, ray, throughput, result, \
                 si, mei, medium, eta, last_scatter_event, \
                 last_scatter_direction_pdf, needs_intersection, \
-                specular_chain, valid_ray, ray_mask, sampler)
+                specular_chain, valid_ray, ray_mask, sampler, budgets, min_ray_pdf)
         } ls = {
             active,
             depth,
@@ -252,6 +266,12 @@ public:
                     dr::masked(throughput, is_spectral && act_null_scatter) *=
                         mei.sigma_n / null_scatter_prob;
 
+                // Keep free-flight attenuation through the terminal segment.
+                // A real scattering event on it would exceed the budget.
+                active &= !(act_medium_scatter && ls.budgets.stop_scattering);
+                act_medium_scatter &= active;
+                m_controls.charge(ls.budgets, ls.budgets.volume, m_controls.volume,
+                                  act_medium_scatter);
                 dr::masked(depth, act_medium_scatter) += 1;
                 dr::masked(last_scatter_event, act_medium_scatter) = mei;
             }
@@ -298,13 +318,18 @@ public:
                     sampler->next_1d(act_medium_scatter),
                     sampler->next_2d(act_medium_scatter),
                     act_medium_scatter);
-                act_medium_scatter &= phase_pdf > 0.f;
+                active &= !act_medium_scatter || (phase_pdf > 0.f);
+                act_medium_scatter &= active;
+                if (m_controls.filter_glossy != 0.f)
+                    dr::masked(ls.min_ray_pdf, act_medium_scatter) =
+                        dr::minimum(ls.min_ray_pdf, phase_pdf);
                 Ray3f new_ray  = mei.spawn_ray(wo);
                 dr::masked(ray, act_medium_scatter) = new_ray;
                 needs_intersection |= act_medium_scatter;
                 dr::masked(last_scatter_direction_pdf, act_medium_scatter) = phase_pdf;
                 dr::masked(throughput, act_medium_scatter) *= phase_weight;
-                dr::masked(ray_mask, act_medium_scatter) = +RayMask::Secondary;
+                dr::masked(ray_mask, act_medium_scatter) =
+                    +RayMask::Secondary | +RayMask::VolumeScatter;
             }
 
             // --------------------- Surface Interactions ---------------------
@@ -322,6 +347,8 @@ public:
                 // from escaped depth-0 rays
                 EmitterPtr emitter = si.emitter(scene, ray_mask);
                 Mask active_e = active_surface && (emitter != nullptr);
+                if (m_controls.film_transparent)
+                    active_e &= !(ray_from_camera && !si.is_valid());
 
                 // Rays that see an emitter through the mask are valid samples.
                 // This includes escaped rays reaching a visible environment.
@@ -330,7 +357,7 @@ public:
                     Float emitter_pdf = 1.0f;
                     if (dr::any_or<true>(active_e && !count_direct)) {
                         // Get the PDF of sampling this emitter using next event estimation
-                        DirectionSample3f ds(scene, si, last_scatter_event);
+                        DirectionSample3f ds(scene, si, last_scatter_event, ray_mask);
                         emitter_pdf = scene->pdf_emitter_direction(last_scatter_event, ds, active_e);
                     }
                     Spectrum emitted = emitter->eval(si, active_e);
@@ -339,12 +366,18 @@ public:
                     dr::masked(result, active_e) += clamp_contribution(contrib, depth <= 1u);
                 }
             }
-            active_surface &= si.is_valid();
+            active_surface &= si.is_valid() && !ls.budgets.stop_next;
             if (dr::any_or<true>(active_surface)) {
                 // --------------------- Emitter sampling ---------------------
                 BSDFContext ctx;
                 BSDFPtr bsdf  = si.bsdf();
-                Mask active_e = active_surface && bsdf->has_flag(BSDFFlags::Smooth) && (depth + 1 < (uint32_t) m_max_depth);
+                if (m_controls.filter_glossy != 0.f)
+                    si.min_alpha = .5f * dr::safe_sqrt(1.f - m_controls.filter_glossy * ls.min_ray_pdf);
+                Mask can_cross = has_null ? bsdf->has_flag(BSDFFlags::Null) : Mask(false),
+                     depth_ok = (depth + 1 < (uint32_t) m_max_depth) && !ls.budgets.stop_scattering;
+                if (m_controls.film_transparent)
+                    valid_ray |= active_surface && !can_cross;
+                Mask active_e = active_surface && depth_ok && bsdf->has_flag(BSDFFlags::Smooth);
 
                 if (likely(dr::any_or<true>(active_e))) {
                     auto [emitted, ds] = sample_emitter(si, scene, sampler, medium, channel, active_e);
@@ -367,6 +400,8 @@ public:
                                                    sampler->next_2d(active_surface), active_surface);
                 bsdf_val = si.to_world_mueller(bsdf_val, -bs.wo, si.wi);
 
+                Mask null = has_null ? bs.is_null() : Mask(false);
+                active_surface &= depth_ok || null;
                 dr::masked(throughput, active_surface) *= bsdf_val;
                 dr::masked(eta, active_surface) *= bs.eta;
 
@@ -374,13 +409,21 @@ public:
                 dr::masked(ray, active_surface) = bsdf_ray;
                 needs_intersection |= active_surface;
 
-                Mask null = has_null ? bs.is_null() : Mask(false),
-                     non_null_bsdf = active_surface && !null;
+                Mask non_null_bsdf = active_surface && !null;
+                m_controls.surface(ls.budgets, bs.sampled_type,
+                                   non_null_bsdf, active_surface && null);
                 dr::masked(depth, non_null_bsdf) += 1;
+                if (m_controls.filter_glossy != 0.f)
+                    dr::masked(ls.min_ray_pdf, non_null_bsdf) =
+                        dr::minimum(ls.min_ray_pdf, bs.pdf);
 
-                // A specular event leaves the visibility class unchanged
-                dr::masked(ray_mask, non_null_bsdf && !bs.is_delta()) =
-                    +RayMask::Secondary;
+                UInt32 event = dr::select(has_flag(bs.sampled_type, BSDFFlags::Diffuse),
+                                          UInt32(+RayMask::Diffuse), UInt32(+RayMask::Glossy));
+                dr::masked(event, has_flag(bs.sampled_type, BSDFFlags::Transmission))
+                    |= +RayMask::Transmission;
+                dr::masked(ray_mask, non_null_bsdf) =
+                    dr::select(bs.is_delta(), ray_mask & 0x3fu,
+                               UInt32(+RayMask::Secondary)) | event;
 
                 // update the last scatter PDF event if we encountered a non-null scatter event
                 dr::masked(last_scatter_event, non_null_bsdf) = si;
@@ -440,10 +483,11 @@ public:
             Spectrum transmittance;
             DirectionSample3f dir_sample;
             Sampler* sampler;
+            UInt32 panes = 0u;
 
             DRJIT_STRUCT(LoopState, active, ray, total_dist, \
                 needs_intersection, medium, si, transmittance, \
-                dir_sample, sampler)
+                dir_sample, sampler, panes)
         } ls = {
             active,
             ray,
@@ -485,7 +529,9 @@ public:
                 dr::masked(ray.maxt, active_medium && medium->is_homogeneous() && mei.is_valid()) = dr::minimum(mei.t, remaining_dist);
                 Mask intersect = needs_intersection && active_medium;
                 if (dr::any_or<true>(intersect))
-                    dr::masked(si, intersect) = scene->ray_intersect(ray, intersect);
+                    dr::masked(si, intersect) = scene->ray_intersect(
+                        ray, +RayFlags::Default, false,
+                        +RayMask::Secondary | +RayMask::Shadow, intersect);
 
                 dr::masked(mei.t, active_medium && (si.t < mei.t)) = dr::Infinity<Float>;
                 needs_intersection &= !active_medium;
@@ -525,13 +571,22 @@ public:
             // Handle interactions with surfaces
             Mask intersect = active_surface && needs_intersection;
             if (dr::any_or<true>(intersect))
-                dr::masked(si, intersect)    = scene->ray_intersect(ray, intersect);
+                dr::masked(si, intersect)    = scene->ray_intersect(
+                        ray, +RayFlags::Default, false,
+                        +RayMask::Secondary | +RayMask::Shadow, intersect);
             needs_intersection &= !intersect;
             active_surface |= escaped_medium;
             dr::masked(total_dist, active_surface) += si.t;
 
             active_surface &= si.is_valid() && active && !active_medium;
             if (dr::any_or<true>(active_surface)) {
+                // As in Scene::null_walk a shadow ray may cross exactly
+                // this many panes, regardless of tracking collisions.
+                if (m_controls.transparent >= 0) {
+                    Mask exceeded = active_surface && ls.panes >= (uint32_t) m_controls.transparent;
+                    dr::masked(transmittance, exceeded) = Spectrum(0.f);
+                    ls.panes += dr::select(active_surface, 1u, 0u);
+                }
                 auto bsdf         = si.bsdf();
                 Spectrum bsdf_val = bsdf->eval_null(si, active_surface);
                 bsdf_val = si.to_world_mueller(bsdf_val, si.wi, si.wi);
@@ -583,6 +638,8 @@ public:
         Float w = pdf_a / (pdf_a + pdf_b);
         return dr::select(dr::isfinite(w), w, 0.f);
     };
+
+    CyclesPathControls<Float> m_controls;
 
     MI_DECLARE_CLASS(VolumetricPathIntegrator)
 };
