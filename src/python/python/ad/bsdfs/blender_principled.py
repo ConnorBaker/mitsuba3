@@ -447,9 +447,12 @@ class BlenderPrincipledBSDF(mi.BSDF):
             # `sampling_weights` is derived from `weights`, so the lobe-selection
             # probabilities carry the same scale the evaluation does.
             if self.multiscatter:
+                average = attr.metal_color
+                if attr.metal_tint is not None:
+                    average = fresnel_f82_average(attr.metal_color, attr.metal_tint)
                 weights.metallic *= ggx_energy_compensation(
                     microfacet_table_roughness(attr.roughness, attr.anisotropic),
-                    mi.Frame3f.cos_theta(sh_wi), r0=attr.metal_color
+                    mi.Frame3f.cos_theta(sh_wi), r0=attr.metal_scale * average
                 )
 
         # Transmission lobe
@@ -1159,15 +1162,25 @@ class BlenderPrincipledBSDF(mi.BSDF):
             b = dr.zeros(mi.BSDFSample3f)
             b.wo = cc_frame.to_world(microfacet_reflect(cc_wi, cc_wh))
             b.sampled_component = self.components_mapping.clearcoat
+            cc_alpha, _ = microfacet_compute_alphas(
+                attr.clearcoat_roughness, 0.0, attr.min_alpha)
+            b.sampled_roughness_squared = dr.square(cc_alpha)
             b.sampled_type = +mi.BSDFFlags.GlossyReflection
             b.eta = 1.0
             bs[masks.clearcoat & is_reflection(si.wi, b.wo)] = b
+
+        # A zero roughness sentinel asks the ray differential code to
+        # assume a fully rough lobe. Match the native microfacet plugins.
+        alpha_u, alpha_v = microfacet_compute_alphas(
+            attr.roughness, attr.anisotropic, attr.min_alpha)
+        alpha_squared = alpha_u * alpha_v
 
         # Reflection
         if self.has_specular:
             b = dr.zeros(mi.BSDFSample3f)
             b.wo = g_frame.to_world(microfacet_reflect(wi_g, wh_g))
             b.sampled_component = self.components_mapping.specular
+            b.sampled_roughness_squared = alpha_squared
             b.sampled_type = +mi.BSDFFlags.GlossyReflection
             b.eta = 1.0
             valid = is_reflection(si.wi, b.wo)
@@ -1179,6 +1192,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             b = dr.zeros(mi.BSDFSample3f)
             b.wo = g_frame.to_world(microfacet_reflect(wi_g, wh_g))
             b.sampled_component = self.components_mapping.trans_reflect
+            b.sampled_roughness_squared = alpha_squared
             b.sampled_type = +mi.BSDFFlags.GlossyReflection
             b.eta = 1.0
             bs[masks.trans_reflect] = b
@@ -1190,6 +1204,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             # geometric side lives in `null_wi.z`, which `glass_eta` was built from.
             b.wo = g_frame.to_world(microfacet_refract(wi_g, wh_g, glass_eta))
             b.sampled_component = self.components_mapping.trans_refract
+            b.sampled_roughness_squared = alpha_squared
             b.sampled_type = +mi.BSDFFlags.GlossyTransmission
             b.eta = mi.Float(glass_eta)
             bs[masks.trans_refract & is_refraction(si.wi, b.wo)] = b
