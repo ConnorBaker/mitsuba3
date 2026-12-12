@@ -353,8 +353,19 @@ public:
             else
                 m_channel_count = (uint32_t) channels;
 
-            if (!m_fixed_max)
-                m_max = (float) dr::max_nested(dr::detach(m_texture.value()));
+            if (!m_fixed_max) {
+                if (is_spectral_v<Spectrum> && storage_channels == 4 && !m_raw) {
+                    // Spectral upsampling stores (c0, c1, c2, scale) per voxel.
+                    // The model spectrum is bounded by 1, so the scale channel
+                    // bounds the volume; the coefficients do not.
+                    using Array = typename TensorXf::Array;
+                    const Array &data = m_texture.tensor().array();
+                    auto idx = dr::arange<dr::uint32_array_t<Array>>(data.size() / 4) * 4 + 3;
+                    m_max = (float) dr::max_nested(dr::gather<Array>(dr::detach(data), idx));
+                } else {
+                    m_max = (float) dr::max_nested(dr::detach(m_texture.value()));
+                }
+            }
             {
                 std::lock_guard<std::mutex> lock(m_mutex);
                 m_max_per_channel_dirty = true;
