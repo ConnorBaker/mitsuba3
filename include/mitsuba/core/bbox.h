@@ -325,8 +325,11 @@ template <typename Point_> struct BoundingBox {
             Amy Williams et al. 2004.
         */
 
-        // Ensure that the ray either has a nonzero slope on each axis
-        auto active = dr::all(ray.d != 0.f || (ray.o >= min && ray.o <= max));
+        // A ray parallel to a slab must start inside it. Keep rejecting
+        // zero-length directions, including points contained in the box.
+        auto nonzero = ray.d != 0.f;
+        auto active = dr::any(nonzero) &&
+                      dr::all(nonzero || (ray.o >= min && ray.o <= max));
 
         Vector d_rcp = dr::rcp(ray.d);
 

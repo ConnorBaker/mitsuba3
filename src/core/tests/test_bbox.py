@@ -207,3 +207,25 @@ def test09_bbox2f(variant_scalar_rgb):
 
     bbox2.reset()
     assert not bbox2.valid()
+
+
+def test_parallel_slab_limits(variants_all_backends_once):
+    bbox = mi.BoundingBox3f([-1, -1, -1], [1, 1, 1])
+    for axis in range(3):
+        for sign in [-1, 1]:
+            direction = [0., -0., 0.]
+            direction[axis] = sign
+            for slab in range(3):
+                if axis == slab:
+                    continue
+                origin = [0., 0., 0.]
+                origin[slab] = 2 * sign
+                assert not dr.any(bbox.ray_intersect(mi.Ray3f(origin, direction))[0])
+                origin[slab] = sign
+                hit, t_min, t_max = bbox.ray_intersect(mi.Ray3f(origin, direction))
+                assert dr.all(hit)
+                assert dr.allclose(t_min, -1)
+                assert dr.allclose(t_max, 1)
+
+    for origin in [[0, 0, 0], [1, 1, 1], [0, -2, 0]]:
+        assert not dr.any(bbox.ray_intersect(mi.Ray3f(origin, [0, 0, 0]))[0])
