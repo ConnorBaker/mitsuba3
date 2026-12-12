@@ -2,7 +2,7 @@
 #include <mitsuba/core/properties.h>
 #include <mitsuba/core/transform.h>
 #include <mitsuba/core/bbox.h>
-#include <mitsuba/core/warp.h>
+#include "aperture.h"
 
 NAMESPACE_BEGIN(mitsuba)
 
@@ -27,10 +27,25 @@ Perspective camera with a thin lens (:monosp:`thinlens`)
    - Denotes the radius of the camera's aperture in scene units.
    - |exposed|
 
+ * - aperture_blades
+   - |integer|
+   - Number of sides of a regular polygonal aperture (at least three).
+     Zero gives a circular aperture. (Default: :monosp:`0`)
+
+ * - aperture_rotation
+   - |float|
+   - Rotation of a polygonal aperture in radians, counterclockwise in the
+     image. At zero, one edge faces right. (Default: :monosp:`0`)
+
+ * - aperture_ratio
+   - |float|
+   - Positive horizontal squeeze factor. The horizontal extent of the
+     aperture is divided by this value after rotation. (Default: :monosp:`1`)
+
  * - focus_distance
    - |float|
    - Denotes the world-space distance from the camera's aperture to the focal plane.
-     (Default: :monosp:`0`)
+     (Default: :monosp:`far_clip`)
    - |exposed|
 
  * - focal_length
@@ -126,7 +141,7 @@ Perspective camera with a thin lens (:monosp:`thinlens`)
    :label: fig-thinlens
 
 This plugin implements a simple perspective camera model with a thin lens
-at its circular aperture. It is very similar to the
+and a circular or polygonal aperture. It is very similar to the
 :ref:`perspective <sensor-perspective>` plugin except that the extra lens element
 permits rendering with a specifiable (i.e. non-infinite) depth of field.
 To configure this, it has two extra parameters named :monosp:`aperture_radius`
@@ -197,19 +212,23 @@ public:
                     check_to_world, position_bounds)
     MI_IMPORT_TYPES()
 
-    ThinLensCamera(const Properties &props) : Base(props) {
+    ThinLensCamera(const Properties &props) : Base(props), m_aperture(props) {
         ScalarVector2i size = m_film->size();
         double aspect =
             (size.x() / (double) size.y()) * (double) dr::slice(m_pixel_aspect_ratio);
         m_x_fov = (ScalarFloat) parse_fov(props, aspect);
 
-        m_aperture_radius = props.get<ScalarFloat>("aperture_radius");
+        ScalarFloat radius = props.get<ScalarFloat>("aperture_radius");
+        if (!std::isfinite(radius) || radius < 0.f)
+            Throw("'aperture_radius' must be finite and nonnegative.");
+        m_aperture_radius = radius;
 
-        if (dr::all(m_aperture_radius == 0.f)) {
+        if (radius == 0.f) {
             Log(Warn, "Can't have a zero aperture radius -- setting to %f", dr::Epsilon<Float>);
             m_aperture_radius = dr::Epsilon<Float>;
         }
 
+        m_aperture.validate_lens(m_aperture_radius, m_focus_distance);
         check_to_world();
 
         m_principal_point_offset = ScalarPoint2f(
@@ -237,6 +256,9 @@ public:
 
         if (keys.empty() || string::contains(keys, "to_world"))
             check_to_world();
+        if (keys.empty() || string::contains(keys, "aperture_radius") ||
+            string::contains(keys, "focus_distance"))
+            m_aperture.validate_lens(m_aperture_radius, m_focus_distance);
 
         update_camera_transforms();
     }
@@ -305,7 +327,7 @@ public:
                                  0.f);
 
         // Aperture position
-        Point2f tmp = m_aperture_radius * warp::square_to_uniform_disk_concentric(aperture_sample);
+        Point2f tmp = m_aperture_radius * m_aperture.sample(aperture_sample);
         Point3f aperture_p(tmp.x(), tmp.y(), 0.f);
 
         // Sampled position on the focal plane
@@ -350,7 +372,7 @@ public:
             return { ds, dr::zeros<Spectrum>() };
 
         // Sample a position on the aperture (in local coordinates)
-        Point2f tmp = warp::square_to_uniform_disk_concentric(sample) * m_aperture_radius;
+        Point2f tmp = m_aperture.sample(sample) * m_aperture_radius;
         Point3f aperture_p(tmp.x(), tmp.y(), 0);
 
         // Compute the normalized direction vector from the aperture position to the referent point
@@ -376,7 +398,7 @@ public:
         ds.dist = dist;
         ds.n    = trafo * Vector3f(0.f, 0.f, 1.f);
 
-        Float aperture_pdf = dr::rcp(dr::Pi<Float> * dr::square(m_aperture_radius));
+        Float aperture_pdf = dr::rcp(m_aperture.area() * dr::square(m_aperture_radius));
         ds.pdf = dr::select(valid, aperture_pdf * dist * dist * inv_ct, 0.f);
 
         return { ds, Spectrum(value * inv_dist * inv_dist *
@@ -412,6 +434,7 @@ public:
 private:
     ProjectiveTransform4f m_sample_to_camera;
     BoundingBox2f m_image_rect;
+    CameraAperture<Float> m_aperture;
     Float m_aperture_radius;
     Float m_normalization;
     Float m_x_fov;

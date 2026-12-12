@@ -2,6 +2,7 @@
 #include <mitsuba/core/properties.h>
 #include <mitsuba/core/transform.h>
 #include <mitsuba/core/bbox.h>
+#include "aperture.h"
 
 NAMESPACE_BEGIN(mitsuba)
 
@@ -19,6 +20,32 @@ Orthographic camera (:monosp:`orthographic`)
    - Specifies an optional camera-to-world transformation (can be animated).
      (Default: none (i.e. camera space = world space))
    - |exposed|
+
+ * - aperture_radius
+   - |float|
+   - Radius in scene units, independent of the camera's horizontal and
+     vertical scaling. A positive value enables depth of field and lens
+     sampling. Zero keeps parallel rays. (Default: :monosp:`0`)
+
+ * - aperture_blades
+   - |integer|
+   - Number of sides of a regular polygonal aperture (at least three).
+     Zero gives a circular aperture. (Default: :monosp:`0`)
+
+ * - aperture_rotation
+   - |float|
+   - Rotation of a polygonal aperture in radians, counterclockwise in the
+     image. At zero, one edge faces right. (Default: :monosp:`0`)
+
+ * - aperture_ratio
+   - |float|
+   - Positive horizontal squeeze factor. The horizontal extent of the
+     aperture is divided by this value after rotation. (Default: :monosp:`1`)
+
+ * - focus_distance
+   - |float|
+   - Distance in scene units from the camera to the focal plane when
+     depth of field is enabled. (Default: :monosp:`far_clip`)
 
  * - near_clip, far_clip
    - |float|
@@ -119,24 +146,37 @@ public:
     MI_IMPORT_BASE(ProjectiveCamera, m_to_world, m_to_world_anim, m_needs_sample_3,
                     m_film, m_sampler, m_resolution, m_shutter_open,
                     m_shutter_open_time, m_rolling_shutter_duration, m_pixel_aspect_ratio,
-                    m_near_clip, m_far_clip, m_cone_scale, sample_wavelengths,
+                    m_near_clip, m_far_clip, m_focus_distance, m_cone_scale,
+                    sample_wavelengths,
                     sample_rolling_shutter_time, m_rolling_shutter_type,
                     world_transform, traverse_world_transform,
                     world_transform_string, position_bounds)
     MI_IMPORT_TYPES()
 
-    OrthographicCamera(const Properties &props) : Base(props) {
+    OrthographicCamera(const Properties &props) : Base(props), m_aperture(props) {
+        ScalarFloat radius = props.get<ScalarFloat>("aperture_radius", 0.f);
+        if (!std::isfinite(radius) || radius < 0.f)
+            Throw("'aperture_radius' must be finite and nonnegative.");
+        m_needs_sample_3 = radius > 0.f;
+        m_aperture_radius = radius;
+        if (m_needs_sample_3)
+            m_aperture.validate_lens(m_aperture_radius, m_focus_distance);
         update_camera_transforms();
-        m_needs_sample_3 = false;
     }
 
     void traverse(TraversalCallback *cb) override {
         Base::traverse(cb);
+        if (m_needs_sample_3) {
+            cb->put("aperture_radius", m_aperture_radius, ParamFlags::NonDifferentiable);
+            cb->put("focus_distance", m_focus_distance, ParamFlags::NonDifferentiable);
+        }
         traverse_world_transform(cb);
     }
 
     void parameters_changed(const std::vector<std::string> &keys) override {
         Base::parameters_changed(keys);
+        if (m_needs_sample_3)
+            m_aperture.validate_lens(m_aperture_radius, m_focus_distance);
         update_camera_transforms();
     }
 
@@ -164,7 +204,7 @@ public:
 
     std::pair<Ray3f, Spectrum> sample_ray(Float time, Float wavelength_sample,
                                           const Point2f &position_sample,
-                                          const Point2f & /*aperture_sample*/,
+                                          const Point2f &aperture_sample,
                                           Mask active) const override {
         MI_MASKED_FUNCTION(ProfilerPhase::EndpointSampleRay, active);
 
@@ -184,6 +224,16 @@ public:
         ray.o = to_world * near_p;
         ray.d = dr::normalize(to_world * Vector3f(0, 0, 1));
         ray.maxt = m_far_clip - m_near_clip;
+        if (m_needs_sample_3) {
+            // Orthographic scale sets the film extent, not the lens radius.
+            // Move from the sampled lens position to the near plane along
+            // a ray passing through the original pixel on the focal plane.
+            Point2f lens = m_aperture.sample(aperture_sample) * m_aperture_radius;
+            Vector3f offset = lens.x() * dr::normalize(to_world * Vector3f(1, 0, 0)) +
+                              lens.y() * dr::normalize(to_world * Vector3f(0, 1, 0));
+            ray.o += offset * (1.f - m_near_clip / m_focus_distance);
+            ray.d = dr::normalize(ray.d * m_focus_distance - offset);
+        }
         if (m_to_world_anim) {
             Vector3f dx = to_world * m_dx,
                      dy = to_world * m_dy;
@@ -224,13 +274,15 @@ public:
 
     MI_DECLARE_CLASS(OrthographicCamera)
 private:
+    CameraAperture<Float> m_aperture;
+    Float m_aperture_radius;
     AffineTransform4f m_sample_to_camera;
     BoundingBox2f m_image_rect;
     Float m_normalization;
     Float m_pixel_width;
     Vector3f m_dx, m_dy;
 
-    MI_TRAVERSE_CB(Base, m_sample_to_camera, m_image_rect, m_normalization,
+    MI_TRAVERSE_CB(Base, m_sample_to_camera, m_image_rect, m_aperture_radius, m_normalization,
                    m_pixel_width, m_dx, m_dy)
 };
 
