@@ -1,0 +1,14 @@
+diff --git a/drjit/__init__.py b/drjit/__init__.py
+index d509ac95..6ef57876 100644
+--- a/drjit/__init__.py
++++ b/drjit/__init__.py
+@@ -12,8 +12,7 @@ with detail.scoped_rtld_deepbind():
+         py_ver_pkg = detail._PYTHON_VERSION
+         py_ver_cur = platform.python_version()
+-        filename = _drjit_ext.__file__
+
+         err = ImportError(
+-            f'Could not import the Dr.Jit binary extension at {filename}. '
++            f'Could not import the Dr.Jit binary extension in {__path__[0]}. '
+             f'It is likely that the Python version for which Dr.Jit was compiled ({py_ver_pkg}) '
+             f'is incompatible with the current interpreter ({py_ver_cur}), or that a binary dependency is missing.')

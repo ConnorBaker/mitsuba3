@@ -389,6 +389,8 @@ buildPythonPackage (finalAttrs: {
   # longer note in drjit.nix.
   preBuild = ''
     export HOME=$(mktemp -d)
+    # The Python build backend invokes Ninja directly in some configurations.
+    export SKBUILD_BUILD_TOOL_ARGS="-j$NIX_BUILD_CORES"
   '';
 
   pythonImportsCheck = [ finalAttrs.pname ];

@@ -1,0 +1,15 @@
+diff --git a/ext/drjit-core/src/hash.h b/ext/drjit-core/src/hash.h
+index 77a678f..13ce4e2 100644
+--- a/ext/drjit-core/src/hash.h
++++ b/ext/drjit-core/src/hash.h
+@@ -18,4 +18,10 @@
+ #include <drjit-core/jit.h>
+ #include <drjit-core/hash.h>
++// Hash inputs include uint32_t arrays such as the OptiX pipeline options.
++// Reading them through uint64_t* can break strict aliasing under GCC and
++// reuse callable modules across incompatible pipelines. Use memcpy loads.
++#ifndef XXH_FORCE_MEMORY_ACCESS
++#  define XXH_FORCE_MEMORY_ACCESS 0
++#endif
+ #define XXH_INLINE_ALL
+ #include <xxhash.h>

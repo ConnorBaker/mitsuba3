@@ -72,6 +72,13 @@ buildPythonPackage (finalAttrs: {
     hash = "sha256-UDnaSp6udx84lDOVmkqV2kqoL3quQxfm996FmpeRq0I=";
   };
 
+  # Local fork fixes, applied on top of the exact upstream gitlinks.
+  # This also lets a Nix sandbox build without fetching unpublished commits.
+  patches = [
+    ./drjit-core-xxhash-memcpy.patch
+    ./drjit-import-error.patch
+  ];
+
   build-system = [
     scikit-build-core
     nanobind3
@@ -153,6 +160,8 @@ buildPythonPackage (finalAttrs: {
   # buildPhase onward needs a real one.
   preBuild = ''
     export HOME=$(mktemp -d)
+    # The Python build backend invokes Ninja directly in some configurations.
+    export SKBUILD_BUILD_TOOL_ARGS="-j$NIX_BUILD_CORES"
   '';
 
   # MAKE THE LLVM BACKEND ACTUALLY RESOLVE. `drjit-core/src/llvm_api.cpp`
