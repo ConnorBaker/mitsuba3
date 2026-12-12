@@ -578,7 +578,10 @@ class PathProjectiveIntegrator(PSIntegrator):
         # Re-compute the importance weight
         sensor_ds, sensor_weight = sensor.sample_direction(
             si_cam, sampler.next_2d(active_found), active_found)
-        W *= sensor_weight / sensor_ds.pdf
+        # A failed connection has zero probability. Keep inactive lanes
+        # finite before the quotient and when returning splat positions.
+        active_found &= sensor_ds.pdf > 0
+        W *= sensor_weight / dr.select(active_found, sensor_ds.pdf, 1)
 
         # Include the camera ray intersection BSDF
         bsdf = si_cam.bsdf()
@@ -596,7 +599,8 @@ class PathProjectiveIntegrator(PSIntegrator):
         # 1 because we have not counted the camera ray itself.
         depth_cam += 2
 
-        return W, sensor_ds.uv, depth_cam, active_found
+        return (dr.select(active_found, W, 0),
+                dr.select(active_found, sensor_ds.uv, 0), depth_cam, active_found)
 
 mi.register_integrator("prb_projective", lambda props: PathProjectiveIntegrator(props))
 

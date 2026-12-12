@@ -103,3 +103,26 @@ def test_primary_camera_transmittance_rgb(variants_vec_backends_once_rgb):
 
 def test_primary_camera_transmittance_spectral(variants_vec_backends_once_spectral):
     _check_camera_transmittance()
+
+
+def test_inactive_indirect_sensor_connection(variants_vec_backends_once_rgb):
+    """A failed camera connection carries zero importance and finite UVs."""
+    sensor = mi.load_dict({"type": "perspective"})
+    scene = mi.load_dict({
+        "type": "scene",
+        "rect": {
+            "type": "rectangle",
+            "to_world": mi.ScalarTransform4f().translate([3, 0, 2]),
+        },
+    })
+    ss = dr.zeros(mi.SilhouetteSample3f)
+    ss.p, ss.d, ss.n = [0, 0, 4], [0, 0, 1], [0, 1, 0]
+    sampler = mi.load_dict({"type": "independent"})
+    sampler.seed(0, 4)
+    integrator = mi.load_dict({"type": "prb_projective", "max_depth": 3})
+    weight, uv, _, active = integrator.sample_importance(
+        scene, sensor, ss, 3, sampler, dr.zeros(mi.Ray3f).wavelengths, mi.Bool(True)
+    )
+    assert not dr.any(active)
+    assert dr.allclose(weight, 0)
+    assert dr.all(dr.isfinite(uv), axis=None)
