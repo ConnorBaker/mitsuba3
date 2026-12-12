@@ -580,3 +580,148 @@ def test16_laplacian_mip_basis(variants_all_ad_rgb):
         mi.load_dict({'type': 'bitmap', 'bitmap': bmp,
                       'filter_type': 'trilinear', 'mip_basis': 'laplacian',
                       'format': 'uint8'})
+
+
+def _laplacian_texture(channels=1, **overrides):
+    import numpy as np
+
+    values = np.arange(8 * 8 * channels, dtype=np.float32)
+    values = (0.2 + 0.6 * values / len(values)).reshape(8, 8, channels)
+    return mi.load_dict({
+        "type": "bitmap", "raw": True, "data": mi.TensorXf(values),
+        "filter_type": "trilinear", "mip_basis": "laplacian",
+        **overrides,
+    })
+
+
+@pytest.mark.parametrize("filter_type", ["trilinear", "anisotropic"])
+@pytest.mark.parametrize("channels", [1, 3])
+@pytest.mark.parametrize("accel", [False, True])
+def test_laplacian_field_lookup(variants_all_ad_rgb, filter_type, channels, accel):
+    options = dict(filter_type=filter_type, accel=accel)
+    field = _laplacian_texture(channels, **options)
+    ref = _laplacian_texture(channels, mip_basis="standard", **options)
+    params = mi.traverse(ref)
+    assert "pyramid.0" not in params
+    assert not params.flags("data") & mi.ParamFlags.NonDifferentiable
+    assert dr.allclose(field.mean(), ref.mean())
+    assert dr.allclose(field.max(), ref.max())
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.uv = mi.Point2f([0.23, 0.61, 0.94], [0.42, 0.15, 0.85])
+    for x, y in [(0., 0.), (0.25, 0.25), (0.39, 0.11), (2., 2.)]:
+        si.footprint = mi.Matrix2f([[x, 0.], [0., y]])
+        a, b = field.eval_3(si), ref.eval_3(si)
+        dr.assert_allclose(a, b, atol=2e-6)
+        dr.assert_allclose(field.eval_1(si), ref.eval_1(si), atol=2e-6)
+        dr.assert_allclose(field.eval(si), ref.eval(si), atol=2e-6)
+        if channels == 1:
+            dr.assert_allclose(a, mi.Color3f(field.eval_1(si)), atol=2e-6)
+
+
+@pytest.mark.parametrize("level", [0, 2, 3])
+def test_laplacian_filtered_gradients(variants_all_ad_rgb, level):
+    field = _laplacian_texture(accel=False)
+    params = mi.traverse(field)
+    for i in range(4):
+        dr.enable_grad(params[f"pyramid.{i}"])
+    params.update()
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.uv = [0.31, 0.47]
+    width = (1 << level) / 8
+    si.footprint = mi.Matrix2f([[width, 0.], [0., width]])
+    dr.backward(field.eval_1(si))
+    for i in range(4):
+        grad = dr.grad(params[f"pyramid.{i}"]).array
+        # Each level depends on its own and all coarser coefficients.
+        if i < level:
+            assert dr.allclose(grad, 0.)
+        else:
+            assert dr.allclose(dr.sum(grad), 1., atol=2e-6)
+
+
+def test_laplacian_field_updates(variants_all_ad_rgb):
+    """A nested field propagates changes and refreshes reductions and PDFs."""
+    field = _laplacian_texture()
+    bsdf = mi.load_dict({"type": "diffuse", "reflectance": field})
+    params = mi.traverse(bsdf)
+    base = "reflectance."
+    assert params.owner(base + "pyramid.3") is field
+    before = mi.Float(field.pdf_position([0.0625, 0.0625]))
+    assert not dr.allclose(before, 1.)
+    # A base image write re-analyzes all scales. The parameter table keeps
+    # valid references to every level throughout the reset.
+    params[base + "data"] = dr.full(mi.TensorXf, 0.25, shape=(8, 8, 1))
+    params.update()
+    for i in range(3):
+        assert dr.allclose(params[base + f"pyramid.{i}"], 0.)
+    assert dr.allclose(params[base + "pyramid.3"], 0.25)
+    assert dr.allclose(field.pdf_position([0.0625, 0.0625]), 1.)
+
+    params[base + "pyramid.3"] = dr.full(mi.TensorXf, 0.5, shape=(1, 1, 1))
+    # Add a single high-frequency feature on the finest level.
+    feature = mi.TensorXf([0.25] + [0.] * 63, shape=(8, 8, 1))
+    params[base + "pyramid.0"] = feature
+    updates = params.update()
+    assert any(obj is field and keys == {"pyramid.0", "pyramid.3"}
+               for obj, keys in updates)
+    assert dr.allclose(params[base + "data"], 0.5 + feature)
+    assert dr.allclose(field.mean(), 0.5 + 0.25 / 64)
+    assert dr.allclose(field.max(), 0.75)
+    assert dr.allclose(field.pdf_position([0.0625, 0.0625]),
+                       0.75 / (0.5 + 0.25 / 64))
+
+
+def test_laplacian_fixed_shapes(variants_all_ad_rgb):
+    # Tensor rank, spatial axes and channel count must all match. Swapping
+    # width and height preserves array length but changes the basis.
+    spec = dict(type="bitmap", raw=True, filter_type="trilinear",
+                mip_basis="laplacian")
+    field = mi.load_dict(dict(spec, data=dr.ones(mi.TensorXf, (5, 11, 1))))
+    params = mi.traverse(field)
+    assert [params[f"pyramid.{i}"].shape for i in range(4)] == [
+        (5, 11, 1), (2, 5, 1), (1, 2, 1), (1, 1, 1)]
+    for name, shape, message in [
+        ("data", (5, 11), "height, width, channels"),
+        ("data", (11, 5, 1), "cannot change shape"),
+        ("pyramid.0", (8, 8, 1), "pyramid.0"),
+        ("pyramid.1", (5, 2, 1), "pyramid.1"),
+        ("pyramid.2", (1, 2, 3), "pyramid.2"),
+        ("pyramid.3", (1, 1), "pyramid.3"),
+    ]:
+        field = mi.load_dict(dict(spec, data=dr.ones(mi.TensorXf, (5, 11, 1))))
+        params = mi.traverse(field)
+        params[name] = dr.ones(mi.TensorXf, shape)
+        with pytest.raises(RuntimeError, match=message):
+            params.update()
+    with pytest.raises(RuntimeError, match="2x2"):
+        mi.load_dict(dict(spec, data=dr.ones(mi.TensorXf, (1, 8, 1))))
+
+
+def test_laplacian_unsupported_formats(variants_all_ad_rgb, tmp_path):
+    with pytest.raises(RuntimeError, match="Invalid MIP basis"):
+        _laplacian_texture(mip_basis="unknown")
+    with pytest.raises(RuntimeError, match="trilinear"):
+        _laplacian_texture(filter_type="nearest")
+    path = str(tmp_path / "texture.packed")
+    bc4_constant_texture(path, "chain", 102, 8, 4, 4)
+    with pytest.raises(RuntimeError, match="Block-compressed"):
+        mi.load_dict({"type": "bitmap", "filename": path, "raw": True,
+                      "filter_type": "trilinear", "mip_basis": "laplacian"})
+
+
+def test_laplacian_scalar(variant_scalar_rgb):
+    with pytest.raises(RuntimeError, match="JIT variant"):
+        _laplacian_texture()
+
+
+def test_laplacian_spectral(variants_vec_backends_once_spectral):
+    # A raw color field or a scalar can use the basis. A spectrally
+    # upsampled bitmap has a nonlinear representation and cannot.
+    with pytest.raises(RuntimeError, match="color textures in spectral"):
+        _laplacian_texture(channels=3, raw=False)
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.uv = [0.25, 0.75]
+    mono = _laplacian_texture(channels=1, raw=False)
+    dr.assert_allclose(mono.eval(si), mi.UnpolarizedSpectrum(mono.eval_1(si)))
+    raw = _laplacian_texture(channels=3)
+    assert dr.all(raw.eval_3(si) > 0., axis=None)

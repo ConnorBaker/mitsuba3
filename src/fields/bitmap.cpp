@@ -86,10 +86,16 @@ Bitmap texture (:monosp:`bitmap`)
        :paramtype:`data`.
 
      - ``laplacian``: synthesize the MIP pyramid from per-level Laplacian
-       pyramid coefficients, which are exposed as the differentiable parameters
-       ``pyramid.0`` (finest) to ``pyramid.N-1`` (1x1) while :paramtype:`data`
-       becomes non-differentiable (assigning it re-initializes the pyramid).
-       Requires a JIT variant and floating-point storage.
+       pyramid coefficients. Optimize the differentiable parameters
+       ``pyramid.0`` (finest) through ``pyramid.N-1`` (1×1) and call
+       ``params.update()`` once after editing the levels. Reading
+       :paramtype:`data` returns the reconstructed image and allows losses
+       on that image to propagate into the coefficients. Assigning a new
+       :paramtype:`data` tensor resets all coefficients, including edits
+       in the same update. Keep all tensor shapes fixed.
+       Requires a JIT variant and floating-point storage. Automatic format
+       selection uses variant precision, including for 8-bit source images.
+       Block-compressed files and spectral upsampling are unsupported.
 
  * - wrap_mode
    - |string|
@@ -377,6 +383,11 @@ public:
                 if (m_tensor.ndim() != 3)
                     Throw("Bitmap raw tensor has dimension %lu, expected 3",
                         m_tensor.ndim());
+
+                if (m_mip_basis == dr::MipBasis::Laplacian &&
+                    (m_tensor.shape(0) < 2 || m_tensor.shape(1) < 2))
+                    Throw("The Laplacian MIP basis requires a tensor of at "
+                          "least 2x2 pixels.");
 
                 size_t channel_count = m_tensor.shape(2);
                 if (channel_count != 1 && channel_count != 3)
@@ -788,12 +799,18 @@ public:
     }
 
     void parameters_changed(const std::vector<std::string> &keys = {}) override {
-        bool has_data = string::contains(keys, "data"),
+        bool laplacian = m_texture.mip_basis() == dr::MipBasis::Laplacian,
+             has_data = string::contains(keys, "data"),
              has_pyramid = false;
-        for (const std::string &k : keys)
-            has_pyramid |= string::starts_with(k, "pyramid.");
+        if (laplacian && !has_data) {
+            for (const std::string &k : keys)
+                has_pyramid |= string::starts_with(k, "pyramid.");
+        }
+
         if (keys.empty() || has_data || has_pyramid) {
             const dr::vector<size_t> &shape = data().shape();
+            if (shape.size() != 3)
+                Throw("Bitmap data must have shape (height, width, channels).");
             const size_t channels = shape[2];
             if (Upsample && channels != 3)
                 Throw("parameters_changed(): The bitmap texture \"%s\" changed "
@@ -809,20 +826,21 @@ public:
                 Throw("parameters_changed(): The bitmap texture \"%s\" changed "
                       "to %zux%zu, but it must be at least 2x2 pixels in size!",
                       m_name, shape[0], shape[1]);
-            else if (m_texture.mip_basis() == dr::MipBasis::Laplacian &&
-                     (shape[0] != m_texture.shape()[0] ||
-                      shape[1] != m_texture.shape()[1] ||
-                      channels != m_texture.channel_count()))
-                Throw("parameters_changed(): The bitmap texture \"%s\" cannot "
-                      "change shape when using the \"laplacian\" MIP basis!",
-                      m_name);
 
-            if constexpr (Upsample)
+            if constexpr (Upsample) {
                 m_texture.set_tensor(upsample());
-            else if (m_texture.mip_basis() == dr::MipBasis::Laplacian && has_data)
-                m_texture.set_tensor(StoredTensorXf(data()));
-            else
-                m_texture.update_inplace();
+            } else {
+                if (laplacian)
+                    validate_pyramid();
+
+                // Pass a copy. Dr.Jit rejects set_tensor() on the texture's
+                // own tensor reference, while update_inplace() synthesizes
+                // from the coefficients and would discard the new image.
+                if (laplacian && has_data)
+                    m_texture.set_tensor(StoredTensorXf(data()));
+                else
+                    m_texture.update_inplace();
+            }
 
             rebuild_internals(data(), m_distr2d != nullptr, true);
         }
@@ -1099,6 +1117,29 @@ public:
     std::string_view class_name() const override { return ClassName; }
 
 protected:
+    /// Scene parameter traversal exposes references to each tensor. A
+    /// direct assignment bypasses Dr.Jit's level-specific setter, so check
+    /// the dimensions before rebuilding or reading any modified buffer.
+    void validate_pyramid() {
+        const size_t *base = m_texture.shape();
+        size_t channels = m_texture.channel_count();
+        const auto &image = data();
+        if (image.shape(0) != base[0] || image.shape(1) != base[1] ||
+            image.shape(2) != channels)
+            Throw("Bitmap texture \"%s\" cannot change shape when using the "
+                  "Laplacian MIP basis.", m_name);
+
+        for (size_t level = 0; level < m_texture.mip_levels(); ++level) {
+            const auto &coeff = m_texture.tensor(level);
+            size_t h = std::max<size_t>(base[0] >> level, 1),
+                   w = std::max<size_t>(base[1] >> level, 1);
+            if (coeff.ndim() != 3 || coeff.shape(0) != h ||
+                coeff.shape(1) != w || coeff.shape(2) != channels)
+                Throw("Bitmap parameter 'pyramid.%zu' must have shape "
+                      "(%zu, %zu, %zu).", level, h, w, channels);
+        }
+    }
+
     /// The texture data exposed by ``traverse()``
     StoredTensorXf &data() {
         if constexpr (Upsample)
