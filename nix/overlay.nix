@@ -7,7 +7,7 @@
 # `drjit`, `mitsuba`, and the top-level `tinyformat`), so no derivation that
 # already builds in a consumer's package set changes because of this overlay.
 # In particular the set's existing `nanobind` attribute is left alone:
-# `nanobind3` is scoped here because Dr.Jit and Mitsuba pin nanobind 3.0.0
+# `nanobind3` is scoped here because Dr.Jit and Mitsuba pin nanobind 3.1.0
 # while consumers may rely on whatever their nixpkgs pins.
 #
 # The overlay takes no arguments: `mitsuba.nix` builds the tree this file

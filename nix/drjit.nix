@@ -66,11 +66,10 @@ buildPythonPackage (finalAttrs: {
   src = fetchFromGitHub {
     owner = "mitsuba-renderer";
     repo = "drjit";
-    # The commit `ext/drjit` points at in this repository (mitsuba3 master's
-    # pin); an ancestor of drjit master, not a release tag.
-    rev = "de73a6a2db3c860903899f4dbf7169d11106ea6c";
+    # Match the top-level gitlink, including the CUDA and gather fixes.
+    rev = "f8dcb6238f7f823a4129a49d365ef55d4a43d2e7";
     fetchSubmodules = true;
-    hash = "sha256-3tFJIUy+JdCaF+AZ3Qx9aRlnD6trfZ/Xsr5hqHyTyvc=";
+    hash = "sha256-UDnaSp6udx84lDOVmkqV2kqoL3quQxfm996FmpeRq0I=";
   };
 
   build-system = [
