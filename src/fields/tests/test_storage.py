@@ -371,3 +371,23 @@ def test09_spectral_gridvolume_reports_spectrum_field_output(variants_vec_spectr
     assert len(mi.Field.eval_n(field, it, field.out_dim())) == field.out_dim()
     with pytest.raises(RuntimeError, match="Array3|Spectrum|out_type"):
         field.eval_array3(it)
+
+
+@pytest.mark.parametrize('fixed', [False, True])
+def test_spectral_majorant_updates_use_scale(variants_vec_spectral, fixed):
+    texture = mi.VolumeGrid(mi.TensorXf([.13, .35, .7] * 8, shape=(2, 2, 2, 3)))
+    d = dict(type='gridvolume', grid=texture)
+    if fixed:
+        d['max_value'] = 4.
+    field = mi.load_dict(d)
+    assert field.max() == pytest.approx(4. if fixed else 1.4)
+    p = mi.traverse(field)
+    # A large quadratic coefficient changes chromaticity, not the density bound.
+    for x in (2, 4):
+        values = [1024., 2., 0., .25] * (4 * x)
+        values[-1] = .75
+        p['data'] = mi.TensorXf(values, shape=(2, 2, x, 4))
+        p.update()
+        assert field.max() == pytest.approx(4. if fixed else .75)
+        assert field.channel_count() == 0
+        assert field.max_per_channel() == []
