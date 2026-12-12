@@ -450,7 +450,7 @@ Film<Float, Spectrum>::apply_postprocess(
 //                            Geometry and misc.
 // -----------------------------------------------------------------------------
 
-MI_VARIANT const typename Film<Float, Spectrum>::Texture *
+MI_VARIANT const typename Film<Float, Spectrum>::Field *
 Film<Float, Spectrum>::sensor_response_function() {
     return m_srf.get();
 }

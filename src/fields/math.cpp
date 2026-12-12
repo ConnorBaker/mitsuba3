@@ -525,13 +525,13 @@ struct MathParser {
 } // namespace
 
 template <typename Float, typename Spectrum>
-class MathTexture final : public Texture<Float, Spectrum> {
+class MathTexture final : public SurfaceField<Float, Spectrum> {
 public:
-    MI_IMPORT_TYPES(Texture)
+    MI_IMPORT_TYPES(Field, SurfaceField, Texture)
 
-    MathTexture(const Properties &props) : Texture(props) {
+    MathTexture(const Properties &props) : SurfaceField(props) {
         for (size_t i = 0; props.has_property("in" + std::to_string(i)); ++i)
-            m_inputs.push_back(props.get_texture<Texture>("in" + std::to_string(i)));
+            m_inputs.push_back(props.get_surface_field<Field>("in" + std::to_string(i)));
 
         m_expression = props.get<std::string>("expr");
         MathParser parser(m_expression.c_str(), m_inputs.size());
@@ -581,6 +581,49 @@ public:
             if (input->is_spatially_varying())
                 return true;
         return false;
+    }
+
+    FieldValueType out_type() const override {
+        // A constant expression (no inputs) is scalar; otherwise the
+        // expression is applied componentwise, so the output takes the
+        // joint type of the inputs (scalars broadcast).
+        if (m_inputs.empty())
+            return FieldValueType::Float;
+
+        bool all_scalar = true, any_color = false, any_array = false;
+        for (const auto &input : m_inputs) {
+            FieldValueType t = input->out_type();
+            if (!(t == FieldValueType::Float && input->out_dim() == 1))
+                all_scalar = false;
+            any_color |= t == FieldValueType::Color3;
+            any_array |= t == FieldValueType::Array3;
+        }
+
+        if (all_scalar)
+            return FieldValueType::Float;
+        if (any_array)
+            return FieldValueType::Array3;
+        if (any_color)
+            return FieldValueType::Color3;
+        return FieldValueType::Spectrum;
+    }
+
+    uint32_t out_dim() const override {
+        switch (out_type()) {
+            case FieldValueType::Float: return 1;
+            case FieldValueType::Spectrum:
+                return (uint32_t) dr::size_v<UnpolarizedSpectrum>;
+            case FieldValueType::Color3:
+            case FieldValueType::Array3:
+                return 3;
+            default:
+                return SurfaceField::out_dim();
+        }
+    }
+
+    Float mean() const override {
+        // Approximation: the expression evaluated at the input means
+        return run([&](uint32_t i) { return m_inputs[i]->mean(); });
     }
 
     std::string to_string() const override {
@@ -700,14 +743,14 @@ protected:
     }
 
     std::string m_expression;
-    std::vector<ref<Texture>> m_inputs;
+    std::vector<ref<Field>> m_inputs;
     std::vector<Inst> m_code;
     std::vector<ScalarFloat> m_consts;
     uint32_t m_tmp_count = 0, m_stack_size = 0;
     /// Does the expression use any of the color handling operations?
     bool m_color_ops = false;
 
-    MI_TRAVERSE_CB(Texture, m_inputs)
+    MI_TRAVERSE_CB(SurfaceField, m_inputs)
 };
 
 MI_EXPORT_PLUGIN(MathTexture)

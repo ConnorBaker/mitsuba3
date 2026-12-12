@@ -1,6 +1,6 @@
 #pragma once
 
-#include <mitsuba/core/field.h>
+#include <mitsuba/core/synced.h>
 #include <mitsuba/core/profiler.h>
 #include <mitsuba/render/records.h>
 #include <mitsuba/render/shape.h>
@@ -421,7 +421,7 @@ protected:
     ScalarBoundingBox3f position_bounds() const;
 
 protected:
-    field<AffineTransform4f, ScalarAffineTransform4f> m_to_world;
+    synced<AffineTransform4f, ScalarAffineTransform4f> m_to_world;
     ref<AnimatedTransform4f> m_to_world_anim;
     ref<Medium> m_medium;
     Shape *m_shape = nullptr;

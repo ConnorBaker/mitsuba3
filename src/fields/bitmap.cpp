@@ -241,9 +241,9 @@ struct BCHeader {
 NAMESPACE_END(detail)
 
 template <typename Float, typename Spectrum>
-class BitmapTexture final : public Texture<Float, Spectrum> {
+class BitmapTexture final : public SurfaceField<Float, Spectrum> {
 public:
-    MI_IMPORT_TYPES(Texture)
+    MI_IMPORT_TYPES(SurfaceField, Texture)
 
     /// Storage precision of the texture (resolved from the `format` property)
     enum class Format {
@@ -253,7 +253,7 @@ public:
         UInt8     ///< 8 bits per channel (optionally sRGB-decoded on lookup)
     };
 
-    BitmapTexture(const Properties &props) : Texture(props) {
+    BitmapTexture(const Properties &props) : SurfaceField(props) {
         m_transform = props.get<ScalarAffineTransform3f>("to_uv", ScalarAffineTransform3f());
 
         // Should Mitsuba disable transformations to the stored color data?
@@ -652,7 +652,7 @@ private:
     // Number of MIP levels in 'm_bc_blocks' (zero if not block-compressed)
     uint32_t m_bc_levels = 0;
 
-    MI_TRAVERSE_CB(Texture, m_bitmap, m_tensor)
+    MI_TRAVERSE_CB(SurfaceField, m_bitmap, m_tensor)
 };
 
 /**
@@ -664,9 +664,9 @@ private:
  * the data itself.
  */
 template <typename Float, typename Spectrum, typename StoredType, bool Upsample>
-class BitmapTextureImpl final : public Texture<Float, Spectrum> {
+class BitmapTextureImpl final : public SurfaceField<Float, Spectrum> {
 public:
-    MI_IMPORT_TYPES(Texture)
+    MI_IMPORT_TYPES(SurfaceField, Texture)
 
     using StoredScalar           = dr::scalar_t<StoredType>;
     using StoredColor3f          = Color<StoredType, 3>;
@@ -689,7 +689,7 @@ public:
                       bool accel,
                       bool srgb,
                       Tensor&& tensor) :
-        Texture(props),
+        SurfaceField(props),
         m_name(name),
         m_transform(transform),
         m_raw(raw),
@@ -716,7 +716,7 @@ public:
                       bool raw,
                       bool srgb,
                       TexelTexture2f &&texture) :
-        Texture(props),
+        SurfaceField(props),
         m_name(name),
         m_transform(transform),
         m_raw(raw),
@@ -763,6 +763,18 @@ public:
         if ((keys.empty() || string::contains(keys, "to_uv")) && m_distr2d)
             check_sampling_transform();
     }
+
+    FieldValueType out_type() const override {
+        if (m_texture.channel_count() == 1)
+            return FieldValueType::Float;
+        return Upsample ? FieldValueType::Spectrum : FieldValueType::Color3;
+    }
+
+    // The Field API exposes these reductions. Keep them off the texture
+    // construction and sampling paths. Read the current source, so a change
+    // through traverse() cannot leave an earlier reduction cached.
+    Float mean() const override { return statistics().first; }
+    ScalarFloat max() const override { return statistics().second; }
 
     UnpolarizedSpectrum eval(const SurfaceInteraction3f &si,
                              Mask active) const override {
@@ -1019,6 +1031,49 @@ protected:
             return m_rgb;
         else
             return m_texture.tensor();
+    }
+
+    std::pair<Float, ScalarFloat> statistics() const {
+        const StoredTensorXf &tensor = const_cast<BitmapTextureImpl *>(this)->data();
+        const auto &shape = tensor.shape();
+        const size_t n = shape[0] * shape[1], channels = shape[2];
+        if (channels != 1 && channels != 3)
+            Throw("Bitmap texture statistics require a scalar or RGB source.");
+
+        if constexpr (dr::is_jit_v<Float>) {
+            if (channels == 1) {
+                Float values = decode(tensor.array());
+                return { dr::mean(values), dr::slice(dr::max(values)) };
+            }
+            Color3f rgb(decode(dr::gather<StoredColor3f>(
+                tensor.array(), dr::arange<UInt32>(n))));
+            if constexpr (Upsample) {
+                Float values = srgb_model_mean(SRGBModel<Float, Spectrum>::fetch(rgb));
+                return { dr::mean(values), dr::slice(dr::max(values)) };
+            } else {
+                return { dr::mean(luminance(rgb)), dr::slice(dr::max_nested(rgb)) };
+            }
+        } else {
+            const StoredScalar *ptr = tensor.data();
+            ScalarFloat sum = 0, peak = -dr::Infinity<ScalarFloat>;
+            for (size_t i = 0; i < n; ++i, ptr += channels) {
+                ScalarFloat value, high;
+                if (channels == 1) {
+                    value = high = decode(ptr[0]);
+                } else {
+                    Color3f rgb(decode(ptr[0]), decode(ptr[1]), decode(ptr[2]));
+                    if constexpr (Upsample)
+                        value = high = srgb_model_mean(SRGBModel<Float, Spectrum>::fetch(rgb));
+                    else {
+                        value = luminance(rgb);
+                        high = dr::max(rgb);
+                    }
+                }
+                sum += value;
+                peak = dr::maximum(peak, high);
+            }
+            return { sum / ScalarFloat(n), peak };
+        }
     }
 
     /// Derive the spectral upsampling coefficients from the sRGB data
@@ -1376,7 +1431,7 @@ protected:
     // Sampling distribution, built on first use
     std::unique_ptr<DiscreteDistribution2D<Float>> m_distr2d;
 
-    MI_TRAVERSE_CB(Texture, m_texture, m_rgb, m_distr2d)
+    MI_TRAVERSE_CB(SurfaceField, m_texture, m_rgb, m_distr2d)
 };
 
 MI_EXPORT_PLUGIN(BitmapTexture)

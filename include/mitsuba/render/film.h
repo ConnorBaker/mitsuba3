@@ -44,7 +44,7 @@ NAMESPACE_BEGIN(mitsuba)
 template <typename Float, typename Spectrum>
 class MI_EXPORT_LIB Film : public JitObject<Film<Float, Spectrum>> {
 public:
-    MI_IMPORT_TYPES(ImageBlock, ReconstructionFilter, Texture, PostProcess)
+    MI_IMPORT_TYPES(Field, ImageBlock, ReconstructionFilter, Texture, PostProcess)
 
     /// Destructor
     ~Film();
@@ -263,7 +263,7 @@ public:
      * Return the Sensor Response Function (SRF) of spectral films, which
      * sensors use to sample wavelengths. Returns ``nullptr`` for other films.
      */
-    const Texture *sensor_response_function();
+    const Field *sensor_response_function();
 
     void traverse(TraversalCallback *callback) override;
     void parameters_changed(const std::vector<std::string> &/*keys*/ = {}) override;
@@ -298,7 +298,7 @@ protected:
     ScalarPoint2u m_crop_offset;
     bool m_sample_border;
     ref<ReconstructionFilter> m_filter;
-    ref<Texture> m_srf;
+    ref<Field> m_srf;
     std::vector<ref<PostProcess>> m_postprocess;
 
     /// File and component format used by `write()`

@@ -635,7 +635,7 @@ public:
      */
     struct PortalData {
         DynamicBuffer<Float> records;
-        field<UInt32> count = 0u;
+        synced<UInt32> count = 0u;
         /// Probability of sampling the portals rather than the emitter's own strategy
         ScalarFloat weight = .5f;
 

@@ -62,7 +62,7 @@ public:
     MI_IMPORT_BASE(Emitter, m_flags, m_medium, m_needs_sample_3, m_to_world,
                    world_transform, traverse_world_transform,
                    world_transform_string, position_bounds)
-    MI_IMPORT_TYPES(Scene, Shape, Texture)
+    MI_IMPORT_TYPES(Field, Scene, Shape, Texture)
 
     PointLight(const Properties &props) : Base(props) {
         if (props.has_property("position")) {
@@ -75,7 +75,9 @@ public:
             dr::make_opaque(m_to_world);
         }
 
-        m_intensity = props.get_emissive_texture<Texture>("intensity", 1.f);
+        m_intensity = props.get_emissive_surface_field<Field>("intensity", 1.f);
+        if constexpr (is_spectral_v<Spectrum>)
+            require_field_spectral_evaluable(m_intensity.get(), "intensity");
 
         if (m_intensity->is_spatially_varying())
             Throw("Expected a non-spatially varying intensity spectra!");
@@ -194,7 +196,7 @@ public:
 
     MI_DECLARE_CLASS(PointLight)
 private:
-    ref<Texture> m_intensity;
+    ref<Field> m_intensity;
 
     MI_TRAVERSE_CB(Base, m_intensity)
 };

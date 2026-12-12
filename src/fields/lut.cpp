@@ -96,12 +96,12 @@ the input and upsample the result.
  */
 
 template <typename Float, typename Spectrum>
-class LUTTexture final : public Texture<Float, Spectrum> {
+class LUTTexture final : public SurfaceField<Float, Spectrum> {
 public:
-    MI_IMPORT_TYPES(Texture)
+    MI_IMPORT_TYPES(Field, SurfaceField)
 
-    LUTTexture(const Properties &props) : Texture(props) {
-        m_input = props.get_texture<Texture>("input");
+    LUTTexture(const Properties &props) : SurfaceField(props) {
+        m_input = props.get_surface_field<Field>("input");
         m_curve = props.get<bool>("curve", false);
 
         std::string_view filter_type = props.get<std::string_view>("filter_type", "linear");
@@ -142,6 +142,13 @@ public:
             prepare_table(m_values);
             update_textures();
         }
+    }
+
+    FieldValueType out_type() const override {
+        if (rgb_table())
+            return is_spectral_v<Spectrum> ? FieldValueType::Spectrum
+                                           : FieldValueType::Color3;
+        return m_curve ? m_input->out_type() : FieldValueType::Float;
     }
 
     UnpolarizedSpectrum eval(const SurfaceInteraction3f &si, Mask active) const override {
@@ -380,7 +387,7 @@ protected:
     }
 
     // Input texture transformed by the LUT
-    ref<Texture> m_input;
+    ref<Field> m_input;
     // Table entries (scalar or sRGB) as a tensor of shape (N, C)
     TensorXf m_values;
     // The entries as a texture
@@ -394,7 +401,7 @@ protected:
     // Nearest-neighbor lookups instead of linear interpolation
     bool m_nearest;
 
-    MI_TRAVERSE_CB(Texture, m_input, m_values, m_table, m_coeffs)
+    MI_TRAVERSE_CB(SurfaceField, m_input, m_values, m_table, m_coeffs)
 };
 
 MI_EXPORT_PLUGIN(LUTTexture)

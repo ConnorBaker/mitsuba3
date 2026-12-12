@@ -401,11 +401,13 @@ public:
         std::string id;
 
         /**
-         * Name assigned by the mes source
+         * Name that the source mesh carries itself
          *
-         * This field records names that a :monosp:`serialized` file stores
-         * along with the geometry (e.g., the mesh name exported from Blender),
-         * or the file name for formats that store no name of their own.
+         * This names the mesh independently of the scene it appears in: the
+         * label that a :monosp:`serialized` file stores next to the geometry,
+         * or the file name for formats that store no name of their own. The
+         * ``id`` field instead holds the name that the Mitsuba scene knows
+         * the shape by, and the two differ whenever the scene assigns an id.
          */
         std::string label;
 

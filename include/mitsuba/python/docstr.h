@@ -4203,6 +4203,246 @@ R"doc(Return the scalar local-to-world transformation at ``time``
 This mirrors `world_transform` using host-side data, avoiding a wait
 for queued device work.)doc";
 
+static const char *__doc_mitsuba_Field =
+R"doc(Base class of all field implementations
+
+A field evaluates float-valued data at renderer interaction records. The
+input can be a `SurfaceInteraction3f`, a generic `Interaction3f`, and
+an optional array of user-provided float arguments.
+
+The generic `eval()` overloads return a dynamic array of output channels.
+Fixed-size routines are provided for callers that know the desired semantic
+output type and want to avoid dynamic storage in performance-sensitive code.)doc";
+
+static const char *__doc_mitsuba_Field_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_Field_3 = R"doc()doc";
+
+static const char *__doc_mitsuba_Field_4 = R"doc()doc";
+
+static const char *__doc_mitsuba_Field_5 = R"doc()doc";
+
+static const char *__doc_mitsuba_Field_6 = R"doc()doc";
+
+static const char *__doc_mitsuba_Field_7 = R"doc()doc";
+
+static const char *__doc_mitsuba_FieldArgs =
+R"doc(Borrowed view of optional argument channels passed to a `Field` query
+
+Each entry is a Dr.Jit `Float` wavefront channel. The view is valid only for
+the duration of the query, and implementations must not retain its pointer.)doc";
+
+static const char *__doc_mitsuba_FieldArgs_FieldArgs = R"doc()doc";
+
+static const char *__doc_mitsuba_FieldArgs_FieldArgs_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_FieldArgs_data = R"doc(Pointer to the first argument channel, or ``nullptr`` when empty)doc";
+
+static const char *__doc_mitsuba_FieldArgs_size = R"doc(Number of argument channels)doc";
+
+static const char *__doc_mitsuba_FieldDomain =
+R"doc(Mitsuba interaction record types accepted by a `Field`
+
+This selects the supported evaluation record type
+(`SurfaceInteraction3f` or `Interaction3f`). It does not describe the
+mathematical dimensionality of the function; extra per-query channels are
+supplied as optional argument arrays.)doc";
+
+static const char *__doc_mitsuba_FieldDomain_Interaction = R"doc(Generic 3D interactions only)doc";
+
+static const char *__doc_mitsuba_FieldDomain_Surface = R"doc(Surface interactions only)doc";
+
+static const char *__doc_mitsuba_FieldDomain_SurfaceAndInteraction = R"doc(Both surface and generic 3D interactions)doc";
+
+static const char *__doc_mitsuba_FieldValueType = R"doc(Type of float channel tuple returned by a `Field`)doc";
+
+static const char *__doc_mitsuba_FieldValueType_Array2 = R"doc(A two-channel float array)doc";
+
+static const char *__doc_mitsuba_FieldValueType_Array3 = R"doc(A three-channel float array)doc";
+
+static const char *__doc_mitsuba_FieldValueType_Color3 = R"doc(A three-channel color value)doc";
+
+static const char *__doc_mitsuba_FieldValueType_Features = R"doc(A variable-length float array)doc";
+
+static const char *__doc_mitsuba_FieldValueType_Float = R"doc(A single scalar channel)doc";
+
+static const char *__doc_mitsuba_FieldValueType_Spectrum = R"doc(An unpolarized spectral value)doc";
+
+static const char *__doc_mitsuba_Field_D65 = R"doc(Convenience function returning the standard D65 illuminant field.)doc";
+
+static const char *__doc_mitsuba_Field_D65_2 = R"doc(Convenience function to create a product field with the D65 illuminant.)doc";
+
+static const char *__doc_mitsuba_Field_Field = R"doc()doc";
+
+static const char *__doc_mitsuba_Field_args_dim = R"doc(Return the number of optional argument channels)doc";
+
+static const char *__doc_mitsuba_Field_bbox = R"doc(Return the world-space bounding box of a volume field.)doc";
+
+static const char *__doc_mitsuba_Field_channel_count = R"doc(Return the number of stored volume channels, if available.)doc";
+
+static const char *__doc_mitsuba_Field_class_name = R"doc()doc";
+
+static const char *__doc_mitsuba_Field_domain = R"doc(Return the interaction record type accepted by this field)doc";
+
+static const char *__doc_mitsuba_Field_eval =
+R"doc(Evaluate the field at a surface interaction
+
+Args:
+    si: An interaction record describing the associated surface position
+
+    args: Optional field-specific argument channels
+
+Returns:
+    A dynamic array containing `out_dim()` float channels)doc";
+
+static const char *__doc_mitsuba_Field_eval_2 =
+R"doc(Evaluate the field at a generic 3D interaction
+
+Args:
+    it: An interaction record describing the associated 3D position
+
+    args: Optional field-specific argument channels
+
+Returns:
+    A dynamic array containing `out_dim()` float channels)doc";
+
+static const char *__doc_mitsuba_Field_eval_3 = R"doc(Evaluate an argument-free surface field as an unpolarized spectrum.)doc";
+
+static const char *__doc_mitsuba_Field_eval_4 = R"doc(Evaluate an argument-free interaction field as an unpolarized spectrum.)doc";
+
+static const char *__doc_mitsuba_Field_eval_1 = R"doc(Evaluate the field as a single-channel quantity at a surface interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_1_2 = R"doc(Evaluate an argument-free single-channel field at a surface interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_1_3 = R"doc(Evaluate the field as a single-channel quantity at a generic 3D interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_1_4 = R"doc(Evaluate an argument-free single-channel field at a generic 3D interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_1_grad = R"doc(Evaluate the UV-space gradient of a scalar surface field.)doc";
+
+static const char *__doc_mitsuba_Field_eval_3_2 = R"doc(Texture-style trichromatic evaluation at a surface interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_3_3 = R"doc(Volume-style three-channel evaluation at a generic 3D interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_6 = R"doc(Volume-style six-channel evaluation at a generic 3D interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_array2 = R"doc(Evaluate the field as a two-channel array at a surface interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_array2_2 = R"doc(Evaluate the field as a two-channel array at a generic 3D interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_array3 = R"doc(Evaluate the field as a three-channel array at a surface interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_array3_2 = R"doc(Evaluate the field as a three-channel array at a generic 3D interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_array6 = R"doc(Evaluate the field as a six-channel array at a surface interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_array6_2 = R"doc(Evaluate the field as a six-channel array at a generic 3D interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_color3 = R"doc(Evaluate the field as a three-channel color value at a surface interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_color3_2 = R"doc(Evaluate an argument-free color field at a surface interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_color3_3 = R"doc(Evaluate the field as a three-channel color value at a generic 3D interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_color3_4 = R"doc(Evaluate an argument-free color field at a generic 3D interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_gradient =
+R"doc(Evaluate a volume field and its spatial gradient, if available
+
+Args:
+    it: An interaction record describing the associated 3D position
+
+Returns:
+    - The field value at the interaction
+
+    - Its spatial gradient)doc";
+
+static const char *__doc_mitsuba_Field_eval_n =
+R"doc(Evaluate the field as an n-channel float array at a surface
+interaction
+
+Pointer allocation and deallocation must be performed by the caller.)doc";
+
+static const char *__doc_mitsuba_Field_eval_n_2 =
+R"doc(Evaluate the field as an n-channel float array at a generic 3D
+interaction
+
+Pointer allocation and deallocation must be performed by the caller.)doc";
+
+static const char *__doc_mitsuba_Field_eval_n_3 = R"doc(Evaluate all channels at a generic 3D interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_spec = R"doc(Evaluate the field as an unpolarized spectrum at a surface interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_spec_2 = R"doc(Evaluate an argument-free spectrum field at a surface interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_spec_3 = R"doc(Evaluate the field as an unpolarized spectrum at a generic 3D interaction.)doc";
+
+static const char *__doc_mitsuba_Field_eval_spec_4 = R"doc(Evaluate an argument-free spectrum field at a generic 3D interaction.)doc";
+
+static const char *__doc_mitsuba_Field_is_spatially_varying = R"doc(Return whether evaluation varies over surface position.)doc";
+
+static const char *__doc_mitsuba_Field_max = R"doc(Return the maximum value of a field, if available.)doc";
+
+static const char *__doc_mitsuba_Field_max_per_channel = R"doc(Return per-channel maxima for a multi-channel volume field.)doc";
+
+static const char *__doc_mitsuba_Field_mean = R"doc(Return the mean value of a surface field, if available.)doc";
+
+static const char *__doc_mitsuba_Field_out_dim = R"doc(Return the number of output channels)doc";
+
+static const char *__doc_mitsuba_Field_out_type = R"doc(Return the semantic output type of this field)doc";
+
+static const char *__doc_mitsuba_Field_pdf_position = R"doc(Return the UV-space position PDF associated with `sample_position()`.)doc";
+
+static const char *__doc_mitsuba_Field_pdf_spectrum = R"doc(Return the wavelength PDF associated with `sample_spectrum()`.)doc";
+
+static const char *__doc_mitsuba_Field_resolution_2d = R"doc(Return the 2D resolution of a discrete surface field.)doc";
+
+static const char *__doc_mitsuba_Field_resolution_3d = R"doc(Return the 3D resolution of a discrete volume field.)doc";
+
+static const char *__doc_mitsuba_Field_sample_position =
+R"doc(Importance sample a UV-space position
+
+Args:
+    sample: A uniformly distributed 2D point
+
+Returns:
+    - A sampled texture-space position in :math:`[0,1]^2`
+
+    - The corresponding probability density per unit area in UV space)doc";
+
+static const char *__doc_mitsuba_Field_sample_spectrum =
+R"doc(Importance sample wavelengths proportional to the surface spectrum
+
+Args:
+    si: An interaction record describing the associated surface position
+
+    sample: A uniform variate for each desired wavelength
+
+Returns:
+    - The sampled wavelengths in nanometers
+
+    - The corresponding Monte Carlo importance weights)doc";
+
+static const char *__doc_mitsuba_Field_spectral_resolution = R"doc(Return the wavelength spacing of a discretized spectrum.)doc";
+
+static const char *__doc_mitsuba_Field_supports_interaction_queries = R"doc(Return whether this field supports `Interaction3f` queries)doc";
+
+static const char *__doc_mitsuba_Field_supports_jit = R"doc(Return whether this field supports JIT Mitsuba variants)doc";
+
+static const char *__doc_mitsuba_Field_supports_scalar = R"doc(Return whether this field supports scalar Mitsuba variants)doc";
+
+static const char *__doc_mitsuba_Field_supports_surface_queries = R"doc(Return whether this field supports `SurfaceInteraction3f` queries)doc";
+
+static const char *__doc_mitsuba_Field_traverse_1_cb_ro = R"doc()doc";
+
+static const char *__doc_mitsuba_Field_traverse_1_cb_rw = R"doc()doc";
+
+static const char *__doc_mitsuba_Field_type = R"doc()doc";
+
+static const char *__doc_mitsuba_Field_variant_name = R"doc()doc";
+
+static const char *__doc_mitsuba_Field_wavelength_range = R"doc(Return the wavelength range covered by a spectrum.)doc";
+
 static const char *__doc_mitsuba_FileResolver =
 R"doc(Simple class for resolving paths on Linux/Windows/Mac OS
 
@@ -6296,11 +6536,13 @@ static const char *__doc_mitsuba_Mesh_Part_face_offset = R"doc(Index of the firs
 static const char *__doc_mitsuba_Mesh_Part_id = R"doc(Label of the part, e.g. the id of the source mesh)doc";
 
 static const char *__doc_mitsuba_Mesh_Part_label =
-R"doc(Name assigned by the mes source
+R"doc(Name that the source mesh carries itself
 
-This field records names that a :monosp:`serialized` file stores
-along with the geometry (e.g., the mesh name exported from Blender),
-or the file name for formats that store no name of their own.)doc";
+This names the mesh independently of the scene it appears in: the label
+that a :monosp:`serialized` file stores next to the geometry, or the
+file name for formats that store no name of their own. The ``id`` field
+instead holds the name that the Mitsuba scene knows the shape by, and
+the two differ whenever the scene assigns an id.)doc";
 
 static const char *__doc_mitsuba_Mesh_add_attribute =
 R"doc(Add the mesh attribute ``name``
@@ -7221,6 +7463,8 @@ static const char *__doc_mitsuba_ObjectType_BSDF = R"doc(A bidirectional reflect
 
 static const char *__doc_mitsuba_ObjectType_Emitter = R"doc(Emits radiance, subclasses `Emitter`)doc";
 
+static const char *__doc_mitsuba_ObjectType_Field = R"doc(A field data source)doc";
+
 static const char *__doc_mitsuba_ObjectType_Film = R"doc(Storage representation of the sensor)doc";
 
 static const char *__doc_mitsuba_ObjectType_Integrator = R"doc(A rendering algorithm aka. `Integrator`)doc";
@@ -7241,11 +7485,11 @@ static const char *__doc_mitsuba_ObjectType_Sensor = R"doc(Carries out radiance 
 
 static const char *__doc_mitsuba_ObjectType_Shape = R"doc(Denotes an arbitrary shape (including meshes))doc";
 
-static const char *__doc_mitsuba_ObjectType_Texture = R"doc(A 2D texture data source)doc";
+static const char *__doc_mitsuba_ObjectType_Texture = R"doc(Parser role request for a surface-compatible field)doc";
 
 static const char *__doc_mitsuba_ObjectType_Unknown = R"doc(The default returned by `Object` subclasses)doc";
 
-static const char *__doc_mitsuba_ObjectType_Volume = R"doc(A 3D volume data source)doc";
+static const char *__doc_mitsuba_ObjectType_Volume = R"doc(Parser role request for a volume-compatible field)doc";
 
 static const char *__doc_mitsuba_Object_Object = R"doc(Import default constructors)doc";
 
@@ -8104,6 +8348,8 @@ static const char *__doc_mitsuba_PluginManager_instance = R"doc(Return the globa
 
 static const char *__doc_mitsuba_PluginManager_plugin_type = R"doc(Get the type of a plugin by name, or return `ObjectType.Unknown` if unknown.)doc";
 
+static const char *__doc_mitsuba_PluginManager_plugin_type_2 = R"doc(Get the type of a plugin by name and variant, or return `ObjectType.Unknown` if unknown.)doc";
+
 static const char *__doc_mitsuba_PluginManager_register_plugin =
 R"doc(Register a new plugin variant with the plugin manager
 
@@ -8509,8 +8755,97 @@ type safety and provides several key features:
     for (const auto &prop : props.objects()) {
         if (BSDF *bsdf = prop.try_get<BSDF>()) {
             // Process BSDF object
-        } else if (Texture *texture = prop.try_get<Texture>()) {
-            // Process Texture object
+        } else if (Field *field = prop.try_get<Field>()) {
+            // Process field object
+        }
+    }
+
+## Iterator stability
+
+It is legal to mutate the container (e.g., by adding/removing elements) while
+iterating over its elements.
+
+## Python API
+
+In Python, Property instances implement a dictionary-like interface:
+
+.. code-block:: c++
+
+    props = mi.Properties("plugin_name")
+
+    # Write to 'props':
+    props["color_value"] = mi.ScalarColor3f(0.1, 0.2, 0.3)
+
+    for k, v in props.items():
+       print(f'{k} = {v}')
+
+## Query Tracking
+
+Each property stores a flag that tracks whether it has been accessed. This
+helps detect configuration errors such as typos in parameter names or unused
+parameters. The `get()` function automatically marks parameters as
+queried.
+
+Use the following methods to work with query tracking:
+- `was_queried`(name): Check if a specific parameter was accessed
+- `unqueried()`: Get a list of all parameters that were never accessed
+- `mark_queried`(name): Manually mark a parameter as accessed
+
+This is particularly useful during plugin initialization to warn users about
+potentially misspelled or unnecessary parameters in their scene descriptions.
+
+## Caveats
+
+Deleting parameters leaves unused entries ("tombstones") that reduce
+memory efficiency especially following a large number of deletions.)doc";
+
+static const char *__doc_mitsuba_Properties_2 =
+R"doc(Associative container for passing configuration parameters to Mitsuba
+plugins.
+
+When Mitsuba scene objects (BSDFs, textures, emitters, etc.) are
+instantiated, they receive their configuration through a Properties object.
+This container maps parameter names to values of various types: booleans,
+integers, floats, strings, colors, transforms, and references to other scene
+objects.
+
+The Properties class combines the convenience of a dictionary with
+type safety and provides several key features:
+
+- Fast O(1) insertion and lookup by property name.
+- Traversal of properties in the original insertion order.
+- Automatic tracking of queried properties.
+- Reference properties that can be used to build object hierarchies.
+
+## Basic C++ Usage
+
+.. code-block:: c++
+
+    Properties props("plugin_name");
+
+    // Write to 'props':
+    props.set("color_value", ScalarColor3f(0.1f, 0.2f, 0.3f));
+    props.set("my_bsdf", bsdf); // ref<BSDF> or BSDF*
+
+    // Read from 'props':
+    ScalarColor3f value = props.get<ScalarColor3f>("color_value");
+    BSDF *bsdf = props.get<BSDF*>("my_bsdf");
+
+## Iterating Over Properties
+
+.. code-block:: c++
+
+    // Iterate over all properties
+    for (const auto &prop : props) {
+        std::cout << prop.name() << " = " << property_type_name(prop.type()) << std::endl;
+    }
+
+    // Iterate only over object properties
+    for (const auto &prop : props.objects()) {
+        if (BSDF *bsdf = prop.try_get<BSDF>()) {
+            // Process BSDF object
+        } else if (Field *field = prop.try_get<Field>()) {
+            // Process field object
         }
     }
 
@@ -8732,23 +9067,31 @@ The function raises an exception if the parameter does not exist or
 cannot be cast to the requested type. Accessing the parameter
 automatically marks it as queried.)doc";
 
-static const char *__doc_mitsuba_Properties_get_emissive_texture =
-R"doc(Retrieve an emissive texture parameter with variant-specific conversions
-(see get_texture_impl for details))doc";
+static const char *__doc_mitsuba_Properties_get_emissive_surface_field =
+R"doc(Retrieve an emissive surface field parameter with variant-specific
+conversions (see get_texture_impl for details).)doc";
 
-static const char *__doc_mitsuba_Properties_get_emissive_texture_2 =
-R"doc(Retrieve an emissive texture parameter with default value and variant-specific conversions
-(see get_texture_impl for details))doc";
+static const char *__doc_mitsuba_Properties_get_emissive_surface_field_2 =
+R"doc(Retrieve an emissive surface field parameter with default value and
+variant-specific conversions (see get_texture_impl for details).)doc";
+
+static const char *__doc_mitsuba_Properties_get_emissive_texture = R"doc(Compatibility spelling for `get_emissive_surface_field()`.)doc";
+
+static const char *__doc_mitsuba_Properties_get_emissive_texture_2 = R"doc(Compatibility spelling for `get_emissive_surface_field()`.)doc";
 
 static const char *__doc_mitsuba_Properties_get_impl = R"doc(Implementation detail of get())doc";
 
-static const char *__doc_mitsuba_Properties_get_texture =
-R"doc(Retrieve a texture parameter with variant-specific conversions
-(see get_texture_impl for details))doc";
+static const char *__doc_mitsuba_Properties_get_surface_field =
+R"doc(Retrieve a surface field parameter with variant-specific conversions
+(see get_texture_impl for details).)doc";
 
-static const char *__doc_mitsuba_Properties_get_texture_2 =
-R"doc(Retrieve a texture parameter with default value and variant-specific conversions
-(see get_texture_impl for details))doc";
+static const char *__doc_mitsuba_Properties_get_surface_field_2 =
+R"doc(Retrieve a surface field parameter with default value and
+variant-specific conversions (see get_texture_impl for details).)doc";
+
+static const char *__doc_mitsuba_Properties_get_texture = R"doc(Compatibility spelling for `get_surface_field()`.)doc";
+
+static const char *__doc_mitsuba_Properties_get_texture_2 = R"doc(Compatibility spelling for `get_surface_field()`.)doc";
 
 static const char *__doc_mitsuba_Properties_get_texture_impl =
 R"doc(Retrieve a texture parameter (internal method)
@@ -8757,27 +9100,24 @@ This method exposes a low level interface for texture construction, in
 general `get_texture()`, `get_emissive_texture()`, and
 `get_unbounded_texture()` are preferable.
 
-The method retrieves or construct a texture object (a subclass of
-``mitsuba::Texture<...>``).
+The method retrieves or constructs a surface-compatible field.
 
-If the parameter already holds a texture object, this function returns it
-directly. Otherwise, it creates an appropriate texture based on the
-property type and the current variant. The exact behavior is:
+If the parameter already holds a compatible field object, this function
+returns it directly. Otherwise, it creates an appropriate texture field
+based on the property type and the current variant. The exact behavior is:
 
 **Float/Integer Values:**
   - Monochromatic variants: Create ``uniform`` texture with the value.
-  - RGB/spectral variants:
-    - For reflectance spectra: Create ``uniform`` texture with the value.
-    - For emission spectra in spectral variants: Create ``d65``
-      texture with grayscale color.
-    - For emission spectra in RGB variants: Create ``srgb`` texture
-      with grayscale color.
+  - RGB/spectral reflectance: Create ``uniform`` texture with the value.
+  - RGB emission: Create ``srgb`` texture with a grayscale color.
+  - Spectral emission: Create ``d65`` texture with a grayscale color.
 
 **Color Values (RGB triplets):**
   - Monochromatic variants: Compute luminance and create a
     ``uniform`` texture.
-  - Emission spectra in spectral variants: Create ``d65`` texture.
-  - All other RGB/spectral variants: Create ``srgb`` texture.
+  - RGB variants: Create ``srgb`` texture.
+  - Spectral emission: Create ``d65`` texture.
+  - Spectral reflectance: Create ``srgb`` texture.
 
 **Spectrum Values:**
   *Uniform spectrum (single value):*
@@ -8808,13 +9148,17 @@ static const char *__doc_mitsuba_Properties_get_texture_impl_2 =
 R"doc(Version of the above that switches to a default initialization when
 the property was not specified)doc";
 
-static const char *__doc_mitsuba_Properties_get_unbounded_texture =
-R"doc(Retrieve an unbounded texture parameter with default value and variant-specific conversions
-(see get_texture_impl for details))doc";
+static const char *__doc_mitsuba_Properties_get_unbounded_surface_field =
+R"doc(Retrieve an unbounded surface field parameter with default value and
+variant-specific conversions (see get_texture_impl for details).)doc";
 
-static const char *__doc_mitsuba_Properties_get_unbounded_texture_2 =
-R"doc(Retrieve an unbounded texture parameter with variant-specific conversions
-(see get_texture_impl for details))doc";
+static const char *__doc_mitsuba_Properties_get_unbounded_surface_field_2 =
+R"doc(Retrieve an unbounded surface field parameter with variant-specific
+conversions (see get_texture_impl for details).)doc";
+
+static const char *__doc_mitsuba_Properties_get_unbounded_texture = R"doc(Compatibility spelling for `get_unbounded_surface_field()`.)doc";
+
+static const char *__doc_mitsuba_Properties_get_unbounded_texture_2 = R"doc(Compatibility spelling for `get_unbounded_surface_field()`.)doc";
 
 static const char *__doc_mitsuba_Properties_get_animated_transform =
 R"doc(Retrieve an animated transformation parameter
@@ -8827,8 +9171,8 @@ located in ``mitsuba/core/animated_transform.h``.)doc";
 static const char *__doc_mitsuba_Properties_get_volume =
 R"doc(Retrieve a volume parameter
 
-This method retrieves a volume parameter, where ``T`` is a subclass of
-``mitsuba::Volume<...>``.
+This method retrieves a volume parameter, where ``T`` is a field type
+compatible with volume queries.
 
 Scalar and texture values are also accepted. In this case, the plugin
 manager will automatically construct a ``constvolume`` instance.)doc";
@@ -8838,6 +9182,10 @@ R"doc(Retrieve a volume parameter with float default
 
 When the volume parameter doesn't exist, creates a constant volume
 with the specified floating point value.)doc";
+
+static const char *__doc_mitsuba_Properties_get_volume_field = R"doc(Retrieve a volume field parameter.)doc";
+
+static const char *__doc_mitsuba_Properties_get_volume_field_2 = R"doc(Retrieve a volume field parameter with float default.)doc";
 
 static const char *__doc_mitsuba_Properties_has_property = R"doc(Verify if a property with the specified name exists)doc";
 
@@ -10586,9 +10934,9 @@ acceleration data structures.
 
 Two types of attributes can be associated with a shape:
 
-1. Texture attributes (`Shape.add_texture_attribute`), which must be
-   a `Texture` instance but can have arbitrary resolution. The UV
-   parametrization of the shape is used to look up texture attribute values.
+1. Field attributes (`Shape.add_texture_attribute`), which must be a
+   surface-compatible `Field` instance but can have arbitrary resolution.
+   The UV parametrization of the shape is used to look up attribute values.
 
 2. Mesh attributes (`Mesh.add_attribute`), which can only be added
    to mesh-type Shapes. They must be either per-vertex or per-face attributes,
@@ -10607,9 +10955,9 @@ acceleration data structures.
 
 Two types of attributes can be associated with a shape:
 
-1. Texture attributes (`Shape.add_texture_attribute`), which must be
-   a `Texture` instance but can have arbitrary resolution. The UV
-   parametrization of the shape is used to look up texture attribute values.
+1. Field attributes (`Shape.add_texture_attribute`), which must be a
+   surface-compatible `Field` instance but can have arbitrary resolution.
+   The UV parametrization of the shape is used to look up attribute values.
 
 2. Mesh attributes (`Mesh.add_attribute`), which can only be added
    to mesh-type Shapes. They must be either per-vertex or per-face attributes,
@@ -10887,8 +11235,8 @@ and per-face attributes via the `Mesh.add_attribute` method.
 Args:
     name: Name of the attribute
 
-    texture: `Texture` to store. The dimensionality of the attribute
-        is simply the channel count of the texture.)doc";
+    texture: Surface-compatible `Field` to store. The dimensionality of
+        the attribute is the field's output dimension.)doc";
 
 static const char *__doc_mitsuba_Shape_bbox =
 R"doc(Return an axis aligned box that bounds all shape primitives
@@ -11407,9 +11755,9 @@ some kind of time-dependent scaling.
 
 The default implementation throws an exception.)doc";
 
-static const char *__doc_mitsuba_Shape_texture_attribute = R"doc(Return the texture attribute associated with ``name``.)doc";
+static const char *__doc_mitsuba_Shape_texture_attribute = R"doc(Return the field attribute associated with ``name``.)doc";
 
-static const char *__doc_mitsuba_Shape_texture_attribute_2 = R"doc(Return the texture attribute associated with ``name``.)doc";
+static const char *__doc_mitsuba_Shape_texture_attribute_2 = R"doc(Return the field attribute associated with ``name``.)doc";
 
 static const char *__doc_mitsuba_Shape_to_world = R"doc(Return the object-to-world transformation at ``time``)doc";
 
@@ -11833,6 +12181,230 @@ Precomputes some information so that traversal probabilities
 of potential split planes can be evaluated efficiently)doc";
 
 static const char *__doc_mitsuba_SurfaceAreaHeuristic3_traversal_cost = R"doc(Get the cost of a traversal operation used by the tree construction heuristic)doc";
+
+static const char *__doc_mitsuba_SurfaceField =
+R"doc(Base class of fields that provide the surface texture role
+
+This class implements a generic texture map that supports evaluation at
+arbitrary surface positions and wavelengths (if compiled in spectral mode).
+It can be used to provide both intensities (e.g. for light sources) and
+unitless reflectance parameters (e.g. an albedo of a reflectance model).
+
+The spectrum can be evaluated at arbitrary (continuous) wavelengths, though
+the underlying function is not required to be smooth or even continuous.)doc";
+
+static const char *__doc_mitsuba_SurfaceField_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_3 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_4 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_5 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_6 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_7 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_SurfaceField = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_args_dim = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_class_name = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_domain = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval =
+R"doc(Evaluate the texture at the given surface interaction
+
+Args:
+    si: An interaction record describing the associated surface position
+
+Returns:
+    An unpolarized spectral power distribution or reflectance value)doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_3 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_1 =
+R"doc(Monochromatic evaluation of the texture at the given surface
+interaction
+
+This function differs from `eval()` in that it provides raw access to
+scalar intensity/reflectance values without any color processing (e.g.
+spectral upsampling). This is useful in parts of the renderer that
+encode scalar quantities using textures, e.g. a height field.
+
+Args:
+    si: An interaction record describing the associated surface position
+
+Returns:
+    A scalar intensity or reflectance value)doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_1_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_1_3 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_1_grad =
+R"doc(Monochromatic evaluation of the texture gradient at the given
+surface interaction
+
+Args:
+    si: An interaction record describing the associated surface position
+
+Returns:
+    A (u,v) pair of intensity or reflectance value gradients)doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_3_2 =
+R"doc(Trichromatic evaluation of the texture at the given surface
+interaction
+
+This function differs from `eval()` in that it provides raw access to
+RGB intensity/reflectance values without any additional color processing
+(e.g. RGB-to-spectral upsampling). This is useful in parts of the
+renderer that encode 3D quantities using textures, e.g. a normal map.
+
+Args:
+    si: An interaction record describing the associated surface position
+
+Returns:
+    A trichromatic intensity or reflectance value)doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_array2 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_array2_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_array3 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_array3_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_array6 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_array6_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_color3 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_color3_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_n = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_n_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_spec = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_eval_spec_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_is_spatially_varying = R"doc(Does this texture evaluation depend on the UV coordinates.)doc";
+
+static const char *__doc_mitsuba_SurfaceField_max =
+R"doc(Return the maximum value of the spectrum
+
+Not every implementation necessarily provides this function. The default
+implementation throws an exception.
+
+Even if the operation is provided, it may only return an approximation.)doc";
+
+static const char *__doc_mitsuba_SurfaceField_mean =
+R"doc(Return the mean value of the spectrum over the support
+(``MI_WAVELENGTH_MIN``..``MI_WAVELENGTH_MAX``)
+
+Not every implementation necessarily provides this function. The default
+implementation throws an exception.
+
+Even if the operation is provided, it may only return an approximation.)doc";
+
+static const char *__doc_mitsuba_SurfaceField_out_dim = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_out_type = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_pdf_position = R"doc(Returns the probability per unit area of `sample_position()`)doc";
+
+static const char *__doc_mitsuba_SurfaceField_pdf_spectrum =
+R"doc(Evaluate the density function of the `sample_spectrum()`
+method as a probability per unit wavelength (in units of 1/nm).
+
+Not every implementation necessarily overrides this function. The default
+implementation throws an exception.
+
+Args:
+    si: An interaction record describing the associated surface position
+
+Returns:
+    A density value for each wavelength in ``si.wavelengths``
+    (hence the ``Wavelength`` type).)doc";
+
+static const char *__doc_mitsuba_SurfaceField_resolution =
+R"doc(Returns the resolution of the texture, assuming that it is based
+on a discrete representation.
+
+The default implementation returns ``(1, 1)``)doc";
+
+static const char *__doc_mitsuba_SurfaceField_resolution_2d = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_sample_position =
+R"doc(Importance sample a surface position proportional to the
+overall spectral reflectance or intensity of the texture
+
+This function assumes that the texture is implemented as a mapping from
+2D UV positions to texture values, which is not necessarily true for all
+textures (e.g. 3D noise functions, mesh attributes, etc.). For this
+reason, not every plugin will provide a specialized implementation, and
+the default implementation simply returns the input sample (i.e. uniform
+sampling is used).
+
+Args:
+    sample: A 2D vector of uniform variates
+
+Returns:
+    1. A texture-space position in the range :math:`[0, 1]^2`
+
+    2. The associated probability per unit area in UV space)doc";
+
+static const char *__doc_mitsuba_SurfaceField_sample_spectrum =
+R"doc(Importance sample a set of wavelengths proportional to the
+spectrum defined at the given surface position
+
+Not every implementation necessarily provides this function, and it is a
+no-op when compiling non-spectral variants of Mitsuba. The default
+implementation throws an exception.
+
+Args:
+    si: An interaction record describing the associated surface position
+
+    sample: A uniform variate for each desired wavelength.
+
+Returns:
+    1. Set of sampled wavelengths specified in nanometers
+
+    2. The Monte Carlo importance weight (Spectral power
+       distribution value divided by the sampling density))doc";
+
+static const char *__doc_mitsuba_SurfaceField_spectral_resolution =
+R"doc(Returns the resolution of the spectrum in nanometers (if discretized)
+
+Not every implementation necessarily provides this function. The default
+implementation throws an exception.)doc";
+
+static const char *__doc_mitsuba_SurfaceField_supports_interaction_queries = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_supports_jit = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_supports_scalar = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_supports_surface_queries = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_traverse_1_cb_ro = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_traverse_1_cb_rw = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_type = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_variant_name = R"doc()doc";
+
+static const char *__doc_mitsuba_SurfaceField_wavelength_range =
+R"doc(Returns the range of wavelengths covered by the spectrum
+
+The default implementation returns ``(MI_CIE_MIN, MI_CIE_MAX)``)doc";
 
 static const char *__doc_mitsuba_SurfaceInteraction = R"doc(Stores information related to a surface scattering interaction)doc";
 
@@ -12490,182 +13062,6 @@ static const char *__doc_mitsuba_TensorFile_has_field = R"doc(Does the file cont
 
 static const char *__doc_mitsuba_TensorFile_to_string = R"doc(Return a human-readable summary)doc";
 
-static const char *__doc_mitsuba_Texture =
-R"doc(Base class of all surface texture implementations
-
-This class implements a generic texture map that supports evaluation at
-arbitrary surface positions and wavelengths (if compiled in spectral mode).
-It can be used to provide both intensities (e.g. for light sources) and
-unitless reflectance parameters (e.g. an albedo of a reflectance model).
-
-The spectrum can be evaluated at arbitrary (continuous) wavelengths, though
-the underlying function is not required to be smooth or even continuous.)doc";
-
-static const char *__doc_mitsuba_Texture_2 = R"doc()doc";
-
-static const char *__doc_mitsuba_Texture_3 = R"doc()doc";
-
-static const char *__doc_mitsuba_Texture_4 = R"doc()doc";
-
-static const char *__doc_mitsuba_Texture_5 = R"doc()doc";
-
-static const char *__doc_mitsuba_Texture_6 = R"doc()doc";
-
-static const char *__doc_mitsuba_Texture_7 = R"doc()doc";
-
-static const char *__doc_mitsuba_Texture_D65 = R"doc(Convenience function returning the standard D65 illuminant)doc";
-
-static const char *__doc_mitsuba_Texture_D65_2 =
-R"doc(Convenience function to create a product texture of a texture and the
-standard D65 illuminant)doc";
-
-static const char *__doc_mitsuba_Texture_Texture = R"doc()doc";
-
-static const char *__doc_mitsuba_Texture_class_name = R"doc()doc";
-
-static const char *__doc_mitsuba_Texture_eval =
-R"doc(Evaluate the texture at the given surface interaction
-
-Args:
-    si: An interaction record describing the associated surface position
-
-Returns:
-    An unpolarized spectral power distribution or reflectance value)doc";
-
-static const char *__doc_mitsuba_Texture_eval_1 =
-R"doc(Monochromatic evaluation of the texture at the given surface
-interaction
-
-This function differs from `eval()` in that it provides raw access to
-scalar intensity/reflectance values without any color processing (e.g.
-spectral upsampling). This is useful in parts of the renderer that
-encode scalar quantities using textures, e.g. a height field.
-
-Args:
-    si: An interaction record describing the associated surface position
-
-Returns:
-    A scalar intensity or reflectance value)doc";
-
-static const char *__doc_mitsuba_Texture_eval_1_grad =
-R"doc(Monochromatic evaluation of the texture gradient at the given
-surface interaction
-
-Args:
-    si: An interaction record describing the associated surface position
-
-Returns:
-    A (u,v) pair of intensity or reflectance value gradients)doc";
-
-static const char *__doc_mitsuba_Texture_eval_3 =
-R"doc(Trichromatic evaluation of the texture at the given surface
-interaction
-
-This function differs from `eval()` in that it provides raw access to
-RGB intensity/reflectance values without any additional color processing
-(e.g. RGB-to-spectral upsampling). This is useful in parts of the
-renderer that encode 3D quantities using textures, e.g. a normal map.
-
-Args:
-    si: An interaction record describing the associated surface position
-
-Returns:
-    A trichromatic intensity or reflectance value)doc";
-
-static const char *__doc_mitsuba_Texture_filtered =
-R"doc(Does this texture perform filtered lookups?
-
-Filtered lookups depend on the UV-space footprint of the ray cone
-(`SurfaceInteraction3f.footprint`). The scene skips the footprint
-computation when no texture returns ``true``.)doc";
-
-static const char *__doc_mitsuba_Texture_is_spatially_varying = R"doc(Does this texture evaluation depend on the UV coordinates)doc";
-
-static const char *__doc_mitsuba_Texture_max =
-R"doc(Return the maximum value of the spectrum
-
-Not every implementation necessarily provides this function. The default
-implementation throws an exception.
-
-Even if the operation is provided, it may only return an approximation.)doc";
-
-static const char *__doc_mitsuba_Texture_pdf_position = R"doc(Returns the probability per unit area of `sample_position()`)doc";
-
-static const char *__doc_mitsuba_Texture_pdf_spectrum =
-R"doc(Evaluate the density function of the `sample_spectrum()`
-method as a probability per unit wavelength (in units of 1/nm).
-
-Not every implementation necessarily overrides this function. The default
-implementation throws an exception.
-
-Args:
-    si: An interaction record describing the associated surface position
-
-Returns:
-    A density value for each wavelength in ``si.wavelengths``
-    (hence the ``Wavelength`` type).)doc";
-
-static const char *__doc_mitsuba_Texture_resolution =
-R"doc(Returns the resolution of the texture, assuming that it is based
-on a discrete representation.
-
-The default implementation returns ``(1, 1)``)doc";
-
-static const char *__doc_mitsuba_Texture_sample_position =
-R"doc(Importance sample a surface position proportional to the
-overall spectral reflectance or intensity of the texture
-
-This function assumes that the texture is implemented as a mapping from
-2D UV positions to texture values, which is not necessarily true for all
-textures (e.g. 3D noise functions, mesh attributes, etc.). For this
-reason, not every plugin will provide a specialized implementation, and
-the default implementation simply returns the input sample (i.e. uniform
-sampling is used).
-
-Args:
-    sample: A 2D vector of uniform variates
-
-Returns:
-    1. A texture-space position in the range :math:`[0, 1]^2`
-
-    2. The associated probability per unit area in UV space)doc";
-
-static const char *__doc_mitsuba_Texture_sample_spectrum =
-R"doc(Importance sample a set of wavelengths proportional to the
-spectrum defined at the given surface position
-
-Not every implementation necessarily provides this function, and it is a
-no-op when compiling non-spectral variants of Mitsuba. The default
-implementation throws an exception.
-
-Args:
-    si: An interaction record describing the associated surface position
-
-    sample: A uniform variate for each desired wavelength.
-
-Returns:
-    1. Set of sampled wavelengths specified in nanometers
-
-    2. The Monte Carlo importance weight (Spectral power
-       distribution value divided by the sampling density))doc";
-
-static const char *__doc_mitsuba_Texture_spectral_resolution =
-R"doc(Returns the resolution of the spectrum in nanometers (if discretized)
-
-Not every implementation necessarily provides this function. The default
-implementation throws an exception.)doc";
-
-static const char *__doc_mitsuba_Texture_traverse_cb = R"doc()doc";
-
-static const char *__doc_mitsuba_Texture_type = R"doc()doc";
-
-static const char *__doc_mitsuba_Texture_variant_name = R"doc()doc";
-
-static const char *__doc_mitsuba_Texture_wavelength_range =
-R"doc(Returns the range of wavelengths covered by the spectrum
-
-The default implementation returns ``(MI_CIE_MIN, MI_CIE_MAX)``)doc";
-
 static const char *__doc_mitsuba_Thread =
 R"doc(Dummy thread class for backward compatibility
 
@@ -12903,7 +13299,7 @@ A plugin written in Python can report a value that exists only for the
 duration of the call. It must invoke this funcdtion with the borrowed
 ``PyObject*`` so that the caller can keep it alive.)doc";
 
-static const char *__doc_mitsuba_TraversalCallback_put = R"doc()doc";
+static const char *__doc_mitsuba_TraversalCallback_put = R"doc(Register a mirrored ``synced<...>`` value as a traversable parameter)doc";
 
 static const char *__doc_mitsuba_TraversalCallback_put_2 = R"doc()doc";
 
@@ -12937,13 +13333,139 @@ static const char *__doc_mitsuba_VertexFlags_NonManifoldEdge = R"doc(The vertex 
 
 static const char *__doc_mitsuba_VertexFlags_NonManifoldVertex = R"doc(The faces around the vertex form more than one ring (e.g. a bowtie))doc";
 
-static const char *__doc_mitsuba_Volume = R"doc(Abstract base class for 3D volumes.)doc";
+static const char *__doc_mitsuba_VolumeField = R"doc(Base class of fields that provide the volume role.)doc";
 
-static const char *__doc_mitsuba_Volume_2 = R"doc()doc";
+static const char *__doc_mitsuba_VolumeField_2 = R"doc()doc";
 
-static const char *__doc_mitsuba_Volume_3 = R"doc()doc";
+static const char *__doc_mitsuba_VolumeField_3 = R"doc()doc";
 
-static const char *__doc_mitsuba_Volume_4 = R"doc()doc";
+static const char *__doc_mitsuba_VolumeField_4 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_5 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_6 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_7 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_VolumeField = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_args_dim = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_bbox = R"doc(Returns the bounding box of the volume.)doc";
+
+static const char *__doc_mitsuba_VolumeField_channel_count =
+R"doc(Returns the number of channels stored in the volume
+
+When the channel count is zero, it indicates that the volume
+does not support per-channel queries.)doc";
+
+static const char *__doc_mitsuba_VolumeField_class_name = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_domain = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_eval = R"doc(Evaluate the volume at the given interaction, with color processing.)doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_3 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_1 = R"doc(Evaluate this volume as a single-channel quantity.)doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_1_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_1_3 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_3_2 =
+R"doc(Evaluate this volume as a three-channel quantity with no color
+processing (e.g. velocity field).)doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_6 =
+R"doc(Evaluate this volume as a six-channel quantity with no color
+processing
+
+This interface is specifically intended to encode the parameters of an
+SGGX phase function.)doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_array2 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_array2_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_array3 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_array3_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_array6 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_array6_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_color3 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_color3_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_gradient =
+R"doc(Evaluate the volume at the given interaction and compute the
+gradients of the linear interpolant as well.)doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_n =
+R"doc(Evaluate this volume as an n-channel float quantity
+
+This interface is specifically intended to encode a variable number of
+parameters. Pointer allocation/deallocation must be performed by the
+caller.)doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_n_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_n_3 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_spec = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_eval_spec_2 = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_m_bbox = R"doc(Bounding box)doc";
+
+static const char *__doc_mitsuba_VolumeField_m_channel_count = R"doc(Number of channels stored in the volume)doc";
+
+static const char *__doc_mitsuba_VolumeField_m_to_local = R"doc(Used to bring points in world coordinates to local coordinates.)doc";
+
+static const char *__doc_mitsuba_VolumeField_max = R"doc(Returns the maximum value of the volume over all dimensions.)doc";
+
+static const char *__doc_mitsuba_VolumeField_max_per_channel =
+R"doc(In the case of a multi-channel volume, this function returns
+the maximum value for each channel.
+
+Pointer allocation/deallocation must be performed by the caller.)doc";
+
+static const char *__doc_mitsuba_VolumeField_out_dim = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_out_type = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_resolution =
+R"doc(Returns the resolution of the volume, assuming that it is based
+on a discrete representation.
+
+The default implementation returns ``(1, 1, 1)``)doc";
+
+static const char *__doc_mitsuba_VolumeField_resolution_3d = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_supports_interaction_queries = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_supports_jit = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_supports_scalar = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_supports_surface_queries = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_to_string = R"doc(Returns a human-readable summary.)doc";
+
+static const char *__doc_mitsuba_VolumeField_traverse_1_cb_ro = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_traverse_1_cb_rw = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_type = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_update_bbox = R"doc()doc";
+
+static const char *__doc_mitsuba_VolumeField_variant_name = R"doc()doc";
 
 static const char *__doc_mitsuba_Volume_5 = R"doc()doc";
 
@@ -13043,68 +13565,6 @@ R"doc(Write an encoded form of the volume grid to a stream
 
 Args:
     stream: Target stream that will receive the encoded output)doc";
-
-static const char *__doc_mitsuba_Volume_Volume = R"doc()doc";
-
-static const char *__doc_mitsuba_Volume_bbox = R"doc(Returns the bounding box of the volume)doc";
-
-static const char *__doc_mitsuba_Volume_channel_count =
-R"doc(Returns the number of channels stored in the volume
-
-When the channel count is zero, it indicates that the volume
-does not support per-channel queries.)doc";
-
-static const char *__doc_mitsuba_Volume_class_name = R"doc()doc";
-
-static const char *__doc_mitsuba_Volume_eval = R"doc(Evaluate the volume at the given surface interaction, with color processing.)doc";
-
-static const char *__doc_mitsuba_Volume_eval_1 = R"doc(Evaluate this volume as a single-channel quantity.)doc";
-
-static const char *__doc_mitsuba_Volume_eval_3 = R"doc(Evaluate this volume as a three-channel quantity with no color processing (e.g. velocity field).)doc";
-
-static const char *__doc_mitsuba_Volume_eval_6 =
-R"doc(Evaluate this volume as a six-channel quantity with no color processing
-This interface is specifically intended to encode the parameters of an SGGX phase function.)doc";
-
-static const char *__doc_mitsuba_Volume_eval_gradient =
-R"doc(Evaluate the volume at the given surface interaction,
-and compute the gradients of the linear interpolant as well.)doc";
-
-static const char *__doc_mitsuba_Volume_eval_n =
-R"doc(Evaluate this volume as a n-channel float quantity
-
-This interface is specifically intended to encode a variable number of parameters.
-Pointer allocation/deallocation must be performed by the caller.)doc";
-
-static const char *__doc_mitsuba_Volume_m_bbox = R"doc(Bounding box)doc";
-
-static const char *__doc_mitsuba_Volume_m_channel_count = R"doc(Number of channels stored in the volume)doc";
-
-static const char *__doc_mitsuba_Volume_m_to_local = R"doc(Used to bring points in world coordinates to local coordinates.)doc";
-
-static const char *__doc_mitsuba_Volume_max = R"doc(Returns the maximum value of the volume over all dimensions.)doc";
-
-static const char *__doc_mitsuba_Volume_max_per_channel =
-R"doc(In the case of a multi-channel volume, this function returns
-the maximum value for each channel.
-
-Pointer allocation/deallocation must be performed by the caller.)doc";
-
-static const char *__doc_mitsuba_Volume_resolution =
-R"doc(Returns the resolution of the volume, assuming that it is based
-on a discrete representation.
-
-The default implementation returns ``(1, 1, 1)``)doc";
-
-static const char *__doc_mitsuba_Volume_to_string = R"doc(Returns a human-reable summary)doc";
-
-static const char *__doc_mitsuba_Volume_traverse_cb = R"doc()doc";
-
-static const char *__doc_mitsuba_Volume_type = R"doc()doc";
-
-static const char *__doc_mitsuba_Volume_update_bbox = R"doc()doc";
-
-static const char *__doc_mitsuba_Volume_variant_name = R"doc()doc";
 
 static const char *__doc_mitsuba_ZStream =
 R"doc(Transparent compression/decompression stream based on ``zlib``.
@@ -13254,6 +13714,12 @@ announces that the mesh will use per-face normals, in which case any
 supplied shading normals are ignored. The ``flip_normals`` and ``to_world``
 arguments are baked into the result, see ``PackedMesh.set_transform()``.)doc";
 
+static const char *__doc_mitsuba_create_compatible_object_for_variant = R"doc()doc";
+
+static const char *__doc_mitsuba_create_texture_role_object_for_variant = R"doc()doc";
+
+static const char *__doc_mitsuba_create_volume_role_object_for_variant = R"doc()doc";
+
 static const char *__doc_mitsuba_depolarizer =
 R"doc(Turn a spectrum into a Mueller matrix representation that only has a non-zero
 (1,1) entry. For all non-polarized modes, this is the identity function.
@@ -13363,6 +13829,8 @@ static const char *__doc_mitsuba_detail_base_type = R"doc()doc";
 
 static const char *__doc_mitsuba_detail_base_type_2 = R"doc()doc";
 
+static const char *__doc_mitsuba_detail_checked_field_role_object = R"doc()doc";
+
 static const char *__doc_mitsuba_detail_compare_typeid = R"doc()doc";
 
 static const char *__doc_mitsuba_detail_get_color_space_tables = R"doc()doc";
@@ -13437,6 +13905,8 @@ static const char *__doc_mitsuba_detail_swap_3 = R"doc()doc";
 
 static const char *__doc_mitsuba_detail_swap_4 = R"doc()doc";
 
+static const char *__doc_mitsuba_detail_try_field_role_object = R"doc()doc";
+
 static const char *__doc_mitsuba_detail_underlying = R"doc(Type trait to strip away dynamic/masking-related type wrappers)doc";
 
 static const char *__doc_mitsuba_detail_underlying_2 = R"doc()doc";
@@ -13510,6 +13980,7 @@ costly if both host and device require simultaneous access. Even if all code
 effectively runs on the host (e.g. in LLVM mode), accessing "LLVM device"
 arrays still requires traversal of JIT compiler data structures, which was a
 severe bottleneck e.g. when Embree calls shape-specific intersection routines.)doc";
+static const char *__doc_mitsuba_field_value_type_name = R"doc()doc";
 
 static const char *__doc_mitsuba_file_resolver =
 R"doc(Return the file resolver that applies on the calling thread
@@ -13817,8 +14288,8 @@ checking is done here. The name-based get() is a thin wrapper.)doc";
 static const char *__doc_mitsuba_get_volume =
 R"doc(Retrieve a volume parameter
 
-This method retrieves a volume parameter, where ``T`` is a subclass of
-``mitsuba::Volume<...>``.
+This method retrieves a volume parameter, where ``T`` is a field type
+compatible with volume queries.
 
 Scalar and texture values are also accepted. In this case, the plugin
 manager will automatically construct a ``constvolume`` instance.)doc";
@@ -13962,7 +14433,13 @@ static const char *__doc_mitsuba_luminance = R"doc()doc";
 
 static const char *__doc_mitsuba_luminance_2 = R"doc()doc";
 
+static const char *__doc_mitsuba_make_field_object_for_variant = R"doc()doc";
+
 static const char *__doc_mitsuba_make_layout = R"doc(Assemble the `Layout` flags of the packed records)doc";
+
+static const char *__doc_mitsuba_make_texture_object_for_variant = R"doc()doc";
+
+static const char *__doc_mitsuba_make_volume_object_for_variant = R"doc()doc";
 
 static const char *__doc_mitsuba_math_bisect =
 R"doc(Bisect a floating point interval given a predicate function
@@ -14478,13 +14955,13 @@ static const char *__doc_mitsuba_operator_lshift = R"doc(Print a string represen
 
 static const char *__doc_mitsuba_operator_lshift_2 = R"doc(Print a string representation of the bounding sphere)doc";
 
-static const char *__doc_mitsuba_operator_lshift_3 = R"doc(Prints the canonical string representation of a field)doc";
+static const char *__doc_mitsuba_operator_lshift_3 = R"doc(Return a string representation of a frame)doc";
 
-static const char *__doc_mitsuba_operator_lshift_4 = R"doc(Return a string representation of a frame)doc";
+static const char *__doc_mitsuba_operator_lshift_4 = R"doc(Prints the canonical string representation of an object instance)doc";
 
 static const char *__doc_mitsuba_operator_lshift_5 = R"doc(Prints the canonical string representation of an object instance)doc";
 
-static const char *__doc_mitsuba_operator_lshift_6 = R"doc(Prints the canonical string representation of an object instance)doc";
+static const char *__doc_mitsuba_operator_lshift_6 = R"doc(Return a string representation of the ray)doc";
 
 static const char *__doc_mitsuba_operator_lshift_7 = R"doc(Return a string representation of the ray cone)doc";
 
@@ -14995,6 +15472,93 @@ static const char *__doc_mitsuba_plugin_type_name = R"doc(Get the XML tag name f
 
 static const char *__doc_mitsuba_property_type_name = R"doc(Turn a Properties::Type enumeration value into string form)doc";
 
+static const char *__doc_mitsuba_put = R"doc(Register a mirrored ``synced<...>`` value as a traversable parameter)doc";
+
+static const char *__doc_mitsuba_quad_chebyshev =
+R"doc(Computes the Chebyshev nodes, i.e. the roots of the Chebyshev
+polynomials of the first kind
+
+The output array contains positions on the interval :math:`[-1, 1]`.
+
+Args:
+    n: Desired number of points)doc";
+
+static const char *__doc_mitsuba_quad_composite_simpson =
+R"doc(Computes the nodes and weights of a composite Simpson quadrature
+rule with the given number of evaluations.
+
+Integration is over the interval :math:`[-1, 1]`, which will be split into
+:math:`(n-1) / 2` sub-intervals with overlapping endpoints. A 3-point
+Simpson rule is applied per interval, which is exact for polynomials of
+degree three or less.
+
+Args:
+    n: Desired number of evaluation points. Must be an odd number, at least 3.
+
+Returns:
+    A tuple ``(nodes, weights)`` storing the nodes and weights of the
+    quadrature rule.)doc";
+
+static const char *__doc_mitsuba_quad_composite_simpson_38 =
+R"doc(Computes the nodes and weights of a composite Simpson 3/8 quadrature
+rule with the given number of evaluations.
+
+Integration is over the interval :math:`[-1, 1]`, which will be split into
+:math:`(n-1) / 3` sub-intervals with overlapping endpoints. A 4-point
+Simpson rule is applied per interval, which is exact for polynomials of
+degree four or less.
+
+Args:
+    n: Desired number of evaluation points. ``n - 1`` must be divisible
+        by 3, and n must be at least 4.
+
+Returns:
+    A tuple ``(nodes, weights)`` storing the nodes and weights of the
+    quadrature rule.)doc";
+
+static const char *__doc_mitsuba_quad_gauss_legendre =
+R"doc(Computes the nodes and weights of a Gauss-Legendre quadrature
+(aka "Gaussian quadrature") rule with the given number of evaluations.
+
+Integration is over the interval :math:`[-1, 1]`. Gauss-Legendre quadrature
+maximizes the order of exactly integrable polynomials achieves this up to
+degree :math:`2n-1` (where :math:`n` is the number of function evaluations).
+
+This method is numerically well-behaved until about :math:`n=200`
+and then becomes progressively less accurate. It is generally not a
+good idea to go much higher---in any case, a composite or
+adaptive integration scheme will be superior for large :math:`n`.
+
+Args:
+    n: Desired number of evaluation points
+
+Returns:
+    A tuple ``(nodes, weights)`` storing the nodes and weights of the
+    quadrature rule.)doc";
+
+static const char *__doc_mitsuba_quad_gauss_lobatto =
+R"doc(Computes the nodes and weights of a Gauss-Lobatto quadrature
+rule with the given number of evaluations.
+
+Integration is over the interval :math:`[-1, 1]`. Gauss-Lobatto quadrature
+is preferable to Gauss-Legendre quadrature whenever the endpoints of the
+integration domain should explicitly be included. It maximizes the order
+of exactly integrable polynomials subject to this constraint and achieves
+this up to degree :math:`2n-3` (where :math:`n` is the number of function
+evaluations).
+
+This method is numerically well-behaved until about :math:`n=200`
+and then becomes progressively less accurate. It is generally not a
+good idea to go much higher---in any case, a composite or
+adaptive integration scheme will be superior for large :math:`n`.
+
+Args:
+    n: Desired number of evaluation points
+
+Returns:
+    A tuple ``(nodes, weights)`` storing the nodes and weights of the
+    quadrature rule.)doc";
+
 static const char *__doc_mitsuba_radical_inverse_2 = R"doc(Van der Corput radical inverse in base 2)doc";
 
 static const char *__doc_mitsuba_ray_error = R"doc(Bound on the rounding error of the point ``ray(t)`` along the unit vector ``n``)doc";
@@ -15034,6 +15598,10 @@ Args:
         ray, as computed e.g. by `fresnel`.
 
     eta_ti: Relative index of refraction (transmitted / incident))doc";
+
+static const char *__doc_mitsuba_require_field_spectral_evaluable = R"doc()doc";
+
+static const char *__doc_mitsuba_require_field_spectral_metadata = R"doc(Validate cheap field metadata that is consumed immediately.)doc";
 
 static const char *__doc_mitsuba_sample_rgb_spectrum =
 R"doc(Importance sample a "importance spectrum" that concentrates the computation
@@ -15688,6 +16256,25 @@ and avoid self-intersections. It covers two sources of rounding errors:
 ``eps`` is used to provide an appropriate floating point epsilon such as
 ``mi.math.PositionEpsilon``, which is the variant-dependent unit roundoff
 times a safety factor.)doc";
+static const char *__doc_mitsuba_synced =
+R"doc(Convenience wrapper that keeps scalar host and Dr.Jit device values
+synchronized
+
+This class implements a simple wrapper that replicates instance attributes
+on the host and device. This is only relevant when ``DeviceType`` is a
+JIT-compiled Dr.Jit array (when compiling the renderer in CUDA/LLVM mode).
+
+Why is this needed? Mitsuba plugins represent their internal state using
+attributes like position, intensity, etc., which are typically represented
+using Dr.Jit arrays. For technical reasons, it is helpful if those attributes
+are accessible on the host (in which case the lowest-level representation
+builds on standard C++ types like float or int, for example Point<float, 3>)
+or the device, whose types invoke the JIT compiler
+(e.g., Point<CUDAArray<float>, 3>). Copying this data back and forth can be
+costly if both host and device require simultaneous access. Even if all code
+effectively runs on the host (e.g. in LLVM mode), accessing "LLVM device"
+arrays still requires traversal of JIT compiler data structures, which was a
+severe bottleneck e.g. when Embree calls shape-specific intersection routines.)doc";
 
 static const char *__doc_mitsuba_tuple_hasher = R"doc()doc";
 
