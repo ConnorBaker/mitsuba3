@@ -59,6 +59,12 @@ def _shader(source, material, translate):
                              f"found {len(materials)}. Select a material by name.")
     selected = materials[0]
     for port in selected.getInputs():
+        # MaterialX 1.39.4 ships OpenPbr/open_pbr_default.mtlx with an
+        # empty displacement port. A connected displacement still changes
+        # the geometry and must never be treated as a surface input.
+        if (port.getName() == 'displacementshader' and port.hasValueString()
+                and not port.getValueString() and not port.getConnectedNode()):
+            continue
         if port.getName() != 'surfaceshader':
             raise MaterialXError(f"Unsupported material connection {port.getNamePath()}.")
     shaders = mx.getShaderNodes(selected)
@@ -74,6 +80,14 @@ def _shader(source, material, translate):
             raise MaterialXError("No Standard Surface to OpenPBR translation library.")
         for port in shader.getInputs():
             if not translation.getInput(port.getName()):
+                # The library's own documents often spell out rotation
+                # and extra roughness at their exact nodedef defaults.
+                default = shader.getNodeDef().getActiveInput(port.getName())
+                if (default and port.hasValueString() and default.hasValueString()
+                        and port.getValue() == default.getValue()
+                        and not port.getConnectedNode()):
+                    shader.removeInput(port.getName())
+                    continue
                 raise MaterialXError(f"Unsupported translation input {port.getNamePath()}.")
             if port.getName() == 'opacity':
                 if not port.hasValueString() or len(set(port.getValue())) > 1:
