@@ -406,3 +406,37 @@ def test12_pixel_aspect_ratio(variants_vec_rgb):
         })
 
 
+@pytest.mark.parametrize("kind", ["perspective", "thinlens", "orthographic"])
+def test_pixel_aspect_updates(variants_all_backends_once, kind):
+    film = {"type": "hdrfilm", "width": 193, "height": 107,
+            "crop_width": 79, "crop_height": 37,
+            "crop_offset_x": 15, "crop_offset_y": 11}
+    spec = {"type": kind, "film": film}
+    if kind == "thinlens":
+        spec.update(aperture_radius=0.05, focus_distance=5)
+    if kind != "orthographic":
+        spec.update(fov=57, fov_axis="x")
+
+    sensor = mi.load_dict(spec)
+    explicit = mi.load_dict(dict(spec, pixel_aspect_ratio=1.0))
+    assert dr.allclose(sensor.pixel_aspect_ratio(), 1.0)
+    args = (0, 0.25, [0.45, 0.13], [0.5, 0.5])
+    ray, _ = sensor.sample_ray(*args)
+    other, _ = explicit.sample_ray(*args)
+    assert dr.all(ray.o == other.o, axis=None)
+    assert dr.all(ray.d == other.d, axis=None)
+    assert dr.all(ray.cone.spread == other.cone.spread)
+    assert dr.all(ray.cone.width == other.cone.width)
+
+    params = mi.traverse(sensor)
+    params["pixel_aspect_ratio"] = 0.5
+    params.update()
+    updated, _ = sensor.sample_ray(*args)
+    if kind == "orthographic":
+        assert dr.allclose(updated.o.y, 2 * ray.o.y)
+    else:
+        assert dr.allclose(updated.d.y / updated.d.z, 2 * ray.d.y / ray.d.z)
+
+    params["pixel_aspect_ratio"] = -1.0
+    with pytest.raises(RuntimeError, match="pixel_aspect_ratio"):
+        params.update()

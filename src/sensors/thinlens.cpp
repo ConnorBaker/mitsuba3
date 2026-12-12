@@ -224,9 +224,13 @@ public:
         m_image_rect.expand(Point2f(pmax.x(), pmax.y()) / pmax.z());
         m_normalization = 1.f / m_image_rect.volume();
 
-        // Angle subtended by a pixel on the optical axis (geometric mean for non-square pixels)
-        Vector2f pixel_size = m_image_rect.extents() / Vector2f(m_resolution);
-        m_pixel_spread = dr::sqrt(pixel_size.x() * pixel_size.y()) * m_cone_scale;
+        // The equal-area cone for a non-square pixel uses the geometric
+        // mean of its side lengths. Keep the original square-pixel expression
+        // exactly, including for cropped films where roundoff differs by axis.
+        Float dx = m_image_rect.extents().x() / m_resolution.x(),
+              dy = m_image_rect.extents().y() / m_resolution.y();
+        m_pixel_spread = dr::select(m_pixel_aspect_ratio == 1.f, dx,
+                                    dr::sqrt(dx * dy)) * m_cone_scale;
 
         // Principal point offset expressed in crop window coordinates
         m_scaled_principal_point_offset =

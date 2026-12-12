@@ -205,6 +205,8 @@ public:
         Base::traverse(cb);
     }
 
+    void parameters_changed(const std::vector<std::string> &keys = {}) override;
+
     MI_DECLARE_CLASS(ProjectiveCamera)
 
 protected:

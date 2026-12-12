@@ -163,5 +163,3 @@ def test06_pixel_aspect_ratio(variants_vec_backends_once):
     # X origin should be identical; Y origin should be halved when fy / fx = 2.0.
     assert dr.allclose(ray_nsq.o.x, ray_sq.o.x, atol=1e-6)
     assert dr.allclose(ray_nsq.o.y, ray_sq.o.y / 2.0, atol=1e-6)
-
-

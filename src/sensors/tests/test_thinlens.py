@@ -305,4 +305,3 @@ def test08_pixel_aspect_ratio(variants_vec_rgb):
     it.p = ray(4 / ray.d.z - 0.5 / ray.d.z)
     ds, _ = camera.sample_direction(it, [0.5, 0.5])
     assert dr.allclose(ds.uv, pos * mi.ScalarVector2f(64, 32), rtol=1e-4)
-

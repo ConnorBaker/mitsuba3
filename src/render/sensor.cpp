@@ -115,7 +115,7 @@ MI_VARIANT ProjectiveCamera<Float, Spectrum>::ProjectiveCamera(const Properties 
     m_focus_distance = props.get<ScalarFloat>("focus_distance", (float) m_far_clip);
     // Ratio of physical pixel width to pixel height
     ScalarFloat pixel_aspect_ratio = props.get<ScalarFloat>("pixel_aspect_ratio", 1.f);
-    if (pixel_aspect_ratio <= 0.f)
+    if (!std::isfinite(pixel_aspect_ratio) || pixel_aspect_ratio <= 0.f)
         Throw("The 'pixel_aspect_ratio' parameter must be > 0!");
     m_pixel_aspect_ratio = pixel_aspect_ratio;
 
@@ -124,6 +124,18 @@ MI_VARIANT ProjectiveCamera<Float, Spectrum>::ProjectiveCamera(const Properties 
     if (m_near_clip >= m_far_clip)
         Throw("The 'near_clip' parameter must be smaller than 'far_clip'.");
 
+}
+
+MI_VARIANT void ProjectiveCamera<Float, Spectrum>::parameters_changed(
+    const std::vector<std::string> &keys) {
+    if (keys.empty() || string::contains(keys, "pixel_aspect_ratio")) {
+        if (dr::width(m_pixel_aspect_ratio) != 1)
+            Throw("The 'pixel_aspect_ratio' parameter must have one value!");
+        ScalarFloat ratio = dr::slice(m_pixel_aspect_ratio);
+        if (!std::isfinite(ratio) || ratio <= 0.f)
+            Throw("The 'pixel_aspect_ratio' parameter must be > 0!");
+    }
+    Base::parameters_changed(keys);
 }
 
 MI_VARIANT ProjectiveCamera<Float, Spectrum>::~ProjectiveCamera() { }
