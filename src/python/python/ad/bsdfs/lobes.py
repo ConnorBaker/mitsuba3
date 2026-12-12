@@ -129,6 +129,16 @@ def fresnel_schlick_approx(
     )
 
 
+def fresnel_f82_tint(cosine, r0, tint):
+    """OpenPBR 1.1 metallic Fresnel, including the Cycles F82 edge tint."""
+    mu = dr.clip(dr.abs(cosine), 0.0, 1.0)
+    edge = 1.0 / 7.0
+    reference = dr.lerp(r0, 1.0, (1.0 - edge) ** 5)
+    basis = mu * (1.0 - mu) ** 6 / (edge * (1.0 - edge) ** 6)
+    return (dr.lerp(r0, 1.0, (1.0 - mu) ** 5)
+            - reference * (1.0 - dr.clip(tint, 0.0, 1.0)) * basis)
+
+
 def microfacet_fresnel(
     fresnel_mode: MicrofacetFresnel, cos_theta: mi.Float, r0: mi.Float, eta: mi.Float
 ) -> mi.Float:
@@ -706,6 +716,7 @@ class MicrofacetLobe:
         fast_axis: mi.Float = None,
         retardance: mi.Float = None,
         min_alpha: mi.Float = 0.0,
+        f82_tint=None,
     ) -> Tuple[mi.Spectrum, mi.Float]:
         # Compute microfacet parameters and instantiate microfacet model
         ax, ay = microfacet_compute_alphas(roughness, anisotropic, min_alpha)
@@ -733,7 +744,10 @@ class MicrofacetLobe:
             D = distr.eval(wh)
 
             # Evaluate the fresnel term
-            F = microfacet_fresnel(fresnel_mode, dr.dot(wi, wh), r0, eta_path)
+            if f82_tint is not None:
+                F = fresnel_f82_tint(dr.dot(wi, wh), r0, f82_tint)
+            else:
+                F = microfacet_fresnel(fresnel_mode, dr.dot(wi, wh), r0, eta_path)
 
             common = D * dr.rcp(4.0 * dr.abs(mi.Frame3f.cos_theta(wi)))
             value = mi.Spectrum(common) * F * G

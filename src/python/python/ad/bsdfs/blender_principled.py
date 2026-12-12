@@ -118,7 +118,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
         self.has_normalmap = is_active(props, "normalmap")
         self.normalmap = props.get_texture("normalmap", 0.0)
 
-        self.has_alpha = is_active(props, "alpha")
+        # Alpha zero is a fully active null lobe. is_active() tests
+        # scattering weights, whose zero has exactly the opposite meaning.
+        self.has_alpha = "alpha" in props
         self.alpha = props.get_texture("alpha", 1.0)
 
         # Eta and specular has one to one correspondence, both of them can not be specified.
@@ -245,6 +247,11 @@ class BlenderPrincipledBSDF(mi.BSDF):
         attr.diffuse_roughness = self.diffuse_roughness.eval_1(si, active)
         attr.diffuse = 1.0
         attr.base_color = self.base_color.eval(si, active)
+        # The Blender profile ties glass tint and metallic reflectance
+        # to base_color. OpenPBR exposes independent inputs.
+        attr.metal_color = attr.base_color
+        attr.metal_scale = 1.0
+        attr.glass_tint = dr.sqrt(dr.maximum(attr.base_color, 0.0)) if self.has_transmission else None
         attr.sheen = self.sheen.eval_1(si, active) if self.has_sheen else mi.Float(0.0)
         attr.sheen_tint = (
             self.sheen_tint.eval(si, active)
@@ -276,6 +283,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
             else mi.UnpolarizedSpectrum(0.0)
         )
         attr.spec_ior_level = self.spec_ior_level.eval_1(si, active)
+        attr.metal_tint = attr.spec_tint if self.has_spec_tint else None
+        attr.dielectric_color = 1.0
+        attr.spec_eta = None
         attr.metallic = (
             self.metallic.eval_1(si, active) if self.has_metallic else mi.Float(0.0)
         )
@@ -426,7 +436,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             attenuation *= dr.lerp(1.0, cc_tint, attr.clearcoat)
 
         if self.has_metallic:
-            weights.metallic *= attenuation
+            weights.metallic *= attenuation * attr.metal_scale
             # HSR: spend the budget only where the lobe SURVIVES its mask. `masks.metallic
             # &= front_side` above already zeroed this lobe on the back side, but this line
             # used the raw attribute, so on a back-side hit the metallic share was deducted
@@ -440,16 +450,16 @@ class BlenderPrincipledBSDF(mi.BSDF):
             if self.multiscatter:
                 weights.metallic *= ggx_energy_compensation(
                     microfacet_table_roughness(attr.roughness, attr.anisotropic),
-                    mi.Frame3f.cos_theta(sh_wi), r0=attr.base_color
+                    mi.Frame3f.cos_theta(sh_wi), r0=attr.metal_color
                 )
 
         # Transmission lobe
         if self.has_transmission:
-            weights.trans_reflect *= attenuation
+            weights.trans_reflect *= attenuation * attr.dielectric_color
             weights.trans_refract *= attenuation
             albedos.trans_reflect = mi.UnpolarizedSpectrum(F_spec_dielectric)
             albedos.trans_refract = mi.UnpolarizedSpectrum(
-                (1.0 - F_spec_dielectric) * dr.sqrt(attr.base_color)
+                (1.0 - F_spec_dielectric) * attr.glass_tint
             )
             # HSR: the SAME split on both sides of the interface. An interior hit used to
             # send the entire remaining budget to the transmission lobes (`trans_frac = 1`
@@ -476,11 +486,13 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Specular lobe
         if self.has_specular:
             spec_r0 = eta_to_r0(attr.eta) * 2.0 * attr.spec_ior_level
-            spec_eta = r0_to_eta(spec_r0)
-            spec_eta[attr.eta < 1.0] = 1.0 / spec_eta
+            spec_eta = attr.spec_eta
+            if spec_eta is None:
+                spec_eta = r0_to_eta(spec_r0)
+                spec_eta[attr.eta < 1.0] = 1.0 / spec_eta
             spec_r0 *= attr.spec_tint
 
-            weights.specular *= attenuation
+            weights.specular *= attenuation * attr.dielectric_color
             weights.specular[spec_eta == 1.0] = mi.UnpolarizedSpectrum(0.0)
 
             albedos.specular = microfacet_estimate_albedo(
@@ -588,7 +600,10 @@ class BlenderPrincipledBSDF(mi.BSDF):
             sampling_weights[k] *= dr.mean(albedos[k])
 
         # Normalize and detach the sampling weights
-        normalization = dr.rcp(sum(sampling_weights.values()))
+        # A black diffuse surface with specular disabled absorbs all
+        # incident light. Preserve a possible null lobe there as well.
+        total = sum(sampling_weights.values())
+        normalization = dr.rcp(dr.select(total > 0, total, 1.0))
         for k, v in sampling_weights.items():
             sampling_weights[k] = dr.detach(v * normalization)
 
@@ -949,8 +964,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 min_alpha=attr.min_alpha,
                 anisotropic=attr.anisotropic,
                 fresnel_mode=MicrofacetFresnel.APPROXIMATED_SCHLICK,
-                r0=attr.base_color,
+                r0=attr.metal_color,
                 eta=attr.eta,
+                f82_tint=attr.metal_tint,
                 correlated_shadow_masking=False,
             )
 
@@ -998,15 +1014,17 @@ class BlenderPrincipledBSDF(mi.BSDF):
             value[masks.trans_refract] += (
                 mi.Spectrum(weights.trans_refract)
                 * mi.Spectrum(refract_value)
-                * mi.Spectrum(dr.sqrt(attr.base_color))
+                * mi.Spectrum(attr.glass_tint)
             )
             pdf[masks.trans_refract] += sampling_weights.trans_refract * refract_pdf
 
         # Specular reflection lobe
         if self.has_specular:
             spec_r0 = eta_to_r0(attr.eta) * 2.0 * attr.spec_ior_level
-            spec_eta = r0_to_eta(spec_r0)
-            spec_eta[attr.eta < 1.0] = 1.0 / spec_eta
+            spec_eta = attr.spec_eta
+            if spec_eta is None:
+                spec_eta = r0_to_eta(spec_r0)
+                spec_eta[attr.eta < 1.0] = 1.0 / spec_eta
             spec_r0 *= attr.spec_tint
 
             spec_value, spec_pdf = MicrofacetLobe.eval_pdf(
