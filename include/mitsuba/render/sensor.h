@@ -62,23 +62,23 @@ public:
     sample_wavelengths(const SurfaceInteraction3f &si, Float sample,
                        Mask active = true) const override;
 
-    /// Adjusts a time sample according to the sensor's rolling shutter
-    /// settings. Without rolling shutter, this is simply the identity.
+    /// Map a uniform time from the full shutter interval through the optional
+    /// inverse CDF, then into the exposure interval of a crop-relative point.
     MI_INLINE Float
     sample_rolling_shutter_time(const Float &time,
                                 const Point2f &position_sample) const {
-        if (m_rolling_shutter_type == RollingShutterType::None)
+        if (m_rolling_shutter_type == RollingShutterType::None && !m_shutter_table_size)
             return time;
         return sample_rolling_shutter_time_impl(time, position_sample);
     }
 
-    /// Evaluate the rolling shutter weight at ``time`` for the pixel at
-    /// ``position_sample`` (``1 / rolling_shutter_duration`` if exposed, else
-    /// zero). This is the adjoint of `sample_rolling_shutter_time()`.
+    /// Return the exposure density relative to uniform time sampling over
+    /// the full shutter interval. Instantaneous exposures are singular and
+    /// have zero weight for connections sampled continuously in time.
     MI_INLINE Float
     eval_rolling_shutter_weight(const Float &time,
                                 const Point2f &position_sample) const {
-        if (m_rolling_shutter_type == RollingShutterType::None)
+        if (m_rolling_shutter_type == RollingShutterType::None && !m_shutter_table_size)
             return 1.f;
         return eval_rolling_shutter_weight_impl(time, position_sample);
     }
@@ -171,6 +171,7 @@ public:
     }
 
     void parameters_changed(const std::vector<std::string> &keys = {}) override {
+        validate_shutter();
         m_resolution = ScalarVector2f(m_film->crop_size());
         Base::parameters_changed(keys);
     }
@@ -179,6 +180,8 @@ public:
     MI_DECLARE_PLUGIN_BASE_CLASS(Sensor)
 
 private:
+    void validate_shutter() const;
+
     /// Out-of-line implementation of sample_rolling_shutter_time()
     Float sample_rolling_shutter_time_impl(const Float &time,
                                            const Point2f &position_sample) const;
@@ -202,12 +205,15 @@ protected:
     ScalarFloat m_shutter_open_time;
     RollingShutterType m_rolling_shutter_type;
     ScalarFloat m_rolling_shutter_duration;
+    bool m_rolling_shutter_discrete;
+    uint32_t m_shutter_table_size = 0;
+    DynamicBuffer<Float> m_shutter_table;
     ref<const Field> m_srf;
     bool m_alpha;
     bool m_jitter;
     ScalarFloat m_cone_scale;
 
-    MI_TRAVERSE_CB(Base, m_film, m_sampler, m_srf)
+    MI_TRAVERSE_CB(Base, m_film, m_sampler, m_srf, m_shutter_table)
 };
 
 // -----------------------------------------------------------------------

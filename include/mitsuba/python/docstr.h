@@ -10833,9 +10833,9 @@ of ``2`` doubles the texture footprint, i.e. it biases filtered
 texture lookups by one MIP level.)doc";
 
 static const char *__doc_mitsuba_Sensor_eval_rolling_shutter_weight =
-R"doc(Evaluate the rolling shutter weight at ``time`` for the pixel at
-``position_sample`` (``1 / rolling_shutter_duration`` if exposed, else
-zero). This is the adjoint of `sample_rolling_shutter_time()`.)doc";
+R"doc(Return the exposure density relative to uniform time sampling over the
+full shutter interval. Instantaneous exposures are singular and have
+zero weight for connections sampled continuously in time.)doc";
 
 static const char *__doc_mitsuba_Sensor_film = R"doc(Return the `Film` instance associated with this sensor)doc";
 
@@ -10869,8 +10869,8 @@ static const char *__doc_mitsuba_Sensor_needs_aperture_sample = R"doc(Does the s
 static const char *__doc_mitsuba_Sensor_parameters_changed = R"doc()doc";
 
 static const char *__doc_mitsuba_Sensor_sample_rolling_shutter_time =
-R"doc(Adjusts a time sample according to the sensor's rolling shutter
-settings. Without rolling shutter, this is simply the identity.)doc";
+R"doc(Map a uniform time from the full shutter interval through the optional
+inverse CDF, then into the exposure interval of a crop-relative point.)doc";
 
 static const char *__doc_mitsuba_Sensor_sample_wavelengths =
 R"doc(Importance sample a set of wavelengths proportional to the

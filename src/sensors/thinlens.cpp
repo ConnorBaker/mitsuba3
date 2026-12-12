@@ -14,7 +14,7 @@ Perspective camera with a thin lens (:monosp:`thinlens`)
 --------------------------------------------------------
 
 .. pluginparameters::
- :extra-rows: 12
+ :extra-rows: 14
 
  * - to_world
    - |transform| or |animation|
@@ -79,6 +79,21 @@ Perspective camera with a thin lens (:monosp:`thinlens`)
    - Specifies the ratio of vertical to horizontal focal length (fy / fx).
      (Default: :monosp:`1.0`)
    - |exposed|
+
+ * - shutter_table
+   - |string|
+   - Optional comma-separated exposure quantiles in nondecreasing order in
+     [0, 1]. The camera linearly interpolates them at uniformly spaced
+     probabilities, then applies rolling readout. Omitting the table gives a
+     uniform exposure. For example, :monosp:`0, 0.25, 1` places half of the
+     samples in the first quarter of each exposure.
+
+ * - rolling_shutter_discrete
+   - |bool|
+   - Use one time offset per row or column at its trailing edge, as in
+     Cycles. The default continuous scan uses the subpixel sample position.
+     Both conventions follow the full film coordinates when cropped.
+     (Default: :monosp:`false`)
 
  * - rolling_shutter_type
    - |string|

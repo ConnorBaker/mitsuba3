@@ -1,6 +1,7 @@
 #include <mitsuba/render/sensor.h>
 
 #include <mitsuba/core/plugin.h>
+#include <mitsuba/core/string.h>
 #include <mitsuba/core/logger.h>
 #include <mitsuba/render/film.h>
 #include <mitsuba/render/sampler.h>
@@ -16,10 +17,6 @@ MI_VARIANT Sensor<Float, Spectrum>::Sensor(const Properties &props) : Base(props
     m_shutter_open_time = props.get<ScalarFloat>("shutter_close", 0.f) - m_shutter_open;
     m_jitter            = props.get<bool>("jitter", true);
     m_cone_scale        = props.get<ScalarFloat>("cone_scale", 1.f);
-
-    if (m_shutter_open_time < 0)
-        Throw("Shutter opening time must be less than or equal to the shutter "
-              "closing time!");
 
     for (auto &prop : props.objects()) {
         if (Film *film = prop.try_get<Film>()) {
@@ -85,7 +82,45 @@ MI_VARIANT Sensor<Float, Spectrum>::Sensor(const Properties &props) : Base(props
               "'top', 'bottom', 'left', or 'right'!", rs_type);
 
     m_rolling_shutter_duration = props.get<ScalarFloat>("rolling_shutter_duration", 0.f);
-    if (m_rolling_shutter_duration < 0.f || m_rolling_shutter_duration > 1.f)
+    m_rolling_shutter_discrete = props.get<bool>("rolling_shutter_discrete", false);
+    validate_shutter();
+
+    // An optional inverse CDF at evenly spaced probabilities. Keeping the
+    // table on the sensor avoids another sampler dimension and makes the
+    // mapping available to custom sensors using the same time helper.
+    if (props.has_property("shutter_table")) {
+        auto tokens = string::tokenize(props.get<std::string_view>("shutter_table"));
+        if (tokens.size() < 2)
+            Throw("'shutter_table' requires at least two quantiles.");
+
+        std::vector<ScalarFloat> table;
+        table.reserve(tokens.size());
+        for (const std::string &token : tokens) {
+            ScalarFloat value;
+            try {
+                value = string::stof<ScalarFloat>(token);
+            } catch (...) {
+                Throw("Invalid 'shutter_table' quantile \"%s\".", token);
+            }
+
+            if (!std::isfinite(value) || value < 0.f || value > 1.f ||
+                (!table.empty() && value < table.back()))
+                Throw("'shutter_table' must contain nondecreasing finite "
+                      "quantiles in [0, 1].");
+            table.push_back(value);
+        }
+        m_shutter_table_size = (uint32_t) table.size();
+        m_shutter_table = dr::load<DynamicBuffer<Float>>(table.data(), table.size());
+    }
+}
+
+MI_VARIANT void Sensor<Float, Spectrum>::validate_shutter() const {
+    if (!std::isfinite(m_shutter_open) || !std::isfinite(m_shutter_open_time) ||
+        m_shutter_open_time < 0.f)
+        Throw("Shutter opening time must be less than or equal to the shutter "
+              "closing time and both must be finite!");
+    if (!std::isfinite(m_rolling_shutter_duration) ||
+        m_rolling_shutter_duration < 0.f || m_rolling_shutter_duration > 1.f)
         Throw("The 'rolling_shutter_duration' parameter must be in [0, 1]!");
 }
 
@@ -124,43 +159,78 @@ MI_VARIANT Float Sensor<Float, Spectrum>::rolling_shutter_scan_pos(
     const Point2f &position_sample) const {
     size_t axis = (m_rolling_shutter_type == RollingShutterType::Top ||
                    m_rolling_shutter_type == RollingShutterType::Bottom) ? 1 : 0;
-    Float scan_pos = (position_sample[axis] * ScalarFloat(m_film->crop_size()[axis]) +
-                      ScalarFloat(m_film->crop_offset()[axis])) /
-                     ScalarFloat(m_film->size()[axis]);
-    if (m_rolling_shutter_type == RollingShutterType::Bottom ||
-        m_rolling_shutter_type == RollingShutterType::Right)
-        scan_pos = 1.f - scan_pos;
-    return scan_pos;
+    bool reverse = m_rolling_shutter_type == RollingShutterType::Bottom ||
+                   m_rolling_shutter_type == RollingShutterType::Right;
+    ScalarFloat size = ScalarFloat(m_film->size()[axis]);
+    Float pos = position_sample[axis] * ScalarFloat(m_film->crop_size()[axis]) +
+                ScalarFloat(m_film->crop_offset()[axis]);
+
+    // A reconstruction filter can sample outside the film. Extend the
+    // exposure of the nearest edge there, keeping all times in range.
+    if (m_rolling_shutter_discrete) {
+        // Cycles uses a single time per scanline at its trailing edge.
+        Float row = dr::clip(dr::floor(pos), 0.f, size - 1.f);
+        return (reverse ? size - row : row + 1.f) / size;
+    }
+    Float scan_pos = dr::clip(pos / size, 0.f, 1.f);
+    return reverse ? 1.f - scan_pos : scan_pos;
 }
 
 MI_VARIANT Float Sensor<Float, Spectrum>::sample_rolling_shutter_time_impl(
     const Float &time, const Point2f &position_sample) const {
-    if (m_shutter_open_time == 0.f || m_rolling_shutter_duration == 1.f)
+    if (m_shutter_open_time == 0.f)
         return time;
 
-    return dr::fmadd(
-        rolling_shutter_scan_pos(position_sample),
-        (1.f - m_rolling_shutter_duration) * m_shutter_open_time,
-        dr::fmadd(time, m_rolling_shutter_duration,
-                  m_shutter_open * (1.f - m_rolling_shutter_duration)));
+    ScalarFloat duration = m_rolling_shutter_type == RollingShutterType::None
+                               ? 1.f : m_rolling_shutter_duration;
+    Float sample = time;
+    if (m_shutter_table_size && duration != 0.f) {
+        uint32_t last = m_shutter_table_size - 1;
+        Float u = (time - m_shutter_open) / m_shutter_open_time;
+        Float x = dr::clip(u, 0.f, 1.f) * ScalarFloat(last);
+        UInt32 i = dr::minimum(UInt32(x), last - 1);
+        Float t0 = dr::gather<Float>(m_shutter_table, i),
+              t1 = dr::gather<Float>(m_shutter_table, i + 1);
+        sample = dr::fmadd(dr::lerp(t0, t1, x - Float(i)),
+                           m_shutter_open_time, m_shutter_open);
+    }
+    if (duration == 1.f)
+        return sample;
+
+    return dr::fmadd(rolling_shutter_scan_pos(position_sample),
+                     (1.f - duration) * m_shutter_open_time,
+                     dr::fmadd(sample, duration, m_shutter_open * (1.f - duration)));
 }
 
 MI_VARIANT Float Sensor<Float, Spectrum>::eval_rolling_shutter_weight_impl(
     const Float &time, const Point2f &position_sample) const {
-    if (m_shutter_open_time == 0.f || m_rolling_shutter_duration == 1.f)
+    if (m_shutter_open_time == 0.f)
         return 1.f;
 
-    // Each scanline is exposed instantaneously (Dirac in time)
-    if (m_rolling_shutter_duration == 0.f)
+    ScalarFloat duration = m_rolling_shutter_type == RollingShutterType::None
+                               ? 1.f : m_rolling_shutter_duration;
+    if (duration == 0.f)
         return 0.f;
+    if (duration == 1.f && !m_shutter_table_size)
+        return 1.f;
 
-    Float u = ((time - m_shutter_open) / m_shutter_open_time -
-               rolling_shutter_scan_pos(position_sample) *
-                   (1.f - m_rolling_shutter_duration)) /
-              m_rolling_shutter_duration;
+    Float u = (time - m_shutter_open) / m_shutter_open_time;
+    if (duration != 1.f)
+        u = (u - rolling_shutter_scan_pos(position_sample) * (1.f - duration)) /
+            duration;
+    if (!m_shutter_table_size)
+        return dr::select(u >= 0.f && u <= 1.f, Float(1.f / duration), Float(0.f));
 
-    return dr::select(u >= 0.f && u <= 1.f,
-                      Float(1.f / m_rolling_shutter_duration), Float(0.f));
+    // Each piecewise-linear interval carries 1 / last of the probability
+    // mass. A repeated quantile is a point mass, like a zero-duration row.
+    uint32_t last = m_shutter_table_size - 1;
+    auto lookup = [&](const UInt32 &i) { return dr::gather<Float>(m_shutter_table, i); };
+    UInt32 i = dr::binary_search<UInt32>(
+        1u, last, [&](const UInt32 &j) { return lookup(j) <= u; }) - 1;
+    Float t0 = lookup(i), t1 = lookup(i + 1);
+    Mask exposed = u >= t0 && u <= t1 && t1 > t0;
+    Float width = dr::select(exposed, t1 - t0, 1.f);
+    return dr::select(exposed, dr::rcp(width * (duration * ScalarFloat(last))), 0.f);
 }
 
 // =============================================================================
