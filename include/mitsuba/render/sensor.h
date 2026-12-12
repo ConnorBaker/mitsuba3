@@ -40,11 +40,10 @@ public:
     // =============================================================
 
     /**
-     * Importance sample a set of wavelengths proportional to the
-     * sensitivity spectrum.
-     *
-     * Any discrepancies between ideal and actual sampled profile are absorbed
-     * into a spectral importance weight that is returned along with the wavelengths.
+     * Importance sample wavelengths from the configured spectral response
+     * field or the default visible-spectrum density. The returned inverse
+     * density weights the incident radiance. A spectral film applies the
+     * individual channel responses in prepare_sample().
      *
      * In RGB and monochromatic modes, since no wavelengths need to be sampled,
      * this simply returns an empty vector and the value 1.
@@ -54,9 +53,7 @@ public:
      *         dimension of the sensitivity profile.
      *
      * Returns:
-     *     The set of sampled wavelengths and importance weights.
-     *     The latter account for the difference between the
-     *     profile and the actual used sampling density function.
+     *     The sampled wavelengths and reciprocal sampling densities.
      */
     std::pair<Wavelength, Spectrum>
     sample_wavelengths(const SurfaceInteraction3f &si, Float sample,

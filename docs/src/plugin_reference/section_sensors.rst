@@ -84,11 +84,18 @@ file, see the :ref:`Spectrum definition <color-spectra>` section). In other word
 it can be used to focus computation into several wavelengths. Note that this
 parameter only works for ``spectral`` variants.
 
-When no spectral sensitivity is set, it falls back to the ``rgb`` sensitivity curves.
-On the other hand, it modifies the sampling of wavelengths to one according to the
-new spectral sensitivity multiplied by the ``rgb`` sensitivity curves. Notice that
-while using the :ref:`High dynamic range film <film-hdrfilm>`, the output will
-be a ``rgb`` image containing only information of the visible range of the spectrum.
+By default, the sensor samples the visible range using Mitsuba's RGB sampling
+density. In the HSR fork, a sensor-level ``srf`` replaces that density. Each
+wavelength carries its reciprocal probability density. Multiplying the curve by
+a positive constant leaves the estimate unchanged. The
+:ref:`High dynamic range film <film-hdrfilm>` converts the sampled radiance to
+the requested visible color space. Wavelengths outside the curve's support
+cannot contribute.
+
+To model physical detector responses, put the curves on ``specfilm``. This
+film supplies the sensor with a joint sampling density and integrates each
+channel against its own response. The sensor and film cannot both specify
+response curves.
 
 .. subfigstart::
 .. subfigure:: ../../resources/data/docs/images/films/cbox_complete.png

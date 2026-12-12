@@ -125,28 +125,25 @@ MI_VARIANT void Sensor<Float, Spectrum>::validate_shutter() const {
 }
 
 MI_VARIANT std::pair<typename Sensor<Float, Spectrum>::Wavelength, Spectrum>
-Sensor<Float, Spectrum>::sample_wavelengths(const SurfaceInteraction3f& /*si*/, Float sample,
+Sensor<Float, Spectrum>::sample_wavelengths(const SurfaceInteraction3f &si, Float sample,
                                             Mask active) const {
     if constexpr (is_spectral_v<Spectrum>) {
         if (m_srf != nullptr) {
-            /* HSR (upstream PR #1710): a sensor-level SRF importance-samples the
-               wavelength axis, so the Monte Carlo weight must be the INVERSE PDF --
-               integral/eval at the sampled wavelength -- exactly as the default
-               sample_wavelength() path returns 1/pdf. sample_spectrum()'s second
-               return is eval/pdf, which for a distribution-backed spectrum collapses
-               to the curve's INTEGRAL: a constant. That silently multiplies the
-               measurement by the SRF a second time (hdrfilm applies the response at
-               develop), and an SRF numerically equal to the default sampling PDF --
-               which should reproduce the default arm exactly -- instead returned a
-               flat weight (measured by test/regression/_mitsuba_srf_weight_contract
-               before this fix; its verdict assert flips when this lands). */
-            SurfaceInteraction3f si2 = dr::zeros<SurfaceInteraction3f>();
-            auto [wavelengths, unused] = m_srf->sample_spectrum(
-                    si2, math::sample_shifted<Wavelength>(sample), active);
-            si2.wavelengths = wavelengths;
-            Wavelength pdf = m_srf->pdf_spectrum(si2, active);
-            Spectrum weight = dr::select(pdf > 0.f, dr::rcp(pdf), 0.f);
-            return { wavelengths, weight };
+            // A field's second return value is eval / pdf. In this fork
+            // the sensor provides 1 / pdf, and the film applies its own
+            // channel response once (see mitsuba-renderer/mitsuba3#1710).
+            SurfaceInteraction3f sampled(si);
+            sampled.wavelengths = m_srf->sample_spectrum(
+                si, math::sample_shifted<Wavelength>(sample), active).first;
+            Wavelength pdf = dr::select(
+                active, m_srf->pdf_spectrum(sampled, active), 0.f);
+
+            // A sample exactly on a zero-valued endpoint may have zero
+            // density. Avoid recording a singular reciprocal in the AD graph.
+            auto valid = dr::isfinite(pdf) && (pdf > 0.f);
+            Wavelength safe_pdf = dr::select(valid, pdf, 1.f);
+            Spectrum weight = dr::select(valid, dr::rcp(safe_pdf), 0.f);
+            return { sampled.wavelengths, weight };
         }
     } else {
         DRJIT_MARK_USED(active);
