@@ -668,11 +668,13 @@ def test09_checkerboard_scalar_eval_keeps_upstream_parity(variant_scalar_rgb):
 
     si.uv = mi.Point2f(0.25, 0.25)
     assert dr.allclose(texture.eval(si)[0], 0.2)
-    assert dr.allclose(texture.eval_1(si), 0.8)
+    assert dr.allclose(texture.eval_1(si), 0.2)
+    assert dr.allclose(texture.eval_1(si), texture.eval(si)[0])
 
     si.uv = mi.Point2f(0.75, 0.25)
     assert dr.allclose(texture.eval(si)[0], 0.8)
-    assert dr.allclose(texture.eval_1(si), 0.2)
+    assert dr.allclose(texture.eval_1(si), 0.8)
+    assert dr.allclose(texture.eval_1(si), texture.eval(si)[0])
 
     raw = mi.load_dict({
         "type": "checkerboard",
@@ -681,7 +683,7 @@ def test09_checkerboard_scalar_eval_keeps_upstream_parity(variant_scalar_rgb):
     })
     assert raw.out_type() == mi.FieldValueType.Float
     assert raw.out_dim() == 1
-    assert dr.allclose(mi.Field.eval_n(raw, si, 1)[0], 0.2)
+    assert dr.allclose(mi.Field.eval_n(raw, si, 1)[0], 0.8)
 
     color = mi.load_dict({
         "type": "checkerboard",
@@ -731,3 +733,14 @@ def test10_generic_only_python_field_uses_dynamic_fallback(variant_scalar_rgb):
     assert dr.allclose(mi.Field.eval(field, si), mi.Color3f(1.0))
     assert dr.allclose(mi.Field.eval_1(field, si), 1.0)
     assert dr.allclose(mi.Field.eval_n(field, si, 1), [1.0])
+
+
+def test11_constant_children_support_field_summaries(variant_scalar_rgb):
+    # Composite fields ask children for summaries without a surface interaction.
+    color = mi.load_dict({"type": "srgb", "color": [0.1, 0.2, 0.9]})
+    gray = mi.load_dict({"type": "uniform", "value": 0.2})
+    tile = mi.load_dict({"type": "checkerboard", "color0": gray, "color1": color})
+    assert dr.allclose(color.mean(), 0.4)
+    assert dr.allclose(gray.mean(), 0.2)
+    assert dr.allclose(tile.mean(), 0.3)
+    assert dr.allclose(mi.load_dict({"type": "rawconstant", "value": 0.6}).mean(), 0.6)

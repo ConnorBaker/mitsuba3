@@ -299,18 +299,24 @@ def test11_neural_field_features6_round_trips_through_base_dispatch(field_ad_rgb
     assert dr.allclose(via_base, mi.ArrayXf(direct))
 
 
-def test12_neural_field_without_summary_is_rejected_by_mean_users(field_ad_rgb_variant):
+def test12_roughplastic_uses_local_field_values_without_global_summary(field_ad_rgb_variant):
     field = mi.load_dict(neural_field_dict(args_dim=0))
 
     assert field.is_spatially_varying()
     with pytest.raises(RuntimeError, match="mean"):
         field.mean()
 
-    with pytest.raises(RuntimeError, match="mean"):
-        mi.load_dict({
-            "type": "roughplastic",
-            "diffuse_reflectance": neural_field_dict(args_dim=0),
-        })
+    # Rough plastic now weights the lobes at the interaction point.
+    # Requiring a global mean would reject a valid neural field.
+    bsdf = mi.load_dict({
+        "type": "roughplastic",
+        "diffuse_reflectance": field,
+    })
+    si = surface_interaction(width=8)
+    si.wi = mi.Vector3f(0, 0, 1)
+    value, pdf = bsdf.eval_pdf(mi.BSDFContext(), si, mi.Vector3f(0, 0, 1))
+    assert dr.all(dr.isfinite(value))
+    assert dr.all(dr.isfinite(pdf) & (pdf > 0))
 
 
 def test13_neural_field_traversal_and_update_are_preserved(field_ad_rgb_variant):

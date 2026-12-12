@@ -93,8 +93,13 @@ public:
         return result;
     }
 
-    Float eval_1(const Interaction3f & /*it*/, Mask active) const override {
-        return dr::select(active, m_value->mean(), 0.f);
+    Float eval_1(const Interaction3f &it, Mask active) const override {
+        // Evaluate at the requested wavelengths. A spatial summary is
+        // optional on Field, and differs from this local query.
+        Float value = m_out_type == FieldValueType::Float
+                          ? m_value->eval_1(surface_interaction(it), active)
+                          : dr::mean(eval(it, active));
+        return dr::select(active, value, 0.f);
     }
 
     Vector3f eval_3(const Interaction3f &it, Mask active = true) const override {

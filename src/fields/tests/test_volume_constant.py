@@ -95,6 +95,8 @@ def test03_constant_defers_generic_field_summary_failures(variant_scalar_rgb):
     })
     with pytest.raises(RuntimeError, match="max"):
         vol_no_summary.max()
+    # Point queries remain available without either optional summary.
+    assert dr.allclose(vol_no_summary.eval_1(dr.zeros(mi.Interaction3f)), 0.5)
 
     vol_max_only = mi.load_dict({
         "type": "constvolume",

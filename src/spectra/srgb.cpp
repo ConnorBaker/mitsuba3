@@ -96,8 +96,12 @@ public:
 
     Float eval_1(const SurfaceInteraction3f & /*it*/, Mask active) const override {
         MI_MASKED_FUNCTION(ProfilerPhase::TextureEvaluate, active);
+        return mean();
+    }
+
+    Float mean() const override {
         if constexpr (is_spectral_v<Spectrum>)
-            return dr::mean(srgb_model_mean(m_coeff));
+            return srgb_model_mean(m_coeff);
         else if constexpr (is_monochromatic_v<Spectrum>)
             return luminance(m_color);
         else

@@ -111,6 +111,13 @@ public:
         return { wavelengths, eval(si, active) };
     }
 
+    Float mean() const override {
+        if constexpr (Channels == 1)
+            return m_value;
+        else
+            return dr::mean(m_value);
+    }
+
     ScalarFloat max() const override {
         return dr::max_nested(m_value);
     }
