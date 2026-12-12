@@ -14,6 +14,7 @@ import drjit as dr
 import mitsuba as mi
 
 from .common import *
+from . import microfiber
 from .lobes import *
 
 
@@ -118,7 +119,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
         self.has_normalmap = is_active(props, "normalmap")
         self.normalmap = props.get_texture("normalmap", 0.0)
 
-        self.has_alpha = is_active(props, "alpha")
+        # Alpha zero is a fully active null lobe. is_active() tests
+        # scattering weights, whose zero has exactly the opposite meaning.
+        self.has_alpha = "alpha" in props
         self.alpha = props.get_texture("alpha", 1.0)
 
         # Eta and specular has one to one correspondence, both of them can not be specified.
@@ -135,6 +138,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Ensure pre-computed tables are fetched outside of rendering kernel
         if self.has_clearcoat or self.has_specular or self.has_sheen:
             fetch_table("ggx_gen_schlick_ior_s")
+        if self.has_sheen:
+            microfiber.prepare()
 
     def traverse(self, cb):
         F = mi.ParamFlags
@@ -245,6 +250,11 @@ class BlenderPrincipledBSDF(mi.BSDF):
         attr.diffuse_roughness = self.diffuse_roughness.eval_1(si, active)
         attr.diffuse = 1.0
         attr.base_color = self.base_color.eval(si, active)
+        # The Blender profile ties glass tint and metallic reflectance
+        # to base_color. OpenPBR exposes independent inputs.
+        attr.metal_color = attr.base_color
+        attr.metal_scale = 1.0
+        attr.glass_tint = dr.sqrt(dr.maximum(attr.base_color, 0.0)) if self.has_transmission else None
         attr.sheen = self.sheen.eval_1(si, active) if self.has_sheen else mi.Float(0.0)
         attr.sheen_tint = (
             self.sheen_tint.eval(si, active)
@@ -276,6 +286,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
             else mi.UnpolarizedSpectrum(0.0)
         )
         attr.spec_ior_level = self.spec_ior_level.eval_1(si, active)
+        attr.metal_tint = attr.spec_tint if self.has_spec_tint else None
+        attr.dielectric_color = 1.0
+        attr.spec_eta = None
         attr.metallic = (
             self.metallic.eval_1(si, active) if self.has_metallic else mi.Float(0.0)
         )
@@ -364,7 +377,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Masks lobes based on flags enabled in the BSDF context
         masks.diffuse &= ctx.is_enabled(+mi.BSDFFlags.DiffuseReflection)
-        masks.sheen &= ctx.is_enabled(+mi.BSDFFlags.GlossyReflection)
+        masks.sheen &= ctx.is_enabled(+mi.BSDFFlags.DiffuseReflection)
         masks.clearcoat &= ctx.is_enabled(+mi.BSDFFlags.GlossyReflection)
         masks.metallic &= ctx.is_enabled(+mi.BSDFFlags.GlossyReflection)
         masks.specular &= ctx.is_enabled(+mi.BSDFFlags.GlossyReflection)
@@ -394,12 +407,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Sheen lobe
         if self.has_sheen:
-            # HSR: `microfacet_estimate_albedo(NONE, r0=0)` returns a flat 1.0, which is not
-            # this lobe's albedo -- the real one peaks at 0.087214 and falls to 0 at normal
-            # incidence. Budgeting 1.0 for it made an ACTIVE sheen tint delete the substrate.
             albedos.sheen = mi.UnpolarizedSpectrum(
-                sheen_directional_albedo(mi.Frame3f.cos_theta(sh_wi))
-            )
+                microfiber.lookup(sh_wi.z, attr.sheen_roughness)[2])
             attenuation = layering(albedos.sheen, weights.sheen, attenuation)
 
         # Clearcoat lobe
@@ -426,7 +435,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             attenuation *= dr.lerp(1.0, cc_tint, attr.clearcoat)
 
         if self.has_metallic:
-            weights.metallic *= attenuation
+            weights.metallic *= attenuation * attr.metal_scale
             # HSR: spend the budget only where the lobe SURVIVES its mask. `masks.metallic
             # &= front_side` above already zeroed this lobe on the back side, but this line
             # used the raw attribute, so on a back-side hit the metallic share was deducted
@@ -440,16 +449,16 @@ class BlenderPrincipledBSDF(mi.BSDF):
             if self.multiscatter:
                 weights.metallic *= ggx_energy_compensation(
                     microfacet_table_roughness(attr.roughness, attr.anisotropic),
-                    mi.Frame3f.cos_theta(sh_wi), r0=attr.base_color
+                    mi.Frame3f.cos_theta(sh_wi), r0=attr.metal_color
                 )
 
         # Transmission lobe
         if self.has_transmission:
-            weights.trans_reflect *= attenuation
+            weights.trans_reflect *= attenuation * attr.dielectric_color
             weights.trans_refract *= attenuation
             albedos.trans_reflect = mi.UnpolarizedSpectrum(F_spec_dielectric)
             albedos.trans_refract = mi.UnpolarizedSpectrum(
-                (1.0 - F_spec_dielectric) * dr.sqrt(attr.base_color)
+                (1.0 - F_spec_dielectric) * attr.glass_tint
             )
             # HSR: the SAME split on both sides of the interface. An interior hit used to
             # send the entire remaining budget to the transmission lobes (`trans_frac = 1`
@@ -476,11 +485,13 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Specular lobe
         if self.has_specular:
             spec_r0 = eta_to_r0(attr.eta) * 2.0 * attr.spec_ior_level
-            spec_eta = r0_to_eta(spec_r0)
-            spec_eta[attr.eta < 1.0] = 1.0 / spec_eta
+            spec_eta = attr.spec_eta
+            if spec_eta is None:
+                spec_eta = r0_to_eta(spec_r0)
+                spec_eta[attr.eta < 1.0] = 1.0 / spec_eta
             spec_r0 *= attr.spec_tint
 
-            weights.specular *= attenuation
+            weights.specular *= attenuation * attr.dielectric_color
             weights.specular[spec_eta == 1.0] = mi.UnpolarizedSpectrum(0.0)
 
             albedos.specular = microfacet_estimate_albedo(
@@ -588,7 +599,10 @@ class BlenderPrincipledBSDF(mi.BSDF):
             sampling_weights[k] *= dr.mean(albedos[k])
 
         # Normalize and detach the sampling weights
-        normalization = dr.rcp(sum(sampling_weights.values()))
+        # A black diffuse surface with specular disabled absorbs all
+        # incident light. Preserve a possible null lobe there as well.
+        total = sum(sampling_weights.values())
+        normalization = dr.rcp(dr.select(total > 0, total, 1.0))
         for k, v in sampling_weights.items():
             sampling_weights[k] = dr.detach(v * normalization)
 
@@ -884,7 +898,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         incoming_above_shading_g = (mi.Frame3f.cos_theta(wi_g)
                                     * mi.Frame3f.cos_theta(si.wi)) > 0.0
         masks.diffuse &= reflect_geom & outgoing_above_shading
-        masks.clearcoat &= reflect_geom & reflect_shading & incoming_above_shading
+        if self.has_clearcoat:
+            masks.clearcoat &= reflect_geom & (cc_wi.z > 0.0) & (cc_frame.to_local(wo_).z > 0)
         masks.sheen &= reflect_geom & outgoing_above_shading
         masks.metallic &= reflect_geom & reflect_shading_g & incoming_above_shading_g
         masks.specular &= reflect_geom & reflect_shading_g & incoming_above_shading_g
@@ -915,7 +930,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Sheen evaluation
         if self.has_sheen:
-            sheen_value = SheenLobe.eval(wi, wo, attr.sheen_roughness, attr.anisotropic)
+            sheen_value, sheen_pdf = microfiber.eval_pdf(wi, wo, attr.sheen_roughness)
+            pdf[masks.sheen] += sampling_weights.sheen * sheen_pdf
             value[masks.sheen] += (mi.Spectrum(weights.sheen)
                                    * mi.Spectrum(sheen_value)
                                    * mi.Spectrum(bump_soft))
@@ -923,8 +939,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Clearcoat lobe
         if self.has_clearcoat:
             cc_value, cc_pdf = MicrofacetLobe.eval_pdf(
-                wi,
-                wo,
+                cc_wi,
+                cc_frame.to_local(wo_),
                 reflection=True,
                 roughness=attr.clearcoat_roughness,
                 min_alpha=attr.min_alpha,
@@ -949,8 +965,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 min_alpha=attr.min_alpha,
                 anisotropic=attr.anisotropic,
                 fresnel_mode=MicrofacetFresnel.APPROXIMATED_SCHLICK,
-                r0=attr.base_color,
+                r0=attr.metal_color,
                 eta=attr.eta,
+                f82_tint=attr.metal_tint,
                 correlated_shadow_masking=False,
             )
 
@@ -998,15 +1015,17 @@ class BlenderPrincipledBSDF(mi.BSDF):
             value[masks.trans_refract] += (
                 mi.Spectrum(weights.trans_refract)
                 * mi.Spectrum(refract_value)
-                * mi.Spectrum(dr.sqrt(attr.base_color))
+                * mi.Spectrum(attr.glass_tint)
             )
             pdf[masks.trans_refract] += sampling_weights.trans_refract * refract_pdf
 
         # Specular reflection lobe
         if self.has_specular:
             spec_r0 = eta_to_r0(attr.eta) * 2.0 * attr.spec_ior_level
-            spec_eta = r0_to_eta(spec_r0)
-            spec_eta[attr.eta < 1.0] = 1.0 / spec_eta
+            spec_eta = attr.spec_eta
+            if spec_eta is None:
+                spec_eta = r0_to_eta(spec_r0)
+                spec_eta[attr.eta < 1.0] = 1.0 / spec_eta
             spec_r0 *= attr.spec_tint
 
             spec_value, spec_pdf = MicrofacetLobe.eval_pdf(
@@ -1123,13 +1142,22 @@ class BlenderPrincipledBSDF(mi.BSDF):
             b.eta = 1.0
             bs[masks.diffuse & is_reflection(si.wi, b.wo)] = b
 
+        # Cycles classifies microfiber as a diffuse reflection.
+        if self.has_sheen:
+            b = dr.zeros(mi.BSDFSample3f)
+            b.wo = frame.to_world(microfiber.sample(wi, attr.sheen_roughness, sample2))
+            b.sampled_component = self.components_mapping.diffuse
+            b.sampled_type = +mi.BSDFFlags.DiffuseReflection
+            b.eta = 1.0
+            bs[masks.sheen & is_reflection(si.wi, b.wo)] = b
+
         # Clearcoat reflection sampling
         if self.has_clearcoat:
             cc_wh = MicrofacetLobe.sample_wh(
                 cc_wi, sample2, attr.clearcoat_roughness, min_alpha=attr.min_alpha
             )
             b = dr.zeros(mi.BSDFSample3f)
-            b.wo = frame.to_world(microfacet_reflect(cc_wi, cc_wh))
+            b.wo = cc_frame.to_world(microfacet_reflect(cc_wi, cc_wh))
             b.sampled_component = self.components_mapping.clearcoat
             b.sampled_type = +mi.BSDFFlags.GlossyReflection
             b.eta = 1.0
@@ -1143,7 +1171,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             b.sampled_type = +mi.BSDFFlags.GlossyReflection
             b.eta = 1.0
             valid = is_reflection(si.wi, b.wo)
-            bs[(masks.specular | masks.metallic | masks.sheen) & valid] = b
+            bs[(masks.specular | masks.metallic) & valid] = b
 
         # Transmission
         if self.has_transmission:

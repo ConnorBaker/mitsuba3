@@ -106,8 +106,18 @@ class BlenderImage(TextureBase):
 
         filename = str(props.get('filename'))
         raw = bool(props.get('raw', False))
-        bmp = mi.Bitmap(filename)
+        bmp = mi.Bitmap(mi.file_resolver().resolve(filename))
         import numpy as np
+
+        # Legacy files flip V in the mesh. The modern exporter preserves
+        # Blender UVs and supplies the flip, plus Mapping nodes, as to_uv.
+        self.uv_rows = None
+        if 'to_uv' in props:
+            transform = props.get('to_uv')
+            matrix = np.asarray(transform.matrix, dtype=np.float64)
+            if matrix.shape != (4, 4) or not np.allclose(matrix[3], [0, 0, 0, 1]):
+                raise ValueError('blender_image requires an affine 4x4 to_uv.')
+            self.uv_rows = matrix[:2, [0, 1, 3]].tolist()
         if self.output == 'Alpha':
             # Alpha is never gamma-encoded, so nothing is decoded here: the convert is asked
             # to KEEP whatever gamma flag the source has, making it a channel re-layout and
@@ -206,8 +216,13 @@ class BlenderImage(TextureBase):
         return out
 
     def _lookup(self, si, active):
-        x = si.uv.x * self.width
-        y = si.uv.y * self.height
+        u, v = si.uv.x, si.uv.y
+        if self.uv_rows is not None:
+            a, b = self.uv_rows
+            u, v = (a[0] * u + a[1] * v + a[2],
+                    b[0] * u + b[1] * v + b[2])
+        x = u * self.width
+        y = v * self.height
         if self.interpolation == 'Closest':
             return self._interp_closest(x, y, active)
         if self.interpolation == 'Linear':
