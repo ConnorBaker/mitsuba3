@@ -388,7 +388,9 @@ public:
                 ls.stop_next |= crossing &&
                                 ls.null_depth >= (uint32_t) m_transparent_max_depth;
             }
-            if (m_filter_glossy != 0.f)
+            // Both roughness controls use this history. Null events do not
+            // make a directly visible surface an indirect scattering vertex.
+            if (m_filter_glossy != 0.f || m_regularize_enabled)
                 dr::masked(ls.min_ray_pdf, scattered && active_next) =
                     dr::minimum(ls.min_ray_pdf, bsdf_sample.pdf);
 
