@@ -40,6 +40,13 @@ The ``<animation>`` tag may carry an ``id`` so that several objects can share it
 via ``<ref>``. See the :ref:`XML scene format description <sec-file-format>`
 for details on references.
 
+When writing a dictionary with ``mi.parser.parse_dict`` followed by
+``mi.parser.write_file`` or ``mi.parser.write_string``, each animated property
+is serialized as an inline ``<animation>``. The writer reads the current
+keyframes, including edits committed through ``mi.traverse()``. Reusing the
+same Python object in two properties produces two independent animations
+when the file is reloaded.
+
 An animation requires at least two keyframes with distinct times. Use a plain
 ``<transform>`` for static objects. Animations must be free of shear, which the
 interpolated representation cannot express.

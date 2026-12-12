@@ -119,6 +119,10 @@ public:
 
     MI_DECLARE_CLASS(AnimatedTransform)
 
+    std::string_view variant_name() const override {
+        return detail::variant<Float, Spectrum>::name;
+    }
+
 protected:
     MI_TRAVERSE_CB(Object, m_times, m_scale, m_rotation, m_translation)
 

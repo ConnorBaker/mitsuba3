@@ -113,6 +113,39 @@ def test04_xml_roundtrip(variant_scalar_rgb):
         </scene>""")
 
 
+def test04_dict_xml_roundtrip(variant_cuda_ad_rgb):
+    """Writing a live transform keeps all poses and edits made after parse_dict."""
+    T = mi.ScalarAffineTransform4f
+    anim = mi.AnimatedTransform4f({
+        -0.25: T(),
+        0.125: T().translate([1, 2, 3]).rotate([1, 0, 0], 20),
+        0.5: T().translate([3, 2, 1]).rotate([0, 1, 0], 30),
+    })
+    assert anim.variant_name() == mi.variant()
+    config = mi.parser.ParserConfig(mi.variant())
+    state = mi.parser.parse_dict(config, {
+        'type': 'scene',
+        'camera': {'type': 'perspective', 'to_world': anim},
+        'light': {'type': 'point', 'to_world': anim},
+    })
+    params = mi.traverse(anim)
+    translation = mi.TensorXf(params['translation'])
+    translation[1, 0] = 2.5
+    params['translation'] = translation
+    params.update()
+    assert anim.eval_scalar(0.125).translation().x == 2.5
+
+    xml = mi.parser.write_string(state)
+    assert xml.count('<animation name="to_world">') == 2
+    assert xml.count('<transform time=') == 6
+    scene = mi.load_string(xml)
+    for endpoint in (scene.sensors()[0], scene.emitters()[0]):
+        loaded = endpoint.world_transform_anim()
+        for time in (-0.25, 0, 0.125, 0.25, 0.5):
+            assert dr.allclose(loaded.eval_scalar(time).matrix,
+                               anim.eval_scalar(time).matrix, atol=2e-6)
+
+
 def test05_endpoint_bbox(variant_scalar_rgb):
     """The bounding box of an animated endpoint covers all keyframe positions"""
     emitter = mi.load_dict({

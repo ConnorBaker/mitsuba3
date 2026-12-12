@@ -2169,6 +2169,31 @@ static void write_transform_ops(const ScalarAffineTransform4d &transform,
     node.append_child("matrix").append_attribute("value").set_value(matrix_str);
 }
 
+/// Emit every keyframe, including identity poses at the ends of an interval.
+static void write_animation_frame(pugi::xml_node &node, double time,
+                                  const ScalarAffineTransform4d &trafo,
+                                  bool parent_is_sensor) {
+    pugi::xml_node kf_node = node.append_child("transform");
+    kf_node.append_attribute("time").set_value(tfm::format("%.17g", time));
+    write_transform_ops(trafo, kf_node, parent_is_sensor);
+}
+
+/// Python dictionaries can contain live AnimatedTransform instances.
+/// Read the current host keyframes so edits through traverse() survive.
+template <typename Float, typename Spectrum>
+static void write_animated_transform(const Object *obj, pugi::xml_node &node,
+                                     bool parent_is_sensor) {
+    using Transform = AffineTransform<Point<dr::scalar_t<Float>, 4>>;
+    auto *anim = dynamic_cast<const AnimatedTransform<Float, Spectrum> *>(obj);
+    if (!anim)
+        Throw("Animated transform has an inconsistent variant.");
+    for (const auto &[time, kf] : anim->keyframes()) {
+        Transform pose(kf.S, kf.Q, kf.T);
+        write_animation_frame(node, double(time), ScalarAffineTransform4d(pose),
+                              parent_is_sensor);
+    }
+}
+
 // Structure to track state during XML writing
 struct WriterState {
     // Track how many times each node is referenced
@@ -2293,13 +2318,8 @@ static void write_node_to_xml(WriterState &writer_state,
         xml_node.append_attribute("name").set_value(property_name);
 
     if (node.props.plugin_name() == "animation") {
-        for (const auto &[time, trafo] : animation_keyframes(node.props)) {
-            pugi::xml_node kf_node = xml_node.append_child("transform");
-            kf_node.append_attribute("time").set_value(tfm::format("%.17g", time));
-            // The sensor-specific decomposition depends on the parent node,
-            // since <animation> has no type of its own
-            write_transform_ops(trafo, kf_node, parent_is_sensor);
-        }
+        for (const auto &[time, trafo] : animation_keyframes(node.props))
+            write_animation_frame(xml_node, time, trafo, parent_is_sensor);
         return;
     }
 
@@ -2318,6 +2338,17 @@ static void write_node_to_xml(WriterState &writer_state,
                               xml_nodes, key,
                               node.type == ObjectType::Sensor);
             continue;
+        }
+
+        if (prop_type == Properties::Type::Object) {
+            ref<Object> obj = prop.get<ref<Object>>();
+            if (obj && obj->class_name() == "AnimatedTransform") {
+                auto anim_node = xml_node.append_child("animation");
+                anim_node.append_attribute("name").set_value(key);
+                MI_INVOKE_VARIANT(obj->variant_name(), write_animated_transform,
+                                  obj.get(), anim_node, node.type == ObjectType::Sensor);
+                continue;
+            }
         }
 
         pugi::xml_node prop_node;
