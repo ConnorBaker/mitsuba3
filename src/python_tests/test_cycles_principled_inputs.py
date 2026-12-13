@@ -90,3 +90,82 @@ def test_legacy_profile(variant_cuda_ad_rgb):
     dr.assert_allclose(attrs.metal_color, mi.Color3f(-.5, .25, 4.))
     _, index = bsdf._specular_parameters(attrs)
     dr.assert_allclose(index, (1. + math.sqrt(.3)) / (1. - math.sqrt(.3)))
+    with pytest.raises((ValueError, RuntimeError), match='requires cycles_tables'):
+        _shader(cycles_tables=False, eta={'type': 'uniform', 'value': 1.2})
+
+
+@pytest.mark.parametrize('side', [-1., 1.])
+@pytest.mark.parametrize('roughness', [0., .4])
+def test_exact_index_match(variant_cuda_ad_rgb, side, roughness):
+    si, ctx = _hit(side=side), mi.BSDFContext()
+    si.wi = mi.Vector3f(.6, 0., .8 * side)
+    bsdf = _shader(eta=1., transmission=1., roughness=roughness, base_color=.25)
+    sample, weight = bsdf.sample(ctx, si, .5, [.21, .33])
+    assert dr.all(mi.has_flag(sample.sampled_type, mi.BSDFFlags.DeltaTransmission))
+    dr.assert_allclose(sample.wo, -si.wi)
+    dr.assert_allclose(sample.eta, 1.)
+    dr.assert_allclose(sample.pdf, 1.)
+    dr.assert_allclose(weight, .5)
+    for out in (-si.wi, mi.Vector3f(-.6, 0., .8 * side)):
+        value, pdf = bsdf.eval_pdf(ctx, si, out)
+        dr.assert_allclose(value, 0.)
+        dr.assert_allclose(pdf, 0.)
+
+
+@pytest.mark.parametrize('eta,is_delta', [(1., True), (1.00005, True), (1.003, False)])
+def test_index_match_keeps_glossy_metal(variant_cuda_ad_rgb, eta, is_delta):
+    si, ctx = _hit(), mi.BSDFContext()
+    bsdf = _shader(eta=eta, transmission=1., metallic=.5, roughness=.4, base_color=.25)
+    ctx.type_mask = +mi.BSDFFlags.GlossyReflection
+    sample, weight = bsdf.sample(ctx, si, .1, [.21, .33])
+    assert dr.all((sample.pdf > 0.) & ~sample.is_delta() & (weight[0] > 0.))
+    ctx.type_mask = +(mi.BSDFFlags.DeltaTransmission if is_delta else mi.BSDFFlags.GlossyTransmission)
+    sample, weight = bsdf.sample(ctx, si, .5, [.21, .33])
+    assert dr.all((sample.pdf > 0.) & (sample.is_delta() == is_delta))
+    assert dr.all(dr.isfinite(weight) & (weight > 0.))
+
+
+@pytest.mark.parametrize('side', [-1., 1.])
+@pytest.mark.parametrize('transmission', [0., .6, 1.])
+def test_ior_field_equivalence(variant_cuda_ad_rgb, side, transmission):
+    params = dict(transmission=transmission, metallic=.15, roughness=.32, base_color=.75)
+    indices = (.87, 1.71)
+    field = _shader(**params, eta={'type': 'checkerboard',
+                                   'color0': indices[0], 'color1': indices[1]})
+    ctx = mi.BSDFContext()
+    for u, eta in zip((.25, .75), indices):
+        ref = _shader(**params, eta=eta)
+        si = _hit(u, side)
+        si.wi = mi.Vector3f(.6, 0., .8 * side)
+        dr.assert_allclose(field.fetch_attributes(si, True).eta, eta)
+        for out in (si.wi, -si.wi):
+            actual = field.eval_pdf(ctx, si, out)
+            expected = ref.eval_pdf(ctx, si, out)
+            for a, b in zip(actual, expected):
+                dr.assert_allclose(a, b, rtol=2e-5, atol=2e-6)
+        for sample1 in (.01, .8):
+            a, w = field.sample(ctx, si, sample1, [.3, .2])
+            b, v = ref.sample(ctx, si, sample1, [.3, .2])
+            for x, y in ((w, v), (a.pdf, b.pdf), (a.eta, b.eta), (a.wo, b.wo)):
+                dr.assert_allclose(x, y, rtol=2e-5, atol=2e-6)
+
+
+def test_field_update(variant_cuda_ad_rgb):
+    bsdf = _shader(eta={'type': 'checkerboard', 'color0': 1., 'color1': 1.6})
+    params = mi.traverse(bsdf)
+    key = 'eta.color0.value'
+    dr.assert_allclose(bsdf.fetch_attributes(_hit(), True).eta, 1.)
+    dr.enable_grad(params[key])
+    params.update()
+    _, eta = bsdf._specular_parameters(bsdf.fetch_attributes(_hit(), True))
+    dr.backward(eta)
+    dr.assert_allclose(dr.grad(params[key]), 1.)
+    params[key] = 1.5
+    params.update()
+    dr.enable_grad(params[key])
+    params.update()
+    f0 = bsdf._specular_parameters(bsdf.fetch_attributes(_hit(), True))[0]
+    dr.assert_allclose(f0, .04)
+    dr.backward(f0[0])
+    dr.assert_allclose(dr.grad(params[key]), .128)
+    dr.assert_allclose(bsdf.fetch_attributes(_hit(.75), True).eta, 1.6)
