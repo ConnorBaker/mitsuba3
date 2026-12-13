@@ -16,6 +16,8 @@ def _hit(mu):
 
 
 def _rgb(values):
+    if max(values) > 1.:
+        return {"type": "srgb", "color": values, "unbounded": True}
     return {'type': 'rgb', 'value': values}
 
 
@@ -85,3 +87,15 @@ def test_axis_and_quarter_turn(variant_cuda_ad_rgb):
     wide = evaluate(-.5, 0.)
     assert dr.all(narrow < wide, axis=None)
     dr.assert_allclose(evaluate(.5, .25), wide, rtol=1e-5)
+
+
+def test_glossy_compensation_precedes_filter(variant_cuda_ad_rgb):
+    ctx, si = mi.BSDFContext(), _hit(1.)
+    si.min_alpha = mi.Float(1.)
+    shader = mi.load_dict({'type': 'blender_glossy', 'distribution': 'multi_ggx',
+                           'color': 1., 'roughness': 0.})
+    # E=1 at the original roughness. Filtering broadens the distribution,
+    # while preserving the already calculated compensation.
+    value, pdf = shader.eval_pdf(ctx, si, si.wi)
+    dr.assert_allclose(pdf, 1. / (4 * math.pi))
+    dr.assert_allclose(value, pdf)

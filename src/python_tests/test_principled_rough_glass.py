@@ -73,7 +73,7 @@ def test_clear_rough_glass_furnace(variant_cuda_ad_rgb, side):
     assert dr.all(dr.isfinite(weight), axis=None)
     assert dr.all((bs.pdf == 0.) | ((bs.wo.z * side > 0.)
                   == mi.has_flag(bs.sampled_type, mi.BSDFFlags.GlossyReflection)))
-    dr.assert_allclose(dr.mean(weight.x), 1., atol=.015)
+    dr.assert_allclose(dr.mean(weight[0]), 1., atol=.015)
 
 
 def test_colored_glass_does_not_steer_diffuse(variant_cuda_ad_rgb):

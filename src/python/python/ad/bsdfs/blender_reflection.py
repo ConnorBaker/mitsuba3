@@ -72,12 +72,17 @@ class BlenderReflection(mi.BSDF):
                 scale = dr.select(dr.abs(a) <= 1e-4, 1., scale)
         else:
             sine, cosine, scale = 0., 1., 1.
-        u = dr.maximum(dr.minimum(alpha * scale, 1.), si.min_alpha)
-        v = dr.maximum(dr.minimum(alpha / scale, 1.), si.min_alpha)
+        u = dr.minimum(alpha * scale, 1.)
+        v = dr.minimum(alpha / scale, 1.)
+        # Cycles computes compensation at closure setup, before the path
+        # roughness floor is applied by bsdf_microfacet_blur.
+        table_alpha2 = u * v
+        u = dr.maximum(u, si.min_alpha)
+        v = dr.maximum(v, si.min_alpha)
         delta = u * v <= 2e-10
         dist = mi.MicrofacetDistribution(self.distribution, dr.maximum(u, 1e-4),
                                          dr.maximum(v, 1e-4))
-        return dist, delta, sine, cosine, u * v
+        return dist, delta, sine, cosine, u * v, table_alpha2
 
     @staticmethod
     def _rotate(v, s, c):
@@ -128,7 +133,7 @@ class BlenderReflection(mi.BSDF):
         return dr.select(valid, pdf, 0.), dr.select(valid, g / dr.select(valid, gi, 1.), 0.)
 
     def sample(self, ctx, si, sample1, sample2, active=True):
-        dist, delta, s, c, rough2 = self._axes(si, active)
+        dist, delta, s, c, rough2, table_alpha2 = self._axes(si, active)
         wi = self._rotate(dr.mulsign(si.wi, si.wi.z), s, c)
         m, _ = dist.sample(wi, sample2)
         m = dr.select(delta, mi.Vector3f(0, 0, 1), m)
@@ -147,18 +152,18 @@ class BlenderReflection(mi.BSDF):
                                     mi.UInt32(+mi.BSDFFlags.GlossyReflection))
         bs.sampled_component = mi.UInt32(0)
         bs.sampled_roughness_squared = dr.select(delta, 0., rough2)
-        color = self._color(si, dr.dot(wi, m), rough2, live)
+        color = self._color(si, dr.dot(wi, m), table_alpha2, live)
         return bs, dr.select(live, color * dr.select(delta, 1., factor), mi.Spectrum(0.))
 
     def _eval(self, ctx, si, wo, active):
-        dist, delta, s, c, rough2 = self._axes(si, active)
+        dist, delta, s, c, _, table_alpha2 = self._axes(si, active)
         wi = self._rotate(dr.mulsign(si.wi, si.wi.z), s, c)
         wo = self._rotate(dr.mulsign(mi.Vector3f(wo), si.wi.z), s, c)
         h = wi + wo
         m = h * dr.rsqrt(dr.maximum(dr.squared_norm(h), 1e-30))
         pdf, factor = self._density(dist, wi, wo, m)
         live = ~delta & active & (pdf > 0.) & ctx.is_enabled(+mi.BSDFFlags.GlossyReflection)
-        return dr.select(live, pdf, 0.), factor, dr.dot(wi, m), rough2, live
+        return dr.select(live, pdf, 0.), factor, dr.dot(wi, m), table_alpha2, live
 
     def eval_pdf(self, ctx, si, wo, active=True):
         pdf, factor, mu, rough2, live = self._eval(ctx, si, wo, active)
