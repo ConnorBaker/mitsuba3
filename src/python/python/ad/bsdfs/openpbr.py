@@ -80,12 +80,17 @@ def _validate(props):
         if 'coat_darkening' in props and props['coat_darkening'] != 1.0:
             raise ValueError("Custom coat_darkening requires layer_model='openpbr_coat'.")
     eta = props.get('specular_ior', 1.5)
-    if not isinstance(eta, (int, float)) or not math.isfinite(eta) or eta <= 0:
-        raise ValueError("specular_ior must be a finite positive constant.")
-    if is_active(props, 'transmission_weight'):
+    paired = props.get('cycles_tables', True)
+    if isinstance(eta, (int, float)):
+        if not math.isfinite(eta) or eta <= 0.:
+            raise ValueError("specular_ior must be finite and positive.")
+        eta = float(eta)
+    elif not paired or not isinstance(eta, mi.Field):
+        raise ValueError("A spatial specular_ior requires a Field and cycles_tables=True.")
+    if not paired and is_active(props, 'transmission_weight'):
         weight = props.get('specular_weight', 1.0)
         if eta == 1.0 or not isinstance(weight, (int, float)) or weight <= 0:
-            raise ValueError("Refractive transmission requires non-unit IOR "
+            raise ValueError("With cycles_tables=False transmission requires non-unit IOR "
                              "and positive constant specular_weight.")
     return layers, eta
 
@@ -150,6 +155,8 @@ def coat_scaling(a, cos_i, cos_o):
 class OpenPBRSurface(BlenderPrincipledBSDF):
     """RGB surface subset with independent diffuse, metallic and glass colors."""
 
+    supports_spatial_indices = True
+
     def __init__(self, props):
         layers, eta = _validate(props)
         mapped = mi.Properties('open_pbr_surface')
@@ -164,7 +171,7 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
         mapped['cycles_tables'] = props.get('cycles_tables', True)
         if 'geometry_opacity' in props:
             mapped['alpha'] = props['geometry_opacity']
-        mapped['eta'] = float(eta)
+        mapped['eta'] = eta
         mapped['two_sided'] = not is_active(mapped, 'transmission')
         super().__init__(mapped)
         self.layer_model = layers
@@ -202,10 +209,12 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
         a.metallic = dr.clip(a.metallic, 0.0, 1.0)
         weight = dr.maximum(a.spec_ior_level, 0.0)
         a.metal_scale = dr.minimum(weight, 1.0)
-        a.metal_tint = a.spec_tint
         a.dielectric_color = dr.clip(a.spec_tint, 0.0, 1.0)
+        a.metal_tint = a.dielectric_color
         a.spec_tint = mi.UnpolarizedSpectrum(1.0)
-        ior = self.eta
+        # The shared shader has already evaluated the index at this hit.
+        # Both reflection and refraction use the same modulated contrast.
+        ior = a.eta if self.has_eta_field else self.eta
         if self.openpbr_coat:
             a.clearcoat = dr.clip(a.clearcoat, 0., 1.)
             a.clearcoat_tint = dr.clip(a.clearcoat_tint, 0., 1.)

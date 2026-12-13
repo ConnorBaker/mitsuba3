@@ -138,6 +138,75 @@ def test_no_implicit_spectral_profile(variant_cuda_ad_spectral):
         mi.load_dict({'type': 'open_pbr_surface'})
 
 
+def _checkers(lo, hi):
+    return {'type': 'checkerboard', 'color0': lo, 'color1': hi}
+
+
+@pytest.mark.parametrize('side', [-1., 1.])
+@pytest.mark.parametrize('case', ['opaque', 'glass', 'coated'])
+def test_spatial_ior_and_weight(variant_cuda_ad_rgb, side, case):
+    indices, weights = (.85, 1.6), (.4, 1.2)
+    params = {'type': 'open_pbr_surface', 'base_color': .7,
+              'specular_roughness': .38, 'specular_color': _color(.9, .5, .7)}
+    if case == 'glass':
+        params.update(transmission_weight=.8, transmission_color=.6)
+    if case == 'coated':
+        params.update(layer_model='openpbr_coat', coat_weight=.7, coat_ior=1.4)
+    field = mi.load_dict({**params, 'specular_ior': _checkers(*indices),
+                          'specular_weight': _checkers(*weights)})
+    si, ctx = _interaction(), mi.BSDFContext()
+    si.wi.z *= side
+    for u, eta, weight in zip((.25, .75), indices, weights):
+        si.uv = mi.Point2f(u, .25)
+        ref = mi.load_dict({**params, 'specular_ior': eta, 'specular_weight': weight})
+        expected = eta
+        if case == 'coated':
+            expected = .3 * eta + .7 * max(eta / 1.4, 1.4 / eta)
+        amp = math.sqrt(weight) * (expected - 1.) / (expected + 1.)
+        dr.assert_allclose(field.fetch_attributes(si, True).eta, (1. + amp) / (1. - amp))
+        for wo in (si.wi, -si.wi):
+            for a, b in zip(field.eval_pdf(ctx, si, wo), ref.eval_pdf(ctx, si, wo)):
+                dr.assert_allclose(a, b, rtol=2e-5, atol=2e-6)
+        for u1 in (.15, .8):
+            a, w = field.sample(ctx, si, u1, [.2, .6])
+            b, v = ref.sample(ctx, si, u1, [.2, .6])
+            for x, y in ((a.pdf, b.pdf), (a.wo, b.wo), (a.eta, b.eta), (w, v)):
+                dr.assert_allclose(x, y, rtol=2e-5, atol=2e-6)
+
+
+@pytest.mark.parametrize('eta,weight', [(1., .7), (1.6, 0.)])
+def test_no_index_contrast(variant_cuda_ad_rgb, eta, weight):
+    si = _interaction()
+    bsdf = mi.load_dict({'type': 'open_pbr_surface', 'transmission_weight': 1.,
+                         'specular_ior': eta, 'specular_weight': weight,
+                         'specular_roughness': .25, 'transmission_color': .8})
+    b, w = bsdf.sample(mi.BSDFContext(), si, .15, [.2, .6])
+    assert dr.all(mi.has_flag(b.sampled_type, mi.BSDFFlags.DeltaTransmission))
+    dr.assert_allclose(b.wo, -si.wi)
+    dr.assert_allclose(b.eta, 1.)
+    dr.assert_allclose(b.pdf, 1.)
+    assert dr.all(dr.isfinite(w) & (w > 0.), axis=None)
+
+
+def test_openpbr_ior_traversal(variant_cuda_ad_rgb):
+    bsdf = mi.load_dict({'type': 'open_pbr_surface',
+                         'specular_ior': _checkers(1.3, 1.7),
+                         'specular_weight': _checkers(.4, 1.2)})
+    p = mi.traverse(bsdf)
+    p['specular_ior.color0.value'] = 1.4
+    p['specular_weight.color0.value'] = 1.
+    p.update()
+    si = _interaction()
+    si.uv = mi.Point2f(.25, .25)
+    dr.assert_allclose(bsdf.fetch_attributes(si, True).eta, 1.4)
+    with pytest.raises((ValueError, RuntimeError), match='specular_ior'):
+        mi.load_dict({'type': 'open_pbr_surface', 'cycles_tables': False,
+                      'specular_ior': _checkers(1.3, 1.7)})
+    with pytest.raises((ValueError, RuntimeError), match='specular_weight'):
+        mi.load_dict({'type': 'open_pbr_surface', 'cycles_tables': False,
+                      'transmission_weight': 1., 'specular_weight': _checkers(.5, 1.)})
+
+
 def test_sheen_table_endpoints_and_bilinear(variant_cuda_ad_rgb):
     from mitsuba.python.ad.bsdfs import microfiber
     # Three consecutive 32x32 tables in Blender 5.3.1's shader.tables.

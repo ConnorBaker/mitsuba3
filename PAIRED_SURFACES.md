@@ -23,8 +23,9 @@ paint = mi.load_dict({
 
 The [OpenPBR 1.1 subset](src/python/python/ad/bsdfs/openpbr.py) covers RGB
 base, rough diffuse, GGX, F82, opacity, tangent normal maps and zero-depth
-transmission. Use constant IOR. Refractive transmission needs non-unit IOR
-and positive constant specular weight. Subsurface, dispersion, interference,
+transmission. Map `specular_ior` and `specular_weight` independently.
+Both reflection and refraction use the adjusted IOR. Unit IOR and zero
+weight allow straight-through transmission. Subsurface, dispersion, interference,
 custom tangents and OpenPBR thin walls are unsupported.
 
 Choose `layer_model="openpbr_coat"` for the [OpenPBR 1.1 coat
