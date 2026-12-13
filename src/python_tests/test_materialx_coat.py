@@ -75,6 +75,40 @@ def test_velvet_and_coated_fuzz():
         load_materialx(doc, layer_model='openpbr_coat')
 
 
+@pytest.mark.parametrize('layers', ['cycles', 'openpbr_coat'])
+def test_layered_emission(layers):
+    doc, shader = _paint()
+    shader.setInputValue('coat_weight', 0. if layers == 'openpbr_coat' else .8)
+    shader.setInputValue('coat_roughness_anisotropy', 0.)
+    shader.setInputValue('coat_darkening', 1.)
+    shader.setInputValue('fuzz_weight', .7)
+    shader.setInputValue('fuzz_color', mx.Color3(.5, .7, .3))
+    shader.setInputValue('geometry_opacity', .5)
+    shader.setInputValue('emission_color', mx.Color3(1., .5, .2))
+    shader.setInputValue('emission_luminance', 12.)
+    args = {'layer_model': layers, 'luminance_scale': 2.}
+    result = load_materialx(doc, **args)
+    field = result['emitter']['radiance']
+    assert not result['emitter']['twosided']
+    assert field['type'] == 'blender_layered_emission'
+    assert field['radiance']['value'] == pytest.approx((12., 6., 2.4))
+    assert field['sheen'] == result['bsdf']['fuzz_weight']
+    assert field['sheen_roughness'] == .5
+    if layers == 'openpbr_coat':
+        assert field['openpbr_fuzz']
+        assert 'sheen_tint' not in field and 'clearcoat' not in field
+    else:
+        assert field['sheen_tint'] == result['bsdf']['fuzz_color']
+        assert field['clearcoat'] == result['bsdf']['coat_weight']
+        assert field['clearcoat_roughness'] == result['bsdf']['coat_roughness']
+        assert field['clearcoat_ior'] == result['bsdf']['coat_ior']
+    mapped = doc.addNode('normalmap', 'Mapped', 'vector3')
+    mapped.setInputValue('in', mx.Vector3(.7, .5, .8))
+    shader.setConnectedNode('geometry_normal', mapped)
+    with pytest.raises(MaterialXError, match='mapped layer normals'):
+        load_materialx(doc, **args)
+
+
 def test_spatial_fuzz():
     doc, shader = _paint()
     uv = doc.addNode('texcoord', 'UV', 'vector2')

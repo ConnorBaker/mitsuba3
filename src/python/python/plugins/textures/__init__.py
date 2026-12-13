@@ -17,6 +17,7 @@ if mi.variant() is not None and not mi.variant().startswith('scalar'):
         'brightness_contrast',
         'bump',
         'blender_blackbody',
+        'blender_layered_emission',
         'blender_geometry',
         'blender_image',
         'blender_light_path',

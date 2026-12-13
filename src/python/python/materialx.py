@@ -836,7 +836,10 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
 
     The default accepts the paired OpenPBR RGB surface subset. Select
     ``layer_model='openpbr_coat'`` for albedo-scaled opaque coat and fuzz, or
-    ``layer_model='cycles'`` for Cycles coat/fuzz attenuation. The optional
+    ``layer_model='cycles'`` for Cycles coat/fuzz attenuation. Emission below
+    unmapped fuzz or a Cycles coat is view dependent. Meshes from Blender
+    supply a smooth-normal attribute. Standalone shapes use face normals.
+    Native OpenPBR coat and mapped normals still reject emission. The optional
     Standard Surface translation uses MaterialX's own approximate translation
     graph and is never automatic. Emissive graphs require an explicit scene
     radiance per nit. Bulk surfaces emit outwards, thin sheets emit on
@@ -942,8 +945,10 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
         _apply_transmission_volume(result, shader, value, scene_units_per_meter)
     intensity = _emissive('emission_luminance', value('emission_luminance'))
     if intensity:
-        if layered:
-            raise MaterialXError("Directional coat or fuzz attenuation of emission is unsupported.")
+        if layered and ((coat and layer_model != 'cycles')
+                        or 'geometry_normalmap' in params or 'geometry_coat_normalmap' in params):
+            raise MaterialXError("Directional attenuation of emission through native OpenPBR "
+                                 "coat or mapped layer normals is unsupported.")
         if luminance_scale is None or not math.isfinite(luminance_scale) or luminance_scale <= 0:
             raise MaterialXError("Emissive OpenPBR requires a positive luminance_scale.")
         emission = _emissive('emission_color', value('emission_color'))
@@ -953,5 +958,20 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
             emission = _expression(*_BINARY['multiply'], emission, factor)
         # Adobe OpenPBR 1.1.1 openpbr_compute_emission() suppresses light
         # leaving a bulk surface towards the interior. Sheets emit on both sides.
-        result['emitter'] = {'type': 'area', 'twosided': thin, 'radiance': _field(emission)}
+        radiance = _field(emission)
+        if layered:
+            radiance = {'type': 'blender_layered_emission', 'radiance': radiance}
+            if coat:
+                radiance.update(clearcoat=params['coat_weight'],
+                                clearcoat_roughness=params.get('coat_roughness', 0.),
+                                clearcoat_ior=params.get('coat_ior', 1.6),
+                                clearcoat_tint=params.get('coat_color', 1.))
+            if fuzz:
+                radiance.update(sheen=params['fuzz_weight'],
+                                sheen_roughness=params.get('fuzz_roughness', .5))
+                if layer_model == 'openpbr_coat':
+                    radiance['openpbr_fuzz'] = True
+                else:
+                    radiance['sheen_tint'] = params.get('fuzz_color', 1.)
+        result['emitter'] = {'type': 'area', 'twosided': thin, 'radiance': radiance}
     return result
