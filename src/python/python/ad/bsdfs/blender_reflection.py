@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2009-2010 Sony Pictures Imageworks Inc., et al. All Rights Reserved.
+# SPDX-FileCopyrightText: 2011-2022 Blender Foundation
+# SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 """Single reflective closures for Blender Glossy and Metallic.
 
 Both nodes sample the native visible-normal distribution. Their anisotropy

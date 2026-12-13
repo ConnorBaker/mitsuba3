@@ -1,5 +1,6 @@
+# SPDX-FileCopyrightText: 2009-2010 Sony Pictures Imageworks Inc., et al. All Rights Reserved.
 # SPDX-FileCopyrightText: 2011-2022 Blender Foundation
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: Apache-2.0 AND BSD-3-Clause
 """GGX lookup conventions and compensation from Blender 5.3.1.
 
 See tables/NOTICE-cycles-ggx.txt for provenance. The lookups use the
