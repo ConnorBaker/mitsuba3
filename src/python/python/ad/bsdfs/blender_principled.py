@@ -14,7 +14,7 @@ import drjit as dr
 import mitsuba as mi
 
 from .common import *
-from . import cycles_ggx, microfiber
+from . import cycles_ggx, cycles_layers, microfiber
 from .lobes import *
 
 
@@ -593,7 +593,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Ensure attenuation factor is in [0, 1]
         sanitize = lambda x: dr.select(dr.isfinite(x), dr.clip(x, 0, 1), 0)
         layering = lambda albedo, weight, attenuation: sanitize(
-            attenuation * (1.0 - dr.max(albedo * weight / attenuation))
+            attenuation * (1.0 - dr.max(albedo * weight /
+                                          dr.select(attenuation > 0., attenuation, 1.)))
         )
 
         # Sheen lobe
@@ -605,31 +606,37 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 # OpenPBR 1.1, Fuzz. Tint colors the reflected lobe only.
                 # Even completely black fuzz reduces substrate illumination.
                 attenuation = 1. - attr.sheen * energy
+            elif self.cycles_tables:
+                attenuation = cycles_layers.sheen_transmission(
+                    attr.sheen, attr.sheen_tint, energy)
             else:
                 attenuation = layering(albedos.sheen, weights.sheen, attenuation)
 
         # Clearcoat lobe
         if self.has_clearcoat:
             weights.clearcoat *= attenuation
-            albedos.clearcoat = microfacet_estimate_albedo(
-                MicrofacetFresnel.DIELECTRIC,
-                cc_wi,
-                attr.clearcoat_roughness,
-                r0=None,
-                eta=attr.clearcoat_ior,
-                reflection=True,
-                transmission=False,
-            )
             if self.cycles_tables:
-                coat = cycles_ggx.schlick(
-                    attr.coat_table_roughness, cc_wi.z, attr.clearcoat_ior,
-                    mi.Spectrum(eta_to_r0(attr.clearcoat_ior)))
-                albedos.clearcoat = dr.select(attr.clearcoat_ior > 1., coat, albedos.clearcoat)
+                albedos.clearcoat = cycles_layers.coat_albedo(
+                    attr.coat_table_roughness, cc_wi.z, attr.clearcoat_ior)
+            else:
+                albedos.clearcoat = microfacet_estimate_albedo(
+                    MicrofacetFresnel.DIELECTRIC,
+                    cc_wi,
+                    attr.clearcoat_roughness,
+                    r0=None,
+                    eta=attr.clearcoat_ior,
+                    reflection=True,
+                    transmission=False,
+                )
             if self.openpbr_coat:
                 # OpenPBR's coating acts on the fully assembled base.
                 # The outgoing angle is not known at lobe selection time.
                 attr.coat_albedo = self._coat_albedo(attr, cc_wi, albedos.clearcoat)
                 albedos.clearcoat = attr.coat_albedo
+            elif self.cycles_tables:
+                attenuation *= cycles_layers.coat_transmission(
+                    attr.clearcoat, attr.clearcoat_tint, attr.clearcoat_ior, cc_wi.z,
+                    albedos.clearcoat)
             else:
                 attenuation = layering(albedos.clearcoat, weights.clearcoat, attenuation)
                 optical_depth = 1.0 / dr.sqrt(
@@ -953,28 +960,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         wi = si.wi
         ng = dr.mulsign(ng, dr.dot(ng, wi))
 
-        r = 2.0 * dr.dot(n, wi) * n - wi
-        iz = dr.dot(wi, ng)
-        threshold = dr.minimum(0.9 * iz, 0.01)
-        need = dr.dot(ng, r) < threshold
-
-        # X: the component of N orthogonal to Ng, with N itself as the degenerate
-        # fallback (`safe_normalize_fallback`).
-        x_raw = n - dr.dot(n, ng) * ng
-        x_len2 = dr.squared_norm(x_raw)
-        x = dr.select(x_len2 > 0.0, x_raw * dr.rsqrt(dr.maximum(x_len2, 1e-30)), n)
-
-        ix = dr.dot(wi, x)
-        a = dr.maximum(dr.square(ix) + dr.square(iz), 1e-20)
-        b = 2.0 * (a + iz * threshold)
-        c = dr.square(threshold + iz)
-        disc = dr.safe_sqrt(dr.square(b) - 4.0 * a * c)
-        nz2 = dr.select(ix < 0.0, 0.25 * (b + disc) / a, 0.25 * (b - disc) / a)
-        nx = dr.safe_sqrt(1.0 - nz2)
-        nz = dr.safe_sqrt(nz2)
-        n_new = nx * x + nz * ng
-
-        n_out = dr.normalize(dr.select(need, n_new, n))
+        n_out = cycles_layers.valid_reflection_normal(n, ng, wi)
 
         # Rebuild the frame exactly as `compute_normalmap_frame` does, tangent included,
         # so the anisotropic rotation survives the correction.
