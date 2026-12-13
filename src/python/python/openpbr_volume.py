@@ -1,4 +1,4 @@
-"""Homogeneous interior of a solid OpenPBR transmission layer.
+"""Homogeneous interiors of solid OpenPBR dielectric slabs.
 
 OpenPBR 1.1, Transmission, and Adobe's OpenPBR 1.1.1 implementation
 (impl/openpbr_volume_utils.h) specify an RGB extinction color, a
@@ -23,6 +23,28 @@ def _spectrum(rgb):
     return {'type': 'rgb', 'value': list(rgb)}
 
 
+def _homogeneous(extinction, albedo, anisotropy):
+    # The color plugin expects reflectance-sized values. Factor out the
+    # maximum coefficient and retain physical units in the scalar scale.
+    scale = max(extinction)
+    if not 1.17549435e-38 <= scale <= 3.40282346e38:
+        raise ValueError('OpenPBR extinction is outside the finite float32 scale range.')
+    result = {
+        'type': 'homogeneous', 'scale': scale,
+        'sigma_t': _spectrum([t / scale for t in extinction]),
+        'albedo': _spectrum(albedo),
+    }
+    if any(albedo) and anisotropy:
+        result['phase'] = {'type': 'hg', 'g': anisotropy}
+    return result
+
+
+def _asymmetry(value, name):
+    if not isinstance(value, (int, float)) or not -1. <= value <= 1.:
+        raise ValueError(f'OpenPBR {name} must be a constant in [-1, 1].')
+    return max(-.999, min(.999, value))
+
+
 def transmission_medium(depth, color, scatter=(0., 0., 0.), anisotropy=0.):
     """Return a Mitsuba homogeneous medium or None for a clear interior.
 
@@ -35,8 +57,7 @@ def transmission_medium(depth, color, scatter=(0., 0., 0.), anisotropy=0.):
         raise ValueError('OpenPBR transmission_depth must be a positive constant.')
     color = _rgb(color, 'transmission_color')
     scatter = _rgb(scatter, 'transmission_scatter')
-    if not isinstance(anisotropy, (int, float)) or not -1. <= anisotropy <= 1.:
-        raise ValueError('OpenPBR transmission_scatter_anisotropy must be a constant in [-1, 1].')
+    g = _asymmetry(anisotropy, 'transmission_scatter_anisotropy')
 
     # Work in optical depth until the final scale. A gray shift preserves
     # channel ratios in the Beer-Lambert transmittance. Per-channel clamps
@@ -44,18 +65,36 @@ def transmission_medium(depth, color, scatter=(0., 0., 0.), anisotropy=0.):
     extinction = [-math.log(max(.001, x)) for x in color]
     shift = max(0., max(s - t for s, t in zip(scatter, extinction)))
     extinction = [t + shift for t in extinction]
-    peak = max(extinction)
-    if not peak:
+    if not any(extinction):
         return None
-    scale = peak / depth
-    if not 1.17549435e-38 <= scale <= 3.40282346e38:
-        raise ValueError('OpenPBR extinction is outside the finite float32 scale range.')
-    result = {
-        'type': 'homogeneous', 'scale': scale,
-        'sigma_t': _spectrum([t / peak for t in extinction]),
-        'albedo': _spectrum([min(1., s / t) if t else 0.
-                             for s, t in zip(scatter, extinction)]),
-    }
-    if any(scatter) and anisotropy:
-        result['phase'] = {'type': 'hg', 'g': max(-.999, min(.999, anisotropy))}
-    return result
+    albedo = [min(1., s / t) if t else 0. for s, t in zip(scatter, extinction)]
+    return _homogeneous([t / depth for t in extinction], albedo, g)
+
+
+def subsurface_medium(radius, radius_scale, color, anisotropy=0.):
+    """Full-weight OpenPBR 1.1 subsurface slab, van de Hulst approximation.
+
+    The radius is in scene units. RGB mean free paths do not depend on
+    anisotropy. The input color is the observed multiple-scattering albedo.
+    The published fit assumes an index-matched boundary, so changes in
+    surface Fresnel or roughness can change the observed diffuse color.
+    """
+    if not isinstance(radius, (int, float)) or not math.isfinite(radius) or radius <= 0.:
+        raise ValueError('OpenPBR subsurface_radius must be a positive constant.')
+    scale = _rgb(radius_scale, 'subsurface_radius_scale')
+    color = _rgb(color, 'subsurface_color')
+    g = _asymmetry(anisotropy, 'subsurface_scatter_anisotropy')
+    distance = [radius * x for x in scale]
+    if not all(distance):
+        raise ValueError('OpenPBR subsurface_radius_scale requires positive mean free paths.')
+
+    def single_albedo(c):
+        # Rationalize the smaller root of
+        # c = (1 - s) (1 - 0.139 s) / (1 + 1.17 s).
+        # This preserves black and white at the endpoints, even at high
+        # anisotropy where rounding the inverse coefficients is amplified.
+        b = 1.139 + 1.17 * c
+        s = 2. * (1. - c) / (b + math.sqrt(b * b - .556 * (1. - c)))
+        return max(0., min(1., (1. - s * s) / (1. - g * s * s)))
+
+    return _homogeneous([1. / d for d in distance], [single_albedo(c) for c in color], g)

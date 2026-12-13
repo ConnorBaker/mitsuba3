@@ -25,8 +25,9 @@ The [OpenPBR 1.1 subset](src/python/python/ad/bsdfs/openpbr.py) covers RGB
 base, rough diffuse, GGX, F82, opacity, tangent normal maps and zero-depth
 transmission. Map `specular_ior` and `specular_weight` independently.
 Both reflection and refraction use the adjusted IOR. Unit IOR and zero
-weight allow straight-through transmission. Subsurface, dispersion, interference,
-custom tangents and OpenPBR thin walls are unsupported.
+weight allow straight-through transmission. Bulk interiors attach to a
+shape through MaterialX. Dispersion, interference, custom tangents and
+OpenPBR thin walls are unsupported.
 
 Anisotropic base and coat GGX use the OpenPBR widths and [directional
 reflection tables](src/python/python/ad/bsdfs/tables/precompute_openpbr.py).
@@ -75,13 +76,21 @@ requires a positive `luminance_scale` in radiance per nit. Bulk surfaces
 emit outwards with clamped opacity. HDR inputs remain unbounded above.
 Layered emission, displacement and explicit volume shaders require separate handling.
 
-For a solid with positive transmission depth, pass `scene_units_per_meter=1`
+For solids with positive transmission depth or full subsurface weight,
+pass `scene_units_per_meter=1`
 for meter coordinates or `100` for centimeters. Attach the full result to
 a closed, outward-facing shape in a `volpath` scene. Untagged distances use
 centimeters. The [interior](src/python/python/openpbr_volume.py) applies
 constant RGB attenuation and scattering. Its color floor of 0.001 and
 asymmetry limit of 0.999 follow the [Adobe reference](https://github.com/adobe/openpbr-bsdf/blob/c91aad1d1ce1693e803f039d7c92c2965c4eb013/impl/openpbr_volume_utils.h).
 Zero depth keeps the tint on the surface.
+
+`subsurface_model="van_de_hulst"` opts into the [OpenPBR albedo
+fit](https://academysoftwarefoundation.github.io/OpenPBR/#model/basesubstrate/subsurface).
+It assumes an index-matched boundary. Surface IOR and roughness can
+change the observed color. Only uncoated dielectrics with a homogeneous
+interior, unit opacity and positive RGB mean free paths are supported.
+Allow enough volume and transmission bounces to cross both interfaces.
 
 ## Blender closures and tests
 

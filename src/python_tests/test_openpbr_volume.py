@@ -1,4 +1,4 @@
-"""OpenPBR homogeneous transmission through a closed material boundary."""
+"""OpenPBR homogeneous media inside a closed dielectric boundary."""
 
 import math
 
@@ -7,7 +7,7 @@ import pytest
 
 mx = pytest.importorskip('MaterialX')
 from mitsuba.python.materialx import MaterialXError, load_materialx
-from mitsuba.python.openpbr_volume import transmission_medium
+from mitsuba.python.openpbr_volume import subsurface_medium, transmission_medium
 
 
 def _material(depth, color=(.83, .4, .04), scatter=(0., 0., 0.)):
@@ -119,3 +119,123 @@ def test_honey_cuda_boundary(variant_cuda_ad_rgb):
     assert dr.all(si.is_medium_transition())
     assert dr.all(si.target_medium(mi.Vector3f(0., 0., -1.)) != None)
     assert dr.all(si.target_medium(mi.Vector3f(0., 0., 1.)) == None)
+
+
+def _ketchup():
+    # MaterialX Examples/OpenPbr/open_pbr_ketchup, with deliberately
+    # different base color to catch accidental reuse for the interior.
+    doc = mx.createDocument()
+    shader = doc.addNode('open_pbr_surface', 'Ketchup', 'surfaceshader')
+    doc.addMaterialNode('Sauce', shader)
+    shader.setInputValue('subsurface_weight', 1.)
+    shader.setInputValue('base_color', mx.Color3(.7, .5, .3))
+    shader.setInputValue('subsurface_color', mx.Color3(.164, .006, .002))
+    shader.setInputValue('subsurface_radius_scale', mx.Color3(.476, .058, .039))
+    shader.setInputValue('specular_ior', 1.3)
+    return doc, shader
+
+
+def _load_sss(doc, units=1.):
+    return load_materialx(doc, scene_units_per_meter=units, subsurface_model='van_de_hulst')
+
+
+def _observed(albedo, g):
+    s = np.sqrt((1. - albedo) / (1. - g * albedo))
+    return (1. - s) * (1. - .139 * s) / (1. + 1.17 * s)
+
+
+@pytest.mark.parametrize('g', [-1., -.6, 0., .45, 1.])
+def test_subsurface_coefficient_inverse(g):
+    doc, shader = _ketchup()
+    shader.setInputValue('subsurface_scatter_anisotropy', g)
+    props = _load_sss(doc)
+    bsdf, interior = props['bsdf'], props['interior']
+    assert bsdf['transmission_weight'] == bsdf['transmission_color'] == 1.
+    assert bsdf['specular_ior'] == pytest.approx(1.3)
+    sigma_t, sigma_s = _coefficients(interior)
+    np.testing.assert_allclose(1. / sigma_t, [.00476, .00058, .00039], rtol=1e-6)
+    g = max(-.999, min(.999, g))
+    if g:
+        assert interior['phase']['type'] == 'hg'
+        assert interior['phase']['g'] == pytest.approx(g)
+    else:
+        assert 'phase' not in interior
+    np.testing.assert_allclose(_observed(sigma_s / sigma_t, g), [.164, .006, .002],
+                               atol=1e-7)
+
+
+def test_subsurface_units_and_colors():
+    doc, shader = _ketchup()
+    shader.setInputValue('subsurface_radius', 5.)
+    port = shader.getInput('subsurface_radius')
+    port.setUnitType('distance')
+    port.setUnit('millimeter')
+    shader.setInputValue('subsurface_color', mx.Color3(0., .5, 1.))
+    shader.getInput('subsurface_color').setColorSpace('srgb_texture')
+    medium = _load_sss(doc, 100.)['interior']
+    sigma_t, sigma_s = _coefficients(medium)
+    np.testing.assert_allclose(1. / sigma_t, [.238, .029, .0195], rtol=1e-6)
+    np.testing.assert_allclose(_observed(sigma_s / sigma_t, 0.), [0., .21404114, 1.], atol=1e-7)
+    # Preserve exact black and white as the HG asymmetry approaches unity.
+    m = subsurface_medium(1., (1., 1., 1.), (0., .5, 1.), .999)
+    assert _rgb(m['albedo'])[0] == 0.
+    assert _rgb(m['albedo'])[2] == 1.
+
+
+@pytest.mark.parametrize('name,value', [
+    ('subsurface_weight', .9), ('base_metalness', .1), ('transmission_weight', .2),
+    ('geometry_opacity', .7), ('subsurface_radius', 0.),
+    ('subsurface_radius_scale', mx.Color3(1., 0., 1.)),
+])
+def test_subsurface_bounds(name, value):
+    doc, shader = _ketchup()
+    shader.setInputValue(name, value)
+    with pytest.raises(MaterialXError, match=name):
+        _load_sss(doc)
+
+
+def test_subsurface_opt_in_and_uniformity():
+    doc, shader = _ketchup()
+    with pytest.raises(MaterialXError, match='subsurface_weight'):
+        load_materialx(doc, scene_units_per_meter=1.)
+    with pytest.raises(MaterialXError, match='subsurface_model'):
+        load_materialx(doc, subsurface_model='cycles')
+    with pytest.raises(MaterialXError, match='scene_units_per_meter'):
+        _load_sss(doc, None)
+    uv = doc.addNode('texcoord', 'UV', 'vector2')
+    u = doc.addNode('extract', 'U', 'float')
+    u.setConnectedNode('in', uv)
+    u.setInputValue('index', 0, 'integer')
+    shader.removeInput('subsurface_radius_scale')
+    scale = doc.addNode('convert', 'Scale', 'color3')
+    scale.setConnectedNode('in', u)
+    shader.setConnectedNode('subsurface_radius_scale', scale)
+    with pytest.raises(MaterialXError, match='subsurface_radius_scale'):
+        _load_sss(doc)
+
+
+def test_cuda_subsurface_white_furnace(variant_cuda_ad_rgb):
+    """Pure scattering conserves radiance under uniform illumination."""
+    import drjit as dr
+    import mitsuba as mi
+
+    assert dr.backend_v(mi.Float) == dr.JitBackend.CUDA
+    doc, shader = _ketchup()
+    shader.setInputValue('specular_ior', 1.)
+    shader.setInputValue('specular_roughness', 0.)
+    shader.setInputValue('subsurface_radius', 2.)
+    shader.setInputValue('subsurface_radius_scale', mx.Color3(1., .875, .75))
+    shader.setInputValue('subsurface_color', mx.Color3(1., 1., 1.))
+    shader.setInputValue('subsurface_scatter_anisotropy', .3)
+    props = _load_sss(doc, 100.)
+    assert props['interior']['albedo'] == 1.
+    scene = mi.load_dict({
+        'type': 'scene', 'integrator': {'type': 'volpath', 'max_depth': 24},
+        'sphere': {'type': 'sphere', **props},
+        'sky': {'type': 'constant', 'radiance': 1.},
+        'view': {'type': 'perspective', 'fov': 10.,
+                 'to_world': mi.ScalarTransform4f.translate([0., 0., -3.]),
+                 'film': {'type': 'hdrfilm', 'width': 16, 'height': 16}}
+    })
+    image = np.asarray(mi.render(scene, spp=64, seed=917))
+    np.testing.assert_allclose(image[..., :3].mean((0, 1)), 1., atol=.025)
