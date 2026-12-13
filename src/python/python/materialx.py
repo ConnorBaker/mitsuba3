@@ -12,6 +12,7 @@ from functools import lru_cache
 import math
 import operator
 from pathlib import Path
+import re
 
 
 class MaterialXError(ValueError):
@@ -39,6 +40,50 @@ def _validate(doc):
         raise MaterialXError(f"Invalid MaterialX document: {message.strip()}")
 
 
+def _look(doc, name):
+    """Resolve an explicitly selected Look or nested LookGroup."""
+    if name is None:
+        looks = doc.getLooks()
+        if len(looks) != 1:
+            raise MaterialXError(f"Expected one MaterialX look, found {len(looks)}.")
+        return looks[0]
+    visited = set()
+    while group := doc.getLookGroup(name):
+        if name in visited:
+            raise MaterialXError(f"Cyclic MaterialX look group {name!r}.")
+        visited.add(name)
+        members = group.getLooks().replace(',', ' ').split()
+        # The 1.39.4 C++ API exposes 'active'. The Geometry Extensions
+        # document uses 'default' for the fallback when none is active.
+        choice = group.getActiveLook() or group.getAttribute('default')
+        if not choice and len(members) == 1:
+            choice = members[0]
+        if choice not in members:
+            raise MaterialXError(f"Select one declared look in MaterialX group {name!r}.")
+        name = choice
+    selected = doc.getLook(name)
+    if selected is None:
+        raise MaterialXError(f"Expected one MaterialX look for {name!r}, found none.")
+    return selected
+
+
+def _matches_geometry(mx, element, geometry):
+    """Native path and collection predicates shared by assignments and GeomInfo."""
+    if element.hasCollectionString():
+        if element.hasGeom():
+            raise MaterialXError(f"Specify either geom or collection at {element.getNamePath()}.")
+        collection = element.getCollection()
+        if not collection:
+            raise MaterialXError(f"Missing collection at {element.getNamePath()}.")
+        return collection.matchesGeomString(geometry)
+    if not element.hasGeom():
+        return False
+    # GeomElement.getActiveGeom is not exposed by the Python bindings.
+    resolver = element.createStringResolver()
+    paths = resolver.resolve(element.getGeom(), mx.GEOMNAME_TYPE_STRING)
+    return mx.geomStringsMatch(paths, geometry, True)
+
+
 def _material(mx, doc, material, geometry, look):
     materials = doc.getMaterialNodes()
     if geometry is None:
@@ -55,30 +100,29 @@ def _material(mx, doc, material, geometry, look):
         raise MaterialXError("Select a material by name or by geometry, not both.")
     if not isinstance(geometry, str) or not geometry.strip() or ',' in geometry:
         raise MaterialXError("Expected one nonempty MaterialX geometry path.")
-    looks = doc.getLooks()
-    if look is not None:
-        looks = [item for item in looks if item.getNamePath() == look]
-    if len(looks) != 1:
-        raise MaterialXError(f"Expected one MaterialX look for {look!r}, found {len(looks)}.")
-    selected = looks[0]
+    selected = _look(doc, look)
     if selected.getActiveVariantAssigns():
         raise MaterialXError(f"Variant assignments in look {selected.getNamePath()} are unsupported.")
 
-    # getGeometryBindings resolves prefixes, parent paths and collections
-    # across *all* looks. Intersect with the chosen look and its ancestors.
-    active = {a.getNamePath() for a in selected.getActiveMaterialAssigns()}
-    candidates = []
-    for node in materials:
-        bindings = [a for a in mx.getGeometryBindings(node, geometry)
-                    if a.getNamePath() in active]
-        if any(a.getChildren() for a in bindings):
-            raise MaterialXError(f"Unsupported assignment override for {geometry!r}.")
-        if bindings:
-            candidates.append(node)
-    if len(candidates) != 1:
+    # MaterialX.GeomExts: inherit the base, then apply local assignments
+    # in document order. getActiveMaterialAssigns lists descendants first.
+    matches = [a for item in reversed(list(selected.traverseInheritance()))
+               for a in item.getMaterialAssigns() if _matches_geometry(mx, a, geometry)]
+    if not matches or (look is None and len({a.getMaterial() for a in matches}) != 1):
         raise MaterialXError(f"Expected one material binding for {geometry!r} in "
-                             f"{selected.getNamePath()!r}, found {len(candidates)}.")
-    return candidates[0]
+                             f"{selected.getNamePath()!r}, found {len(matches)}. "
+                             "Name the look explicitly to resolve ordered overrides.")
+    binding = matches[-1]
+    # 'exclusive' defaults to true in the spec. The native getter alone
+    # returns false also when the attribute is absent.
+    if len(matches) > 1 and binding.hasAttribute('exclusive') and not binding.getExclusive():
+        raise MaterialXError(f"Nonexclusive layered assignment for {geometry!r} is unsupported.")
+    if binding.getChildren():
+        raise MaterialXError(f"Unsupported assignment override for {geometry!r}.")
+    node = binding.getReferencedMaterial()
+    if node is None or node not in materials:
+        raise MaterialXError(f"Unresolved material binding {binding.getNamePath()!r}.")
+    return node
 
 
 def _shader(source, material, translate, *, geometry=None, look=None):
@@ -296,11 +340,22 @@ def _field(value):
 
 
 class _Graph:
-    def __init__(self, directory, uv_origin):
+    def __init__(self, directory, uv_origin, *, geometry=None, geom_infos=()):
         self.directory = directory
         if uv_origin not in ('lower_left', 'upper_left'):
             raise MaterialXError("uv_origin must be 'lower_left' or 'upper_left'.")
         self.uv_origin = uv_origin
+        self.geometry = geometry
+        self.tokens = {}
+        self.geom_props = {}
+        for info in geom_infos:
+            for items, values in ((info.getTokens(), self.tokens),
+                                  (info.getGeomProps(), self.geom_props)):
+                for item in items:
+                    key = item.getName()
+                    if key in values:
+                        raise MaterialXError(f"Conflicting GeomInfo {key!r} for {geometry!r}.")
+                    values[key] = item
         self.cache = {}
         self.uv_cache = {}
 
@@ -423,13 +478,43 @@ class _Graph:
             result = result @ flip
         return flip @ result
 
+    def _filename(self, port):
+        """Resolve tokens and uniform filename properties for one geometry."""
+        if port.hasInterfaceName():
+            port = port.getInterfaceInput()
+            if port is None:
+                raise MaterialXError("Unresolved image filename interface.")
+        source = port.getConnectedNode()
+        if source:
+            if source.getCategory() != 'geompropvalueuniform' or source.getType() != 'filename':
+                raise MaterialXError(f"Unsupported filename graph at {source.getNamePath()}.")
+            if self.geometry is None:
+                raise MaterialXError("Uniform filename properties require a geometry path.")
+            key = self.value(source, 'geomprop')
+            port = self.geom_props.get(key) or source.getInput('default')
+        if not port or port.getType() != 'filename' or not port.hasValueString():
+            raise MaterialXError("Expected a filename property or an explicit filename default.")
+        if port.getCategory() == 'input' and port.getConnectedNode():
+            raise MaterialXError("Expected a literal MaterialX filename.")
+        # The library resolves file prefixes and interface [tokens].
+        # Supply <tokens> from the same path and collection selection
+        # used for assignments. Element.createStringResolver(geom)
+        # handles direct geometry only in MaterialX 1.39.4.
+        resolver = port.createStringResolver()
+        for name, token in self.tokens.items():
+            resolver.setFilenameSubstitution('<' + name + '>', token.getResolvedValueString())
+        filename = port.getResolvedValueString(resolver)
+        if not filename or re.search(r'<[^<>]+>|\[[\w:]+\]', filename):
+            raise MaterialXError(f"Unresolved MaterialX filename token in {filename!r}.")
+        return Path(filename)
+
     def image(self, node):
         if node.getType() not in ('color3', 'float', 'vector3'):
             raise MaterialXError(f"Unsupported image output at {node.getNamePath()}.")
         file = node.getInput('file')
-        if file is None or not file.hasValueString():
+        if file is None:
             raise MaterialXError(f"Image {node.getNamePath()} needs a single file.")
-        path = Path(file.getResolvedValueString())
+        path = self._filename(file)
         if not path.is_absolute():
             if self.directory is None:
                 raise MaterialXError(f"Relative image {path} requires a source directory.")
@@ -622,13 +707,19 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     convention. Select ``uv_origin='upper_left'`` for geometry loaders that
     already flip V. Select a surface by material name or by a geometry path
     in a single look. Geometry selection resolves material assignments only,
-    including inherited assignments and collections. Multiple matching
-    materials and variants are refused. The caller keeps responsibility for
+    including inherited assignments and collections. Named looks apply
+    ordered overrides. Variants and layered assignments are refused.
+    The caller keeps responsibility for
     geometry, visibility and rendering properties. Documents stay unchanged.
     """
     doc, shader, root = _shader(source, material, translate_standard_surface,
                                 geometry=geometry, look=look)
-    graph = _Graph(Path(directory) if directory is not None else root, uv_origin)
+    infos = []
+    if geometry is not None:
+        mx, _ = _libraries()
+        infos = [i for i in doc.getGeomInfos() if _matches_geometry(mx, i, geometry)]
+    graph = _Graph(Path(directory) if directory is not None else root, uv_origin,
+                   geometry=geometry, geom_infos=infos)
     names = {p.getName() for p in shader.getInputs()}
 
     def value(key):

@@ -52,8 +52,11 @@ scene = mi.load_dict({"type": "scene", "object": shape})
 
 The [converter](src/python/python/materialx.py) validates a private copy
 and resolves images relative to the source or an explicit `directory`. Use
-`geometry="/Body/Trim", look="Day"` in place of `material="Paint"` for
-a unique MaterialX material assignment. This selects the surface only.
+`geometry="/Body/Trim", look="Day"` in place of `material="Paint"`.
+Named looks apply inherited assignments first and the last matching
+assignment wins. Groups use the active or default look. Geometry also
+selects filename tokens and uniform filename properties. Only the surface
+is imported. Variants and nonexclusive stacks require separate handling.
 Primary UVs support affine image placement and procedural fields. The
 native library expands checkerboard, circle, ramp4, range, HSV and color
 adjustment graphs. Secondary UVs and non-affine image maps fail. Choose
