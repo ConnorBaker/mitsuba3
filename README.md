@@ -5,6 +5,8 @@ alt="Mitsuba banner">
 
 # Mitsuba Renderer 3
 
+See [Blender and OpenPBR surfaces](PAIRED_SURFACES.md) for the paired source build.
+
 | Documentation  | Tutorial videos  | Linux             | MacOS             | Windows           |       PyPI        |
 |      :---:     |      :---:       |       :---:       |       :---:       |       :---:       |       :---:       |
 | [![docs][1]][2]| [![vids][9]][10] | [![rgl-ci][3]][4] | [![rgl-ci][5]][6] | [![rgl-ci][7]][8] | [![pypi][11]][12] |
