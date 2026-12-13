@@ -39,7 +39,49 @@ def _validate(doc):
         raise MaterialXError(f"Invalid MaterialX document: {message.strip()}")
 
 
-def _shader(source, material, translate):
+def _material(mx, doc, material, geometry, look):
+    materials = doc.getMaterialNodes()
+    if geometry is None:
+        if look is not None:
+            raise MaterialXError("A MaterialX look requires a geometry path.")
+        if material:
+            materials = [node for node in materials if node.getNamePath() == material]
+        if len(materials) != 1:
+            raise MaterialXError(f"Expected exactly one surface material for {material!r}, "
+                                 f"found {len(materials)}. Select a material by name.")
+        return materials[0]
+
+    if material:
+        raise MaterialXError("Select a material by name or by geometry, not both.")
+    if not isinstance(geometry, str) or not geometry.strip() or ',' in geometry:
+        raise MaterialXError("Expected one nonempty MaterialX geometry path.")
+    looks = doc.getLooks()
+    if look is not None:
+        looks = [item for item in looks if item.getNamePath() == look]
+    if len(looks) != 1:
+        raise MaterialXError(f"Expected one MaterialX look for {look!r}, found {len(looks)}.")
+    selected = looks[0]
+    if selected.getActiveVariantAssigns():
+        raise MaterialXError(f"Variant assignments in look {selected.getNamePath()} are unsupported.")
+
+    # getGeometryBindings resolves prefixes, parent paths and collections
+    # across *all* looks. Intersect with the chosen look and its ancestors.
+    active = {a.getNamePath() for a in selected.getActiveMaterialAssigns()}
+    candidates = []
+    for node in materials:
+        bindings = [a for a in mx.getGeometryBindings(node, geometry)
+                    if a.getNamePath() in active]
+        if any(a.getChildren() for a in bindings):
+            raise MaterialXError(f"Unsupported assignment override for {geometry!r}.")
+        if bindings:
+            candidates.append(node)
+    if len(candidates) != 1:
+        raise MaterialXError(f"Expected one material binding for {geometry!r} in "
+                             f"{selected.getNamePath()!r}, found {len(candidates)}.")
+    return candidates[0]
+
+
+def _shader(source, material, translate, *, geometry=None, look=None):
     mx, library = _libraries()
     if isinstance(source, mx.Document):
         # Standard Surface translation changes graph connections in place.
@@ -52,13 +94,7 @@ def _shader(source, material, translate):
         mx.readFromXmlFile(doc, str(path))
     doc.setDataLibrary(library)
     _validate(doc)
-    materials = doc.getMaterialNodes()
-    if material:
-        materials = [node for node in materials if node.getNamePath() == material]
-    if len(materials) != 1:
-        raise MaterialXError(f"Expected exactly one surface material for {material!r}, "
-                             f"found {len(materials)}. Select a material by name.")
-    selected = materials[0]
+    selected = _material(mx, doc, material, geometry, look)
     for port in selected.getInputs():
         # MaterialX 1.39.4 ships OpenPbr/open_pbr_default.mtlx with an
         # empty displacement port. A connected displacement still changes
@@ -570,7 +606,8 @@ _SURFACE = ('base_weight', 'base_color', 'base_diffuse_roughness', 'base_metalne
             'fuzz_weight', 'fuzz_color', 'fuzz_roughness', 'geometry_opacity')
 
 
-def load_materialx(source, material=None, *, translate_standard_surface=False,
+def load_materialx(source, material=None, *, geometry=None, look=None,
+                   translate_standard_surface=False,
                    layer_model='openpbr', luminance_scale=None, directory=None,
                    uv_origin='lower_left'):
     """Return shape properties for a MaterialX document or file.
@@ -582,9 +619,14 @@ def load_materialx(source, material=None, *, translate_standard_surface=False,
     radiance per nit. Relative files resolve against the source document or
     the optional directory. By default UVs follow the MaterialX lower-left
     convention. Select ``uv_origin='upper_left'`` for geometry loaders that
-    already flip V. Input documents are left untouched.
+    already flip V. Select a surface by material name or by a geometry path
+    in a single look. Geometry selection resolves material assignments only,
+    including inherited assignments and collections. Multiple matching
+    materials and variants are refused. The caller keeps responsibility for
+    geometry, visibility and rendering properties. Documents stay unchanged.
     """
-    doc, shader, root = _shader(source, material, translate_standard_surface)
+    doc, shader, root = _shader(source, material, translate_standard_surface,
+                                geometry=geometry, look=look)
     graph = _Graph(Path(directory) if directory is not None else root, uv_origin)
     names = {p.getName() for p in shader.getInputs()}
 
