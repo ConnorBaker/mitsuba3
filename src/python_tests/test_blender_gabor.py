@@ -202,7 +202,6 @@ def test_gabor_in_path_tracing(variant_cuda_ad_rgb):
                         "frequency": 1.7,
                         "channel": "value",
                         "anisotropy": 0.23,
-                        "normalize": True,
                     },
                 },
             },
