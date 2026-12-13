@@ -21,6 +21,18 @@ Homogeneous medium (:monosp:`homogeneous`)
 
 .. pluginparameters::
 
+ * - emission
+   - |float| or |spectrum|
+   - Optional spatially constant source of radiance per unit distance.
+     The `volpath` and `volpathmis` integrators evaluate its attenuated
+     line integral independently of the scattering sample. In unbounded
+     media each emitting channel needs nonzero extinction.
+
+ * - emission_scale
+   - |float|
+   - Nonnegative multiplier of the emission coefficient (Default 1).
+     The density parameter `scale` only scales extinction.
+
  * - albedo
    - |float|, |spectrum| or |volume|
    - Single-scattering albedo of the medium (Default: 0.75).
@@ -136,6 +148,7 @@ public:
 
     HomogeneousMedium(const Properties &props) : Base(props) {
         m_is_homogeneous = true;
+        Base::configure_emission(props);
         m_albedo = props.get_volume_field<Field>("albedo", 0.75f);
         m_sigmat = props.get_volume_field<Field>("sigma_t", 1.0f);
         if constexpr (is_spectral_v<Spectrum>) {

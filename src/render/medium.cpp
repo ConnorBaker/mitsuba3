@@ -4,6 +4,7 @@
 #include <mitsuba/render/phase.h>
 #include <mitsuba/render/scene.h>
 #include <mitsuba/render/texture.h>
+#include <mitsuba/render/volume.h>
 
 NAMESPACE_BEGIN(mitsuba)
 
@@ -35,6 +36,65 @@ MI_VARIANT Medium<Float, Spectrum>::~Medium() { }
 
 MI_VARIANT void Medium<Float, Spectrum>::traverse(TraversalCallback *cb) {
     cb->put("phase_function", m_phase_function, ParamFlags::Differentiable);
+    if (m_emission) {
+        cb->put("emission", m_emission, ParamFlags::Differentiable);
+        cb->put("emission_scale", m_emission_scale, ParamFlags::NonDifferentiable);
+    }
+}
+
+MI_VARIANT void Medium<Float, Spectrum>::configure_emission(const Properties &props) {
+    if (!props.has_property("emission"))
+        return;
+
+    m_emission_scale = props.get<ScalarFloat>("emission_scale", 1.f);
+    if (!std::isfinite(m_emission_scale) || m_emission_scale < 0.f)
+        Throw("emission_scale must be finite and nonnegative.");
+    if (m_is_homogeneous) {
+        m_emission = props.get_unbounded_surface_field<Field>("emission");
+        if (m_emission->is_spatially_varying())
+            Throw("A homogeneous emitter requires constant emission.");
+    } else {
+        m_emission = props.get_volume_field<Field>("emission");
+    }
+    if constexpr (is_spectral_v<Spectrum>)
+        require_field_spectral_evaluable(m_emission.get(), "emission");
+}
+
+MI_VARIANT typename Medium<Float, Spectrum>::UnpolarizedSpectrum
+Medium<Float, Spectrum>::eval_emission(const MediumInteraction3f &mi, Mask active) const {
+    if (!m_emission)
+        return 0.f;
+    if (m_is_homogeneous) {
+        SurfaceInteraction3f si = dr::zeros<SurfaceInteraction3f>();
+        si.wavelengths = mi.wavelengths;
+        si.time = mi.time;
+        return (m_emission->eval(si, active) * m_emission_scale) & active;
+    }
+    return (m_emission->eval(mi, active) * m_emission_scale) & active;
+}
+
+MI_VARIANT typename Medium<Float, Spectrum>::UnpolarizedSpectrum
+Medium<Float, Spectrum>::segment_emission(const MediumInteraction3f &mi, Float distance,
+                                          Mask active) const {
+    if (!m_emission)
+        return 0.f;
+    auto source = eval_emission(mi, active);
+    auto rate = mi.combined_extinction;
+    if (!m_is_homogeneous) {
+        // The heterogeneous plugin uses one scalar tracking rate for all
+        // channels. Score every potential collision, including null events,
+        // before applying the free-flight or scatter weights. The event
+        // density supplies the transmittance and one factor of the rate.
+        return dr::select(mi.is_valid() && active, source / rate, 0.f);
+    }
+
+    // Exact integral up to the *surface*, even if a nearer scattering
+    // event was sampled. The linear limit handles clear RGB channels.
+    auto tau = dr::select(rate > 0.f, rate * distance, 0.f);
+    auto short_path = distance * (1.f - tau * (.5f - tau * (1.f / 6.f - tau / 24.f)));
+    auto long_path = (1.f - dr::exp(-tau)) / dr::select(rate > 0.f, rate, 1.f);
+    auto length = dr::select(tau < .02f, short_path, long_path);
+    return dr::select(source != 0.f, source * length, 0.f) & active;
 }
 
 MI_VARIANT
@@ -68,10 +128,11 @@ Medium<Float, Spectrum>::sample_interaction(const Ray3f &ray, Float sample,
         DRJIT_MARK_USED(channel);
     }
 
-    Float sampled_t = mint + (-dr::log(1 - sample) / m);
-    Mask valid_mi   = active && (sampled_t <= maxt);
+    Float sampled_t = dr::select(m > 0.f, mint - dr::log(1 - sample) / dr::select(m > 0.f, m, 1.f),
+                                 dr::Infinity<Float>);
+    Mask valid_mi   = active && m > 0.f && (sampled_t <= maxt);
     mei.t           = dr::select(valid_mi, sampled_t, dr::Infinity<Float>);
-    mei.p           = ray(sampled_t);
+    mei.p           = ray(dr::select(valid_mi, sampled_t, 0.f));
     mei.medium      = this;
     mei.mint        = mint;
 
@@ -90,8 +151,9 @@ Medium<Float, Spectrum>::transmittance_eval_pdf(const MediumInteraction3f &mi,
     MI_MASKED_FUNCTION(ProfilerPhase::MediumEvaluate, active);
 
     Float t      = dr::minimum(mi.t, si.t) - mi.mint;
-    UnpolarizedSpectrum tr  = dr::exp(-t * mi.combined_extinction);
-    UnpolarizedSpectrum pdf = dr::select(si.t < mi.t, tr, tr * mi.combined_extinction);
+    UnpolarizedSpectrum tr  = dr::exp(dr::select(mi.combined_extinction != 0.f,
+                                                -t * mi.combined_extinction, 0.f));
+    UnpolarizedSpectrum pdf = dr::select(!mi.is_valid() || si.t < mi.t, tr, tr * mi.combined_extinction);
     return { tr, pdf };
 }
 

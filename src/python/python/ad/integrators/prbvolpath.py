@@ -95,6 +95,8 @@ class PRBVolpathIntegrator(RBIntegrator):
                 # Its contents cannot be inspected as a scalar during tracing.
                 self.nee_handle_homogeneous = True
                 self.handle_null_scattering = True
+            elif medium.has_emission():
+                raise RuntimeError("prbvolpath cannot replay medium emission. Use volpath or volpathmis.")
             elif medium.is_homogeneous():
                 self.nee_handle_homogeneous = True
             else:
@@ -104,8 +106,6 @@ class PRBVolpathIntegrator(RBIntegrator):
         for shape in scene.shapes():
             register_medium(shape.interior_medium())
             register_medium(shape.exterior_medium())
-            if self.nee_handle_homogeneous and self.handle_null_scattering:
-                break
 
     @dr.syntax
     def sample(self,

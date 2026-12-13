@@ -21,6 +21,23 @@ Heterogeneous medium (:monosp:`heterogeneous`)
 
 .. pluginparameters::
 
+ * - emission
+   - |float|, |spectrum| or |volume|
+   - Optional radiance source per unit distance in the extinction domain.
+     The `volpath` and `volpathmis` integrators evaluate it at potential
+     collisions including null events. This requires no emitter list entry.
+
+ * - emission_scale
+   - |float|
+   - Nonnegative multiplier of the emission coefficient (Default 1).
+     Extinction `scale` does not multiply the emission coefficient.
+
+ * - emission_sampling_rate
+   - |float|
+   - Optional lower bound on the scalar tracking rate in emitting media,
+     measured in inverse scene units. A positive value is required with
+     zero extinction. Increasing this lowers variance at extra cost.
+
  * - albedo
    - |float|, |spectrum| or |volume|
    - Single-scattering albedo of the medium (Default: 0.75).
@@ -159,6 +176,7 @@ public:
 
     HeterogeneousMedium(const Properties &props) : Base(props) {
         m_is_homogeneous = false;
+        Base::configure_emission(props);
         m_albedo = props.get_volume_field<Field>("albedo", 0.75f);
         m_sigmat = props.get_volume_field<Field>("sigma_t", 1.0f);
         if constexpr (is_spectral_v<Spectrum>) {
@@ -172,7 +190,12 @@ public:
         if (!std::isfinite(m_majorant_factor) || m_majorant_factor < 1.f)
             Throw("majorant_factor must be finite and at least one.");
 
-        m_max_density = dr::opaque<Float>(m_scale * m_majorant_factor * m_sigmat->max());
+        if (Base::has_emission()) {
+            m_min_rate = props.get<ScalarFloat>("emission_sampling_rate", 0.f);
+            if (!std::isfinite(m_min_rate) || m_min_rate < 0.f)
+                Throw("emission_sampling_rate must be finite and nonnegative.");
+        }
+        update_majorant();
     }
 
     void traverse(TraversalCallback *cb) override {
@@ -183,7 +206,7 @@ public:
     }
 
     void parameters_changed(const std::vector<std::string> &/*keys*/ = {}) override {
-        m_max_density = dr::opaque<Float>(m_scale * m_majorant_factor * m_sigmat->max());
+        update_majorant();
     }
 
     UnpolarizedSpectrum
@@ -225,7 +248,18 @@ public:
 
     MI_DECLARE_CLASS(HeterogeneousMedium)
 private:
+    void update_majorant() {
+        ScalarFloat rate = m_scale * m_majorant_factor * m_sigmat->max();
+        if (Base::has_emission()) {
+            rate = std::max(rate, m_min_rate);
+            if (!(rate > 0.f && std::isfinite(rate)))
+                Throw("Emissive grid requires positive extinction or emission_sampling_rate.");
+        }
+        m_max_density = dr::opaque<Float>(rate);
+    }
+
     ref<Field> m_sigmat, m_albedo;
+    ScalarFloat m_min_rate = 0.f;
     ScalarFloat m_scale, m_majorant_factor;
     Float m_max_density;
 

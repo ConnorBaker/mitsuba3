@@ -11,7 +11,7 @@ NAMESPACE_BEGIN(mitsuba)
 template <typename Float, typename Spectrum>
 class MI_EXPORT_LIB Medium : public JitObject<Medium<Float, Spectrum>> {
 public:
-    MI_IMPORT_TYPES(PhaseFunction, Sampler, Scene, Texture);
+    MI_IMPORT_TYPES(Field, PhaseFunction, Sampler, Scene, Texture);
 
     /// Destructor
     ~Medium();
@@ -88,6 +88,16 @@ public:
     /// Returns whether this medium is homogeneous
     MI_INLINE bool is_homogeneous() const { return m_is_homogeneous; }
 
+    /// Is there a radiance source per unit distance in this medium?
+    MI_INLINE bool has_emission() const { return m_emission.get() != nullptr; }
+
+    /// Local source coefficient, independent of absorption and scattering.
+    UnpolarizedSpectrum eval_emission(const MediumInteraction3f &mi, Mask active) const;
+
+    /// Emission estimator before weighting a sampled free flight.
+    UnpolarizedSpectrum segment_emission(const MediumInteraction3f &mi, Float distance,
+                                         Mask active) const;
+
     /// Returns whether this medium has a spectrally varying extinction
     MI_INLINE bool has_spectral_extinction() const {
         return m_has_spectral_extinction;
@@ -103,14 +113,17 @@ public:
 protected:
     Medium();
     Medium(const Properties &props);
+    void configure_emission(const Properties &props);
 
 protected:
     ref<PhaseFunction> m_phase_function;
+    ref<Field> m_emission;
+    ScalarFloat m_emission_scale = 1.f;
     bool m_sample_emitters;
     bool m_is_homogeneous;
     bool m_has_spectral_extinction;
 
-    MI_DECLARE_TRAVERSE_CB(m_phase_function)
+    MI_DECLARE_TRAVERSE_CB(m_phase_function, m_emission)
 };
 
 MI_EXTERN_CLASS(Medium)
@@ -124,6 +137,9 @@ DRJIT_CALL_TEMPLATE_BEGIN(mitsuba::Medium)
     DRJIT_CALL_GETTER(phase_function)
     DRJIT_CALL_GETTER(use_emitter_sampling)
     DRJIT_CALL_GETTER(is_homogeneous)
+    DRJIT_CALL_GETTER(has_emission)
+    DRJIT_CALL_METHOD(eval_emission)
+    DRJIT_CALL_METHOD(segment_emission)
     DRJIT_CALL_GETTER(has_spectral_extinction)
     DRJIT_CALL_METHOD(get_majorant)
     DRJIT_CALL_METHOD(intersect_aabb)

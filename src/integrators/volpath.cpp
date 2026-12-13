@@ -238,7 +238,12 @@ public:
 
             if (dr::any_or<true>(active_medium)) {
                 mei = medium->sample_interaction(ray, sampler->next_1d(active_medium), channel, active_medium);
-                dr::masked(ray.maxt, active_medium && medium->is_homogeneous() && mei.is_valid()) = mei.t;
+                Mask source = active_medium && medium->has_emission();
+                if (this->hide_emitters())
+                    source &= depth > 0u;
+                Mask homogeneous = active_medium && medium->is_homogeneous();
+                // The analytic emission integral needs the full surface segment.
+                dr::masked(ray.maxt, homogeneous && !source && mei.is_valid()) = mei.t;
                 Mask intersect = needs_intersection && active_medium;
                 if (dr::any_or<true>(intersect))
                     dr::masked(si, intersect) = scene->ray_intersect(
@@ -246,6 +251,17 @@ public:
                 needs_intersection &= !active_medium;
 
                 dr::masked(mei.t, active_medium && (si.t < mei.t)) = dr::Infinity<Float>;
+                source &= homogeneous || mei.is_valid();
+                if (dr::any_or<true>(source)) {
+                    auto emitted = medium->segment_emission(
+                        mei, dr::minimum(si.t, ray.maxt), source);
+                    dr::masked(result, source) += clamp_contribution(
+                        throughput * emitted, depth == 0u);
+                    // On transparent film, visibility comes from attenuation.
+                    // A source in clear air adds light without adding opacity.
+                    if (!m_controls.film_transparent)
+                        valid_ray |= source && dr::any(emitted != 0.f);
+                }
                 if (dr::any_or<true>(is_spectral)) {
                     auto [tr, free_flight_pdf] = medium->transmittance_eval_pdf(mei, si, is_spectral);
                     Float tr_pdf = index_spectrum(free_flight_pdf, channel);

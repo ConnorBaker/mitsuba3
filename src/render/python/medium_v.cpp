@@ -63,6 +63,12 @@ template <typename Ptr, typename Cls> void bind_medium_generic(Cls &cls) {
        .def("is_homogeneous",
             [](Ptr ptr) { return ptr->is_homogeneous(); },
             D(Medium, is_homogeneous))
+       .def("has_emission", [](Ptr ptr) { return ptr->has_emission(); },
+            "Return whether this medium emits radiance along paths.")
+       .def("eval_emission",
+            [](Ptr ptr, const MediumInteraction3f &mi, Mask active) {
+                return ptr->eval_emission(mi, active); },
+            "mi"_a, "active"_a=true, "Evaluate the local radiance source per unit distance.")
        .def("has_spectral_extinction",
             [](Ptr ptr) { return ptr->has_spectral_extinction(); },
             D(Medium, has_spectral_extinction))

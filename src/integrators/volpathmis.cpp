@@ -270,13 +270,26 @@ public:
 
             if (dr::any_or<true>(active_medium)) {
                 mei = medium->sample_interaction(ray, sampler->next_1d(active_medium), channel, active_medium);
-                dr::masked(ray.maxt, active_medium && medium->is_homogeneous() && mei.is_valid()) = mei.t;
+                Mask source = active_medium && medium->has_emission();
+                if (this->hide_emitters())
+                    source &= depth > 0u;
+                Mask homogeneous = active_medium && medium->is_homogeneous();
+                // The analytic emission integral needs the full surface segment.
+                dr::masked(ray.maxt, homogeneous && !source && mei.is_valid()) = mei.t;
                 Mask intersect = needs_intersection && active_medium;
                 if (dr::any_or<true>(intersect))
                     dr::masked(si, intersect) = scene->ray_intersect(
                         ray, +RayFlags::Default, false, ray_mask, intersect);
                 needs_intersection &= !active_medium;
                 dr::masked(mei.t, active_medium && (si.t < mei.t)) = dr::Infinity<Float>;
+                source &= homogeneous || mei.is_valid();
+                if (dr::any_or<true>(source)) {
+                    auto emitted = medium->segment_emission(
+                        mei, dr::minimum(si.t, ray.maxt), source);
+                    dr::masked(result, source) += clamp_contribution(
+                        mis_weight(p_over_f) * emitted, depth == 0u);
+                    valid_ray |= source && dr::any(emitted != 0.f);
+                }
 
                 if (dr::any_or<true>(is_spectral)) {
                     auto [tr, free_flight_pdf] = medium->transmittance_eval_pdf(mei, si, is_spectral);
