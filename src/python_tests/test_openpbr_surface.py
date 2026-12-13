@@ -133,6 +133,29 @@ def test_unsupported_lobe_is_named(variant_cuda_ad_rgb, key):
         mi.load_dict({'type': 'open_pbr_surface', key: 1.0})
 
 
+@pytest.mark.parametrize('r,a', [(.4, .65), (1., .8), (.91, .99), (1., 1.)])
+def test_base_anisotropic_axes(variant_cuda_ad_rgb, r, a):
+    b = mi.load_dict({'type': 'open_pbr_surface', 'base_color': 1.,
+                      'base_metalness': 1., 'specular_roughness': r,
+                      'specular_roughness_anisotropy': a})
+    si, ctx = _interaction(), mi.BSDFContext()
+    si.wi = mi.Vector3f(0., 0., 1.)
+    ax = r**2 * math.sqrt(2. / (1. + (1. - a)**2))
+    ay = max((1. - a) * ax, 1e-4)
+    # Specular reflection, normal incidence, unit Fresnel. Compensation
+    # changes the value but not the sampling density of the visible GGX.
+    _, pdf = b.eval_pdf(ctx, si, si.wi)
+    dr.assert_allclose(pdf, 1. / (4. * math.pi * ax * ay), rtol=2e-5)
+    rng = mi.PCG32(size=128)
+    sample, _ = b.sample(ctx, si, rng.next_float32(),
+                         mi.Point2f(rng.next_float32(), rng.next_float32()), True)
+    valid = sample.pdf > 0.
+    assert dr.any(valid)
+    assert not dr.any(valid & sample.is_delta())
+    dr.assert_allclose(dr.select(valid, sample.sampled_roughness_squared, ax * ay),
+                       ax * ay, rtol=2e-5)
+
+
 def test_no_implicit_spectral_profile(variant_cuda_ad_spectral):
     with pytest.raises((ValueError, RuntimeError), match='RGB'):
         mi.load_dict({'type': 'open_pbr_surface'})

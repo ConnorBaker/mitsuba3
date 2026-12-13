@@ -103,7 +103,7 @@ def modulated_ior(ior, weight):
 
 
 def anisotropic_parameters(roughness, anisotropy):
-    """Reparameterize the existing GGX sampler for OpenPBR's two NDF axes.
+    """Compatibility mapping for the original cycles_tables=False sampler.
 
     The shared lobe applies its numerical floor and saturation to each axis.
     Clamping the ratio avoids an indeterminate 0/0 at maximum anisotropy.
@@ -111,6 +111,20 @@ def anisotropic_parameters(roughness, anisotropy):
     ratio = dr.maximum(1 - anisotropy, 1e-5)
     alpha = dr.square(roughness) * dr.sqrt(2 / (1 + dr.square(ratio)))
     return dr.sqrt(alpha * dr.sqrt(ratio)), (1 - ratio) / 0.9
+
+
+def anisotropic_axes(roughness, anisotropy):
+    """OpenPBR 1.1 microfacet widths along the tangent and bitangent.
+
+    The tangent width may exceed one. Keep the narrow axis at the
+    distribution's numerical floor when the other axis is broad, so a
+    line highlight at full anisotropy cannot collapse to a delta mirror.
+    Both widths still vanish on a perfectly smooth surface.
+    """
+    ratio = 1. - anisotropy
+    tangent = dr.square(roughness) * dr.sqrt(2. / (1. + dr.square(ratio)))
+    bitangent = dr.maximum(ratio * tangent, dr.minimum(tangent, 1e-4))
+    return tangent, bitangent
 
 
 def coated_base_parameters(ior, roughness, coat_ior, coat_roughness, coverage):
@@ -223,8 +237,7 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
                 ior, a.roughness, a.clearcoat_ior, a.clearcoat_roughness, a.clearcoat)
             if self.has_clearcoat_anisotropic:
                 angle = dr.clip(self.clearcoat_anisotropic.eval_1(si, active), 0., 1.)
-                a.clearcoat_roughness, a.clearcoat_anisotropic = anisotropic_parameters(
-                    a.clearcoat_roughness, angle)
+                a.coat_axes = anisotropic_axes(a.clearcoat_roughness, angle)
         a.spec_eta = a.eta = modulated_ior(ior, weight)
         a.spec_ior_level = mi.Float(0.5)
         if self.openpbr_coat:
@@ -241,7 +254,9 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
             # here still has its original sign, before two-sided evaluation.
             a.glass_reflection_color = dr.select(
                 si.wi.z >= 0., a.dielectric_color, mi.UnpolarizedSpectrum(1.))
-        if self.has_anisotropic:
+        if self.has_anisotropic and self.cycles_tables:
+            a.specular_axes = anisotropic_axes(a.roughness, a.anisotropic)
+        elif self.has_anisotropic:
             a.roughness, a.anisotropic = anisotropic_parameters(
                 dr.clip(a.roughness, 0.0, 1.0), dr.clip(a.anisotropic, 0.0, 1.0))
         return a
