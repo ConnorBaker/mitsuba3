@@ -60,6 +60,13 @@ class ADIntegrator(mi.CppADIntegrator):
         return f'{type(self).__name__}[max_depth = {self.max_depth},' \
                f' rr_depth = { self.rr_depth }]'
 
+    def _sensor_sample_kwargs(self, sensor: mi.Sensor) -> dict:
+        """Allow an integrator to request extra initial state for camera rays.
+
+        Keep the documented sample() signature usable by custom integrators.
+        """
+        return {}
+
     def render(self: mi.SamplingIntegrator,
                scene: mi.Scene,
                sensor: Union[int, mi.Sensor] = 0,
@@ -92,12 +99,12 @@ class ADIntegrator(mi.CppADIntegrator):
                 scene=scene,
                 sampler=sampler,
                 ray=ray,
-                medium=sensor.get_medium(),
                 depth=mi.UInt32(0),
                 δL=None,
                 δaovs=None,
                 state_in=None,
-                active=mi.Bool(True)
+                active=mi.Bool(True),
+                **self._sensor_sample_kwargs(sensor)
             )
 
             # Prepare an ImageBlock as specified by the film
@@ -158,8 +165,8 @@ class ADIntegrator(mi.CppADIntegrator):
                     scene=scene,
                     sampler=sampler,
                     ray=ray,
-                    medium=sensor.get_medium(),
-                    active=mi.Bool(True)
+                    active=mi.Bool(True),
+                    **self._sensor_sample_kwargs(sensor)
                 )
 
                 block = film.create_block()
@@ -215,8 +222,8 @@ class ADIntegrator(mi.CppADIntegrator):
                     scene=scene,
                     sampler=sampler,
                     ray=ray,
-                    medium=sensor.get_medium(),
-                    active=mi.Bool(True)
+                    active=mi.Bool(True),
+                    **self._sensor_sample_kwargs(sensor)
                 )
 
                 # Prepare an ImageBlock as specified by the film
@@ -612,11 +619,11 @@ class RBIntegrator(ADIntegrator):
                 scene=scene,
                 sampler=sampler.clone(),
                 ray=ray,
-                medium=sensor.get_medium(),
                 depth=mi.UInt32(0),
                 δL=None,
                 state_in=None,
-                active=mi.Bool(True)
+                active=mi.Bool(True),
+                **self._sensor_sample_kwargs(sensor)
             )
 
             # Launch the Monte Carlo sampling process in forward mode (2)
@@ -625,12 +632,12 @@ class RBIntegrator(ADIntegrator):
                 scene=scene,
                 sampler=sampler,
                 ray=ray,
-                medium=sensor.get_medium(),
                 depth=mi.UInt32(0),
                 δL=None,
                 δaovs=None,
                 state_in=state_out,
-                active=mi.Bool(True)
+                active=mi.Bool(True),
+                **self._sensor_sample_kwargs(sensor)
             )
 
             # Prepare an ImageBlock as specified by the film
@@ -790,12 +797,12 @@ class RBIntegrator(ADIntegrator):
                 scene=scene,
                 sampler=sampler.clone(),
                 ray=ray,
-                medium=sensor.get_medium(),
                 depth=mi.UInt32(0),
                 δL=None,
                 δaovs=None,
                 state_in=None,
-                active=mi.Bool(True)
+                active=mi.Bool(True),
+                **self._sensor_sample_kwargs(sensor)
             )
 
             # Launch Monte Carlo sampling in backward AD mode (2)
@@ -804,12 +811,12 @@ class RBIntegrator(ADIntegrator):
                 scene=scene,
                 sampler=sampler,
                 ray=ray,
-                medium=sensor.get_medium(),
                 depth=mi.UInt32(0),
                 δL=δL,
                 δaovs=δaovs,
                 state_in=state_out,
-                active=mi.Bool(True)
+                active=mi.Bool(True),
+                **self._sensor_sample_kwargs(sensor)
             )
 
             # We don't need any of the outputs here
