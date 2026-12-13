@@ -1,8 +1,9 @@
 """Sampling weights and physical channel responses in spectral variants."""
 
 import drjit as dr
-import mitsuba as mi
 import pytest
+
+import mitsuba as mi
 
 
 def ramp(values, irregular=False):

@@ -4,8 +4,9 @@ import math
 from types import SimpleNamespace
 
 import drjit as dr
-import mitsuba as mi
 import pytest
+
+import mitsuba as mi
 
 
 def film_dict(size=8, offset=4, border=True):

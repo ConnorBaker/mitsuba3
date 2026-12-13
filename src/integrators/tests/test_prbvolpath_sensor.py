@@ -3,8 +3,9 @@
 import math
 
 import drjit as dr
-import mitsuba as mi
 import numpy as np
+
+import mitsuba as mi
 
 
 def _scene():

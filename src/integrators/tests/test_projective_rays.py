@@ -1,8 +1,9 @@
 """Ray attributes on both sides of a sampled visibility boundary."""
 
 import drjit as dr
-import mitsuba as mi
 import pytest
+
+import mitsuba as mi
 
 
 @pytest.mark.parametrize("integrator", ["direct_projective", "prb_projective"])
