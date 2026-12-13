@@ -47,7 +47,7 @@ static void register_typed_plugin(std::string_view name, nb::handle constructor,
 MI_PY_EXPORT(Scene) {
     MI_PY_IMPORT_TYPES(Scene, Integrator, SamplingIntegrator, MonteCarloIntegrator, Sensor)
 
-    auto scene = MI_PY_CLASS(Scene, Object, nb::is_final())
+    auto scene = MI_PY_CLASS(Scene, Object, nb::is_final(), nb::is_weak_referenceable())
         .def(nb::init<const Properties>())
         // 'ray_mask' and the arguments after it are keyword-only so that
         // calls written against the previous positional order raise
