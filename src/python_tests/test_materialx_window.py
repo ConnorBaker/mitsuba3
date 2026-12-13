@@ -36,8 +36,16 @@ def test_smooth_window(ior, scale, expected):
     assert bsdf['type'] == 'thindielectric'
     assert bsdf['ext_ior'] == 1.
     assert bsdf['int_ior'] == pytest.approx(expected)
-    assert bsdf['specular_reflectance']['value'] == pytest.approx([.7, .2, 1.])
-    assert bsdf['specular_transmittance']['value'] == pytest.approx([.1, .8, .5])
+    r = bsdf['specular_reflectance']
+    t = bsdf['specular_transmittance']
+    assert r['specular_color']['value'] == pytest.approx([.7, .2, 1.])
+    assert t['normal_transmittance']['value'] == pytest.approx([.1, .8, .5])
+    assert r['normal_transmittance'] == t['normal_transmittance']
+    assert r['ior'] == t['ior'] == bsdf['int_ior']
+    shader.setInputValue('transmission_color', mx.Color3(1., 1., 1.))
+    plain = load_materialx(doc)['bsdf']
+    assert plain['specular_transmittance'] == {'type': 'rgb', 'value': [1., 1., 1.]}
+    assert plain['specular_reflectance']['value'] == pytest.approx([.7, .2, 1.])
 
 
 @pytest.mark.parametrize('key,value', [
@@ -78,8 +86,9 @@ def test_cuda_window_tint_field(variant_cuda_ad_rgb):
     si.wi = mi.Vector3f(0., 0., 1.)
     for pos in (.15, .5, .9):
         si.uv = mi.Point2f(pos, .5)
-        dr.assert_allclose(bsdf.eval_null(si), mi.Color3f(pos, .5, 1. - pos) * (12. / 13.),
-                           atol=1.e-6)
+        color = mi.Color3f(pos, .5, 1. - pos)
+        expected = color * (.96**2) / (1. - dr.square(.04 * color))
+        dr.assert_allclose(bsdf.eval_null(si), expected, atol=1.e-6)
 
 
 @pytest.mark.parametrize('mu', [1., .6, .1])
@@ -96,11 +105,15 @@ def test_cuda_window_flux(variant_cuda_ad_rgb, mu):
     rp = (1.5 * mu - ct) / (1.5 * mu + ct)
     f = .5 * (rs**2 + rp**2)
     # Sum the actual slab series instead of using the closed form.
-    reflectance = f + sum((1. - f)**2 * f**(2 * i + 1) for i in range(256))
-    transmittance = sum((1. - f)**2 * f**(2 * i) for i in range(256))
-    assert reflectance + transmittance == pytest.approx(1.)
-    reflected = mi.Color3f(.7, .2, 1.) * reflectance
-    transmitted = mi.Color3f(.1, .8, .5) * transmittance
+    reflected, transmitted = [], []
+    for tint, color in zip((.7, .2, 1.), (.1, .8, .5)):
+        a = color**(1. / ct)
+        r = f + sum((1. - f)**2 * f**(2*i+1) * a**(2*i+2) for i in range(256))
+        t = sum((1. - f)**2 * f**(2*i) * a**(2*i+1) for i in range(256))
+        assert r + t < 1.
+        reflected.append(r * tint)
+        transmitted.append(t)
+    reflected, transmitted = mi.Color3f(*reflected), mi.Color3f(*transmitted)
     for side in (-1., 1.):
         si = dr.zeros(mi.SurfaceInteraction3f)
         si.n = mi.Normal3f(0., 0., 1.)
@@ -112,3 +125,23 @@ def test_cuda_window_flux(variant_cuda_ad_rgb, mu):
             sample, weight = bsdf.sample(mi.BSDFContext(), si, u, [.5, .5])
             assert dr.all(sample.sampled_type == +kind)
             dr.assert_allclose(weight * sample.pdf, expected, atol=1.e-6)
+
+
+@pytest.mark.parametrize('ior,mu', [(1., .5), (.7, .2)])
+def test_cuda_matched_and_total_reflection(variant_cuda_ad_rgb, ior, mu):
+    import drjit as dr
+    import mitsuba as mi
+
+    doc, shader = _window()
+    shader.setInputValue('specular_ior', ior)
+    bsdf = mi.load_dict(load_materialx(doc)['bsdf'])
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.wi = mi.Vector3f(math.sqrt(1. - mu**2), 0., mu)
+    sample, weight = bsdf.sample(mi.BSDFContext(), si, .5, [.2, .8])
+    if ior == 1.:
+        expected = dr.square(mi.Color3f(.1, .8, .5))
+        dr.assert_allclose(bsdf.eval_null(si), expected, atol=1.e-6)
+    else:
+        expected = mi.Color3f(.7, .2, 1.)
+        dr.assert_allclose(bsdf.eval_null(si), 0.)
+    dr.assert_allclose(weight * sample.pdf, expected, atol=1.e-6)

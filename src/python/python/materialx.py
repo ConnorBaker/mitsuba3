@@ -832,8 +832,8 @@ def _thin_window(params, value):
 
     Adobe openpbr_lobe_utils.h::openpbr_thin_wall_fresnel and Mitsuba
     thindielectric.cpp use the same 2F/(1+F) sum of internal reflections.
-    Both color controls apply after this sum. Thin walls have no optical
-    interior, so depth, transmission scatter and absorption length are inert.
+    Tinted windows also need the spec's absorption factor on every pass.
+    Thin walls have no optical interior, so depth and scatter are inert.
     """
     import mitsuba as mi
     # The built-in plugin can load in other variants, whereas the
@@ -865,9 +865,14 @@ def _thin_window(params, value):
             raise MaterialXError(f'Nonfinite geometry_thin_walled window tint {key}.')
         return _field(_expression('clip({0}, 0, 1)', lambda c: min(1., max(0., c)), rgb))
 
+    reflection = tint('specular_color')
+    transmission = tint('transmission_color')
+    if transmission != {'type': 'rgb', 'value': [1., 1., 1.]}:
+        transmission = {'type': 'openpbr_window_filter', 'ior': effective,
+                        'normal_transmittance': transmission}
+        reflection = {**transmission, 'specular_color': reflection}
     return {'type': 'thindielectric', 'ext_ior': 1., 'int_ior': effective,
-            'specular_reflectance': tint('specular_color'),
-            'specular_transmittance': tint('transmission_color')}
+            'specular_reflectance': reflection, 'specular_transmittance': transmission}
 
 
 def load_materialx(source, material=None, *, geometry=None, look=None,

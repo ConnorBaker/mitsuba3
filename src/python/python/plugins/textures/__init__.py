@@ -18,6 +18,7 @@ if mi.variant() is not None and not mi.variant().startswith('scalar'):
         'bump',
         'blender_blackbody',
         'blender_layered_emission',
+        'openpbr_window_filter',
         'blender_geometry',
         'blender_image',
         'blender_light_path',
