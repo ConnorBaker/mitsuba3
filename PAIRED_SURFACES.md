@@ -65,10 +65,12 @@ displacement and media need separate handling.
 ## Blender closures and tests
 
 `blender_principled` keeps the older GGX tables by default. Set
-`cycles_tables=True` for Blender 5.3.1 data and side-aware glass. Filtered
-widths with `alpha_x * alpha_y <= 2e-10` produce discrete events. The finite
-GGX evaluator retains Mitsuba's 1e-4 minimum width per axis.
-`open_pbr_surface` enables this by default. Paired Glossy, Metallic, Glass
+`cycles_tables=True` for Blender 5.3.1 data, [per-hit bounds and spatial
+IOR](src/python_tests/test_cycles_principled_inputs.py). Filtered widths
+with `alpha_x * alpha_y <= 2e-10` produce discrete events. Refraction also
+uses the discrete measure for a relative IOR within 1e-4 of one. Finite
+GGX lobes retain Mitsuba's 1e-4 minimum width per axis.
+`open_pbr_surface` uses the tables with constant IOR. Paired Glossy, Metallic, Glass
 and Refraction use separate `blender_*` closures. `blender_thin_glass`
 models an uncoated sheet with oblique absorption and internal reflections.
 Polished indirect crossings require the paired path integrator's ray masks.
