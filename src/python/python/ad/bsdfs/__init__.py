@@ -7,6 +7,7 @@ if mi.variant() is not None and not mi.variant().startswith('scalar'):
     submodules = [
         'common',
         'blender_principled',
+        'blender_reflection',
         'openpbr',
         'refraction',
         'translucent',
