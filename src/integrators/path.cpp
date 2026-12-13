@@ -240,6 +240,7 @@ public:
             // Fill out all information of the interaction
             SurfaceInteraction3f si = scene->compute_surface_interaction(
                 ls.ray, ls.pi, +RayFlags::Default);
+            si.ray_mask = ls.vertex.ray_mask;
 
             // The first scattering vertex is untouched. Null events leave
             // the PDF bound and previous MIS vertex unchanged.

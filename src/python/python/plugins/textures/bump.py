@@ -89,6 +89,9 @@ class Bump(TextureBase):
         it from the height texture's resolution".
     '''
 
+    # Exporters can retain an older UV-only plugin for older renderers.
+    supports_position_offsets = True
+
     def __init__(self, props):
         TextureBase.__init__(self, props)
         # HSR: `get_texture` builds an SRGBReflectanceSpectrum from an `rgb` constant, which
@@ -135,6 +138,10 @@ class Bump(TextureBase):
     def _height_at(self, si, du, dv, active):
         s = mi.SurfaceInteraction3f(si)
         s.uv = mi.Point2f(si.uv.x + du, si.uv.y + dv)
+        # UV-driven images and position-driven fields must see the same
+        # shifted point. Mesh attributes also use this position to recover
+        # the shifted barycentrics on a non-instanced shape.
+        s.p = si.p + si.dp_du * du + si.dp_dv * dv
         return self.height.eval_1(s, active)
 
     def _orthonormals(self, n):

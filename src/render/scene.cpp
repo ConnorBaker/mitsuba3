@@ -719,7 +719,9 @@ Scene<Float, Spectrum>::ray_intersect(const Ray3f &ray, uint32_t ray_flags,
     // SurfaceInteraction. This composition is backend-independent.
     PreliminaryIntersection3f pi = ray_intersect_preliminary(
         ray, coherent, ray_mask, active, reorder, reorder_hint, reorder_hint_bits);
-    return compute_surface_interaction(ray, pi, ray_flags, active);
+    SurfaceInteraction3f si = compute_surface_interaction(ray, pi, ray_flags, active);
+    si.ray_mask = ray_mask;
+    return si;
 }
 
 MI_VARIANT typename Scene<Float, Spectrum>::PreliminaryIntersection3f
@@ -876,6 +878,9 @@ MI_VARIANT Spectrum Scene<Float, Spectrum>::ray_test_tr_limited(
             tr *= null_walk(ray, ray_flags, panes, false, walk, max_null).second;
         return tr;
     }
+    // Retain event bits for shader evaluation. The accelerator still
+    // receives only the hardware visibility bits.
+    UInt32 panes = ray_mask & ~uint32_t(RayMask::Opaque);
     ray_mask &= 0x3fu;
 
     // Without null shapes, this is an ordinary occlusion query. Otherwise,
@@ -905,7 +910,7 @@ MI_VARIANT Spectrum Scene<Float, Spectrum>::ray_test_tr_limited(
     }
 
     if (dr::any_or<true>(unresolved))
-        tr *= null_walk(ray, ray_flags, ray_mask & (uint32_t) RayMask::Null,
+        tr *= null_walk(ray, ray_flags, panes,
                         /* stop_at_surface = */ false, unresolved, max_null).second;
 
     return tr;
@@ -923,7 +928,9 @@ Scene<Float, Spectrum>::ray_intersect_tr(const Ray3f &ray, uint32_t ray_flags,
 
     auto [pi, tr] = null_walk(ray, ray_flags, ray_mask,
                               /* stop_at_surface = */ true, active);
-    return { compute_surface_interaction(ray, pi, ray_flags, active), tr };
+    SurfaceInteraction3f si = compute_surface_interaction(ray, pi, ray_flags, active);
+    si.ray_mask = ray_mask;
+    return { si, tr };
 }
 
 MI_VARIANT std::pair<typename Scene<Float, Spectrum>::PreliminaryIntersection3f, Spectrum>
@@ -985,6 +992,7 @@ Scene<Float, Spectrum>::null_walk(const Ray3f &ray, uint32_t ray_flags,
             // according to 'flags'
             SurfaceInteraction3f si =
                 compute_surface_interaction(ls.ray, ls.pi, flags, ls.active);
+            si.ray_mask = ls.mask;
 
             Spectrum value = si.bsdf()->eval_null(si, ls.active);
             if constexpr (is_polarized_v<Spectrum>)

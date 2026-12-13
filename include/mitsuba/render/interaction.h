@@ -415,6 +415,13 @@ struct SurfaceInteraction : Interaction<Float_, Spectrum_> {
     Point2f instance_prim_uv = Point2f(0.f);
 
     /**
+     * Mask of the ray that reached this interaction. Integrators that
+     * distinguish scattering events provide the RayMask event bits.
+     * Zero means that the event is unknown. Null crossings preserve it.
+     */
+    Index ray_mask = 0;
+
+    /**
      * \brief Lower bound on microfacet roughness imposed by the path so far
      *        ("filter glossy").
      *
@@ -479,6 +486,7 @@ struct SurfaceInteraction : Interaction<Float_, Spectrum_> {
         prim_index      = dr::zeros<Index>(size);
         instance_index  = dr::zeros<Index>(size);
         instance_prim_uv = dr::zeros<Point2f>(size);
+        ray_mask        = dr::zeros<Index>(size);
         min_alpha       = dr::zeros<Float>(size);
         shape           = dr::zeros<ShapePtr>(size);
     }
@@ -813,7 +821,7 @@ struct SurfaceInteraction : Interaction<Float_, Spectrum_> {
     DRJIT_STRUCT(SurfaceInteraction, t, time, wavelengths, p, n, p_err, shape, uv,
                  sh_frame, frame_flipped, dp_du, dp_dv, dn_du, dn_dv,
                  footprint, footprint_scale, wi, prim_index, instance_index,
-                 instance_prim_uv, min_alpha)
+                 instance_prim_uv, ray_mask, min_alpha)
 };
 
 // -----------------------------------------------------------------------------
