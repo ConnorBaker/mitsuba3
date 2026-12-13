@@ -23,19 +23,19 @@ class UVWrapper(TextureBase):
         self.uv = props.get_unbounded_texture('uv', 0.0)
         self.input = props.get_texture('input', 0.0)
 
-    def eval_si(self, si, active):
+    def eval_si(self, si, active=True):
         si = mi.SurfaceInteraction3f(si)
         si.uv = self.uv.eval_3(si, active).xy
         si.uv = mi.Vector2f(si.uv.x, 1.0-si.uv.y) # Blender convention
         return si
 
-    def eval_color3(self, si, active):
+    def eval_color3(self, si, active=True):
         return self.input.eval(self.eval_si(si, active), active)
 
-    def eval_1(self, si, active):
+    def eval_1(self, si, active=True):
         return self.input.eval_1(self.eval_si(si, active), active)
 
-    def eval_3(self, si, active):
+    def eval_3(self, si, active=True):
         return self.input.eval_3(self.eval_si(si, active), active)
 
     def mean(self):
