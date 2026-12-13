@@ -16,3 +16,47 @@ convert_cycles_ggx.py pins the original file by SHA-256. The lookup and
 compensation code in cycles_ggx.py adapts the equations and coordinate
 conventions from Blender 5.3.1 intern/cycles/kernel/closure/bsdf_microfacet.h
 and intern/cycles/kernel/util/lookup_table.h for Dr.Jit.
+
+blender_thin_glass.py adapts the same source file's slab Fresnel,
+oblique absorption, transmission width and mirrored GGX construction to
+Mitsuba's sampling interface. It uses the Blender 5.3.1 Principled thin
+wall convention without thin-film interference or caustic exclusions.
+
+The numerical tables, their generator, kernel/svm/closure.h and
+kernel/util/lookup_table.h use Apache-2.0. The following notice applies
+separately to adaptations of the microfacet and Fresnel routines from
+intern/cycles/kernel/closure/bsdf_microfacet.h and bsdf_util.h, including
+energy compensation in cycles_ggx.py, thin slab behavior in
+blender_thin_glass.py and F82 calculations in blender_reflection.py and
+lobes.py. The Blender source identifies these files as adaptations of
+Open Shading Language.
+
+Copyright 2009-2010 Sony Pictures Imageworks Inc., et al. All Rights Reserved.
+Copyright 2011-2022 Blender Foundation
+
+BSD 3-Clause License
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
