@@ -5,7 +5,19 @@ import mitsuba as mi
 
 
 def test_cuda_intersection(variant_cuda_ad_rgb):
-    assert mi.variant() == 'cuda_ad_rgb'
+    _intersection('cuda_ad_rgb')
+
+
+def test_cuda_spectral_intersection(variant_cuda_ad_spectral):
+    _intersection('cuda_ad_spectral')
+
+
+def test_cuda_polarized_intersection(variant_cuda_ad_spectral_polarized):
+    _intersection('cuda_ad_spectral_polarized')
+
+
+def _intersection(variant):
+    assert mi.variant() == variant
     assert dr.has_backend(dr.JitBackend.CUDA)
     assert dr.backend_v(mi.Float) == dr.JitBackend.CUDA
     scene = mi.load_dict({'type': 'scene', 'shape': {'type': 'sphere'}})

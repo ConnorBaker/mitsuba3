@@ -208,6 +208,11 @@ def test_no_implicit_spectral_profile(variant_cuda_ad_spectral):
         mi.load_dict({'type': 'open_pbr_surface'})
 
 
+def test_no_implicit_polarized_profile(variant_cuda_ad_spectral_polarized):
+    with pytest.raises((ValueError, RuntimeError), match='RGB'):
+        mi.load_dict({'type': 'open_pbr_surface'})
+
+
 def _checkers(lo, hi):
     return {'type': 'checkerboard', 'color0': lo, 'color1': hi}
 
