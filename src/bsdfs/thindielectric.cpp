@@ -172,7 +172,9 @@ public:
         UnpolarizedSpectrum weight;
         Mask selected_r;
         if (likely(has_reflection && has_transmission)) {
-            selected_r = sample1 <= r && active;
+            // A matched interface has zero reflection probability, even
+            // for an exact zero sample from a low-discrepancy sampler.
+            selected_r = (sample1 < r || r == 1.f) && active;
             weight = 1.f;
             bs.pdf = dr::select(selected_r, r, t);
         } else {
