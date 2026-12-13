@@ -141,6 +141,7 @@ def set_variant(*args: str) -> None:
                                 'mitsuba.python.ad.loaders',
                                 'mitsuba.python.ad.bsdfs',
                                 'mitsuba.python.plugins.textures',
+                                'mitsuba.python.plugins.ribboncurve',
                                 'mitsuba.python.plugins.emitters'):
                 _importlib.reload(_importlib.import_module(module_name))
 
