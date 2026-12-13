@@ -82,6 +82,47 @@ class _Displacement:
         return dr.dot(n, offset)
 
 
+class _Undisplaced:
+    """Static Cycles BOTH evaluation in the original mesh chart.
+
+    The instance keeps the actual hit barycentrics while the shader reads
+    a different position. UV offsets still belong to the hit triangle.
+    """
+
+    def __init__(self, props):
+        import numpy as np
+
+        if 'to_world' not in props:
+            raise ValueError('bump: undisplaced shading needs a static object placement')
+        self.matrix = _linear(props, 'to_world')
+        self.normal = np.linalg.inv(self.matrix).T.tolist()
+        self.offset = np.asarray(props.get('to_world').matrix)[:3, 3].tolist()
+
+    def to_world_normal(self, n):
+        return mi.Normal3f(_unit(_direction(self.normal, n)))
+
+    def prepare(self, si, duv_x, duv_y, active):
+        def attribute(key):
+            return mi.Vector3f(si.shape.eval_attribute_3(key, si, active))
+
+        local = attribute('vertex_blender_base_position')
+        n = mi.Normal3f(_unit(attribute('vertex_blender_base_normal')))
+        dp_du = attribute('face_blender_base_dpdu')
+        dp_dv = attribute('face_blender_base_dpdv')
+        dx = dp_du * duv_x.x + dp_dv * duv_x.y
+        dy = dp_du * duv_y.x + dp_dv * duv_y.y
+
+        # svm_node_enter_bump_eval saves full differentials for the gradient.
+        # Position textures see a compact world-space footprint.
+        radius = 0.5 * (dr.norm(_direction(self.matrix, dx)) +
+                        dr.norm(_direction(self.matrix, dy)))
+        original = mi.SurfaceInteraction3f(si)
+        original.p = mi.Point3f(_direction(self.matrix, local) + mi.Vector3f(*self.offset))
+        original.sh_frame = mi.Frame3f(self.to_world_normal(n))
+        original.wi = original.to_local(si.to_world(si.wi))
+        return original, n, dx, dy, radius
+
+
 class Bump(TextureBase):
     '''
     Bump Blender shader node: a height field perturbing the shading normal.
@@ -169,6 +210,7 @@ class Bump(TextureBase):
     # Exporters can retain an older UV-only plugin for older renderers.
     supports_position_offsets = True
     supports_scalar_displacement = True
+    supports_undisplaced_bump = True
 
     def __init__(self, props):
         TextureBase.__init__(self, props)
@@ -188,6 +230,13 @@ class Bump(TextureBase):
         self.normal = props.get_texture('normal', 0.0) if self.has_normal else None
         self.displacement = (_Displacement(props)
                              if 'displacement_space' in props else None)
+        self.base = None
+        if props.get('undisplaced', False):
+            if self.displacement is None:
+                raise ValueError('bump: undisplaced is only supported for scalar displacement')
+            if self.has_normal or self.displacement.normal is not None:
+                raise ValueError('bump: undisplaced expects the original mesh normal')
+            self.base = _Undisplaced(props)
 
         step = float(props.get('uv_step', 0.0))
         if step <= 0.0:
@@ -294,14 +343,21 @@ class Bump(TextureBase):
         dp_dx = ex * radius
         dp_dy = ey * radius
 
-        duv_dx = self._uv_of(dp_du, dp_dv, dp_dx * fw)
-        duv_dy = self._uv_of(dp_du, dp_dv, dp_dy * fw)
+        sample = si
+        sample_dx, sample_dy = dp_dx, dp_dy
+        if self.base is not None:
+            ux = self._uv_of(dp_du, dp_dv, dp_dx)
+            uy = self._uv_of(dp_du, dp_dv, dp_dy)
+            sample, n, dp_dx, dp_dy, r = self.base.prepare(si, ux, uy, active)
+            duv_dx, duv_dy = ux * fw, uy * fw
+            sample_dx, sample_dy = ex * r, ey * r
+        else:
+            duv_dx = self._uv_of(dp_du, dp_dv, dp_dx * fw)
+            duv_dy = self._uv_of(dp_du, dp_dv, dp_dy * fw)
 
-        # FORWARD differences at the offset points -- `h_x - h_c`, not a central difference.
-        h_c = self._height_at(si, 0.0, 0.0, active)
-        # Position fields still have a well-defined footprint at a UV pole.
-        h_x = self._height_at(si, duv_dx.x, duv_dx.y, active, dp_dx * fw)
-        h_y = self._height_at(si, duv_dy.x, duv_dy.y, active, dp_dy * fw)
+        h_c = self._height_at(sample, 0.0, 0.0, active)
+        h_x = self._height_at(sample, duv_dx.x, duv_dx.y, active, sample_dx * fw)
+        h_y = self._height_at(sample, duv_dy.x, duv_dy.y, active, sample_dy * fw)
 
         # `dp_dx` / `dp_dy` enter here UNSCALED by `fw`: Cycles applies the filter width to
         # the texture-coordinate offset (`tex_coord.h`) and, separately, to the first term
@@ -321,7 +377,8 @@ class Bump(TextureBase):
         # unperturbed normal there rather than propagating NaN into the shading frame, where
         # it turns into black pixels that look like a material bug rather than a bad UV.
         perturbed = dr.select(dr.isnan(perturbed.x) | (det == 0.0), n, perturbed)
-        return dr.normalize(strength * perturbed + (1.0 - strength) * n)
+        result = dr.normalize(strength * perturbed + (1.0 - strength) * n)
+        return self.base.to_world_normal(result) if self.base is not None else result
 
     def eval_color3(self, si, active):
         return mi.UnpolarizedSpectrum(self.eval_3(si, active))
