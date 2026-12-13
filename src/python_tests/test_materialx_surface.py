@@ -38,11 +38,19 @@ def test_metal_edge_tint(variant_cuda_ad_rgb):
         shader.setInputValue('specular_weight', weight)
         shader.setInputValue('specular_color', mx.Color3(*tint), 'color3')
         props = load_materialx(doc, 'Paint')
-        value = mi.load_dict(props['bsdf']).eval(ctx, si, wo)
+        bsdf = mi.load_dict(props['bsdf'])
+        # The weight still scales the whole conductor lobe. In 1.1.1
+        # it no longer multiplies F82 a second time. Separating the
+        # two controls here also avoids assuming linear energy compensation.
+        attributes = bsdf.fetch_attributes(si, True)
+        dr.assert_allclose(attributes.metal_tint, mi.Color3f(*tint))
+        dr.assert_allclose(attributes.metal_scale, weight)
+        value = bsdf.eval(ctx, si, wo)
         return np.asarray(value, dtype=float)
 
     tinted = response(1., (.25, 1., .8))
-    np.testing.assert_allclose(response(.2, (.25, 1., .8)), tinted, rtol=1.e-5)
+    weaker = response(.2, (.25, 1., .8))
+    assert np.all((weaker > 0.) & (weaker < tinted))
     assert np.isfinite(tinted).all() and np.all(tinted > 0.)
     assert not np.allclose(response(1., (1., 1., 1.)), tinted)
 
@@ -133,6 +141,8 @@ def test_emission_scale_and_opacity(variant_cuda_ad_rgb):
     assert props['emitter']['radiance']['value'] == [12.5, 6.25, 3.125]
     emitter = mi.load_dict(props['emitter'])
     si = dr.zeros(mi.SurfaceInteraction3f)
+    si.n = mi.Normal3f(0., 0., 1.)
+    si.sh_frame = mi.Frame3f(si.n)
     si.wi = mi.Vector3f(0., 0., 1.)
     dr.assert_allclose(emitter.eval(si), mi.Color3f(12.5, 6.25, 3.125))
     si.wi = -si.wi
