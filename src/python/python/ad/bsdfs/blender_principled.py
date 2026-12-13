@@ -1586,7 +1586,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         attr = self.fetch_attributes(si, active)
         return self._eval_pdf_impl(attr, ctx, si, wo, active)
 
-    def sample(self, ctx, si, sample1, sample2, active):
+    def sample(self, ctx, si, sample1, sample2, active=True):
         attr = self.fetch_attributes(si, active)
         return self._sample_impl(attr, ctx, si, sample1, sample2, active)
 
