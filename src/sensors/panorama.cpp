@@ -175,20 +175,10 @@ public:
         Vector3f direction = dr::select(active, projection.direction, Vector3f(0, 0, 1));
         Point3f origin(0.f);
         if (m_needs_sample_3) {
-            // The aperture is tangent to the chief ray. Cycles uses the
-            // projection of its local +x axis as its first tangent.
-            bool mirror = m_map.model == Model::MirrorBall;
-            Vector3f axis = mirror ? Vector3f(-1, 0, 0) : Vector3f(0, 0, 1);
-            Vector3f u = axis - direction * dr::dot(axis, direction);
-            Float length2 = dr::squared_norm(u);
-            Mask stable = length2 > 1e-12f;
-            u *= dr::rsqrt(dr::select(stable, length2, 1.f));
-            u = dr::select(stable, u, Vector3f(0, 1, 0));
-            Vector3f v = dr::cross(direction, u);
-            if (mirror)
-                v = -v;
-            Point2f p = m_aperture.sample(aperture_sample) * m_radius;
-            origin = Point3f(-p.x() * u + p.y() * v);
+            Vector3f offset = m_map.aperture_offset(
+                direction, aperture_sample, m_aperture.blades,
+                m_aperture.rotation, m_aperture.ratio);
+            origin = Point3f(offset * m_radius);
             direction = dr::normalize(direction * m_focus - Vector3f(origin));
         }
 
