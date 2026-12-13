@@ -98,6 +98,8 @@ def _parse_table(s, stride, who):
     if flat.size == 0 or flat.size % stride != 0:
         raise ValueError(f'{who}: `table` holds {flat.size} floats, which is not a non-zero '
                          f'multiple of {stride}.')
+    if not np.all(np.isfinite(flat)):
+        raise ValueError(f'{who}: nonfinite curve sample.')
     n = flat.size // stride
     if n < 2:
         raise ValueError(f'{who}: `table` needs at least 2 entries to be looked up.')
@@ -110,8 +112,8 @@ class FloatCurve(TextureBase):
     '''
     def __init__(self, props):
         TextureBase.__init__(self, props)
-        self.factor = props.get_texture('factor', 1.0)
-        self.value  = props.get_texture('value')
+        self.factor = props.get_unbounded_texture('factor', 1.0)
+        self.value  = props.get_unbounded_texture('value')
         table = props.get('table', '')
         if not table:
             raise RuntimeError('FloatCurve: `table` (the baked curve, one float per entry) '
@@ -122,20 +124,20 @@ class FloatCurve(TextureBase):
         self.min_x = float(props.get('min_x', 0.0))
         self.max_x = float(props.get('max_x', 1.0))
         self.extrapolate = bool(props.get('extrapolate', True))
-        if self.max_x == self.min_x:
-            raise ValueError('FloatCurve: `max_x` equals `min_x`; the curve has no domain.')
+        if not (np.isfinite(self.min_x) and np.isfinite(self.max_x) and self.max_x > self.min_x):
+            raise ValueError('FloatCurve: `max_x` must exceed `min_x` over a finite domain.')
 
     def traverse(self, cb):
         cb.put('factor', self.factor, +mi.ParamFlags.Differentiable)
         cb.put('value',  self.value,  +mi.ParamFlags.Differentiable)
 
-    def eval_color3(self, si, active):
+    def eval_color3(self, si, active=True):
         return mi.UnpolarizedSpectrum(self.process(si, active))
 
-    def eval_1(self, si, active):
+    def eval_1(self, si, active=True):
         return mi.Float(self.process(si, active))
 
-    def eval_3(self, si, active):
+    def eval_3(self, si, active=True):
         return mi.Color3f(self.process(si, active))
 
     def process(self, si, active):
@@ -166,8 +168,8 @@ class RGBCurve(TextureBase):
     '''
     def __init__(self, props):
         TextureBase.__init__(self, props)
-        self.factor = props.get_texture('factor', 1.0)
-        self.color  = props.get_texture('color')
+        self.factor = props.get_unbounded_texture('factor', 1.0)
+        self.color  = props.get_unbounded_texture('color')
         table = props.get('table', '')
         if not table:
             raise RuntimeError('RGBCurve: `table` (the baked curve, three floats per entry) '
@@ -180,20 +182,22 @@ class RGBCurve(TextureBase):
         self.min_x = float(props.get('min_x', 0.0))
         self.max_x = float(props.get('max_x', 1.0))
         self.extrapolate = bool(props.get('extrapolate', True))
-        if self.max_x == self.min_x:
-            raise ValueError('RGBCurve: `max_x` equals `min_x`; the curve has no domain.')
+        if not (np.isfinite(self.min_x) and np.isfinite(self.max_x) and self.max_x > self.min_x):
+            raise ValueError('RGBCurve: `max_x` must exceed `min_x` over a finite domain.')
 
     def traverse(self, cb):
         cb.put('factor', self.factor, +mi.ParamFlags.Differentiable)
         cb.put('color',  self.color,  +mi.ParamFlags.Differentiable)
 
-    def eval_color3(self, si, active):
+    def eval_color3(self, si, active=True):
         return mi.UnpolarizedSpectrum(self.process(self.color.eval(si, active), si, active))
 
-    def eval_1(self, si, active):
-        return mi.luminance(self.process(mi.Color3f(self.color.eval_1(si, active)), si, active))
+    def eval_1(self, si, active=True):
+        # Each channel sees its own input and its own curve. Cycles applies
+        # the RGB-to-scalar conversion to the result of all three lookups.
+        return mi.luminance(self.eval_3(si, active))
 
-    def eval_3(self, si, active):
+    def eval_3(self, si, active=True):
         return mi.Color3f(self.process(mi.Color3f(self.color.eval_3(si, active)), si, active))
 
     def process(self, color, si, active):

@@ -1,0 +1,75 @@
+# Blender and OpenPBR surfaces
+
+This branch adds Python plugins for unpolarized JIT RGB rendering. The
+examples use the paired source build with CUDA, OptiX and `cuda_ad_rgb`.
+Select the variant before loading a scene. XML files that use these plugins
+also need the Python environment when reloaded. Direct use of the BSDFs
+does not require Blender or MaterialX.
+
+## Load an OpenPBR material
+
+```python
+import mitsuba as mi
+
+mi.set_variant("cuda_ad_rgb")
+paint = mi.load_dict({
+    "type": "open_pbr_surface",
+    "base_color": {"type": "rgb", "value": [0.38, 0.04, 0.02]},
+    "base_metalness": 0.1,
+    "specular_roughness": 0.35,
+    "specular_ior": 1.5,
+})
+```
+
+The [OpenPBR 1.1 subset](src/python/python/ad/bsdfs/openpbr.py) covers RGB
+base, rough diffuse, GGX, F82, opacity, tangent normal maps and zero-depth
+transmission. Use constant IOR. Refractive transmission needs non-unit IOR
+and positive constant specular weight. Choose `layer_model="cycles"` for
+Cycles coat and fuzz attenuation. Subsurface, dispersion, interference,
+custom tangents and OpenPBR thin walls are unsupported.
+
+## Load a MaterialX document
+
+Install the native [MaterialX](https://github.com/AcademySoftwareFoundation/MaterialX)
+Python bindings and standard libraries for the active Python version.
+The tested definitions are from MaterialX 1.39.4 and include the OpenPBR
+1.1 NodeDef. The optional dependency is imported when converting the file.
+
+```python
+from mitsuba.python.materialx import load_materialx
+
+shape = {"type": "sphere"}
+shape.update(load_materialx("paint.mtlx", material="Paint"))
+scene = mi.load_dict({"type": "scene", "object": shape})
+```
+
+The [converter](src/python/python/materialx.py) validates a private copy
+and resolves images relative to the source or an explicit `directory`.
+Primary UVs allow standard affine placement and tiling. Choose
+`uv_origin="upper_left"` if the loader already flips V. Enable the official
+approximate translator with `translate_standard_surface=True`. Emission
+requires a positive `luminance_scale` in radiance per nit. Layered emission,
+displacement and media need separate handling.
+
+## Blender closures and tests
+
+`blender_principled` keeps the older GGX tables by default. Set
+`cycles_tables=True` for Blender 5.3.1 data and side-aware glass.
+`open_pbr_surface` enables this by default. Paired Glossy, Metallic, Glass
+and Refraction use separate `blender_*` closures. `blender_thin_glass`
+models an uncoated sheet with oblique absorption and internal reflections.
+Polished indirect crossings require the paired path integrator's ray masks.
+
+Run the [Python tests](src/python_tests) for `materialx_*`, `openpbr_surface`,
+`mapped_frames`, `cycles_ggx`, `blender_*` and `principled_rough_glass` with
+CUDA. Confirm that the optional MaterialX tests ran.
+
+The [table notices](src/python/python/ad/bsdfs/tables/NOTICE-cycles-ggx.txt)
+distinguish Apache-2.0 lookup data from BSD-3-Clause closure routines. The
+[extractor](src/python/python/ad/bsdfs/tables/convert_cycles_ggx.py) checks
+the original [Blender 5.3.1](https://download.blender.org/source/blender-5.3.1.tar.xz)
+table hash. Existing [Principled](https://github.com/mitsuba-renderer/mitsuba3/pull/1822)
+and [shader node](https://github.com/mitsuba-renderer/mitsuba3/pull/1732)
+ports supply the shared sampling and Field interfaces. The native MaterialX
+translator and standard definitions supply graph semantics without adding
+a second shading runtime.

@@ -595,20 +595,23 @@ class OrenNayarLobe:
         )
 
         def oren_nayar_G(cos_theta):
-            sin_theta = dr.sqrt(1.0 - dr.square(cos_theta))
-            theta = dr.acos(cos_theta)
+            sin_theta = dr.safe_sqrt(1.0 - dr.square(cos_theta))
+            theta = dr.safe_acos(cos_theta)
             G = sin_theta * (theta - 2.0 / 3.0 - sin_theta * cos_theta) + 2.0 / 3.0 * (
                 sin_theta / dr.maximum(cos_theta, 1e-6)
             ) * (1.0 - dr.square(sin_theta) * sin_theta)
             # The tan(theta) term starts to act up at low cos_theta, so fall back to Taylor expansion.
-            G[cos_theta < 1e-6] = (dr.pi / 2.0 - 2.0 / 3.0) - cos_theta
-            return G
+            limit = dr.pi / 2.0 - 2.0 / 3.0 - cos_theta
+            return dr.select(cos_theta < 1e-6, limit, G)
 
         E_i = A * dr.pi + B * oren_nayar_G(cos_theta_i)
         multiscatter_term = Ems * (1.0 - E_i)
 
         t = dr.dot(wi, wo) - cos_theta_o * cos_theta_i
-        t[t > 0.0] /= dr.maximum(cos_theta_o, cos_theta_i) + 1e-8
+        # Cycles uses FLT_MIN on the positive azimuth branch. A larger
+        # offset attenuates the lobe for two nearly tangent directions.
+        denom = dr.maximum(cos_theta_o, cos_theta_i) + 1.17549435e-38
+        t = dr.select(t > 0.0, t / denom, t)
 
         single_scatter = A + B * t
 
