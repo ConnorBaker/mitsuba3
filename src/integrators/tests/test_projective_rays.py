@@ -127,3 +127,39 @@ def test_inactive_indirect_sensor_connection(variants_vec_backends_once_rgb):
     assert not dr.any(active)
     assert dr.allclose(weight, 0)
     assert dr.all(dr.isfinite(uv), axis=None)
+
+
+@pytest.mark.parametrize("integrator", ["direct_projective", "prb_projective"])
+def test_timed_indirect_sensor_connection(variants_vec_backends_once_rgb, integrator):
+    """A Lambertian plane connects to an open row, and skips a closed row."""
+    sensor = mi.load_dict({
+        "type": "perspective",
+        "shutter_open": 0,
+        "shutter_close": 1,
+        "rolling_shutter_type": "top",
+        "rolling_shutter_duration": 0.25,
+    })
+    scene = mi.load_dict({
+        "type": "scene",
+        "plane": {
+            "type": "rectangle",
+            "to_world": mi.ScalarTransform4f().translate([0, 0, 2]).rotate([0, 1, 0], 180),
+            "bsdf": {"type": "diffuse", "reflectance": 1.0},
+        },
+    })
+    ss = dr.zeros(mi.SilhouetteSample3f)
+    ss.p, ss.d, ss.n = [0, 0, 1], [0, 0, -1], [0, 1, 0]
+    ss.time = mi.Float([0.5, 0.95])
+    sampler = mi.load_dict({"type": "independent"})
+    sampler.seed(0, 2)
+    integrator = mi.load_dict({"type": integrator, "max_depth": 2})
+    weight, uv, _, active = integrator.sample_importance(
+        scene, sensor, ss, 2, sampler, dr.zeros(mi.Ray3f).wavelengths, mi.Bool(True)
+    )
+
+    it = dr.zeros(mi.Interaction3f)
+    it.p, it.time = [0, 0, 2], ss.time
+    _, response = sensor.sample_direction(it, mi.Point2f(0))
+    assert dr.all(active == mi.Bool([True, False]))
+    assert dr.allclose(weight, response / dr.pi)
+    assert dr.all(dr.isfinite(uv), axis=None)

@@ -572,7 +572,7 @@ class ProjectiveDetail():
 
             ## Sample a boundary segment
             ss = scene.sample_silhouette(sample, self.discontinuity_flags, active)
-            active &= ss.is_valid()
+            active &= ss.is_valid() & (ss.pdf > 0)
 
             # Sample wavelengths
             wavelength_sample = 0
@@ -594,7 +594,8 @@ class ProjectiveDetail():
             # Local boundary term without the local speed term
             fB = ss.foreshortening
 
-            result = dr.select(active, weight * fS * fB * fE * dr.rcp(ss.pdf), 0)
+            inverse_pdf = dr.rcp(dr.select(active, ss.pdf, 1))
+            result = dr.select(active, weight * fS * fB * fE * inverse_pdf, 0)
 
         # Compute the motion of the boundary segment if this is not a preprocess
         if preprocess:

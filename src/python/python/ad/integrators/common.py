@@ -1178,14 +1178,17 @@ class PSIntegrator(ADIntegrator):
         motion = dr.dot(p, ss.n)
 
         # Compute the derivative
-        derivative = ΔL * motion * dr.rcp(ss.pdf) * J
+        # Invalid silhouettes can have zero density or project through z=0.
+        # Avoid introducing 0 * inf into the graph before the splat mask.
+        inverse_pdf = dr.rcp(dr.select(active, ss.pdf, 1))
+        derivative = ΔL * motion * inverse_pdf * dr.select(active, J, 0)
 
         # Prepare a new imageblock and compute splatting coordinates
         film.prepare(aovs)
         with dr.suspend_grad():
             it = dr.zeros(mi.Interaction3f)
-            it.p = ss.p
-            sensor_ds, _ = sensor.sample_direction(it, mi.Point2f(0))
+            it.p, it.time, it.wavelengths = ss.p, ss.time, wavelengths
+            sensor_ds, _ = sensor.sample_direction(it, mi.Point2f(0), active)
 
         # Particle tracer style imageblock to accumulate primarily visible derivatives
         block = film.create_block(normalize=True)
