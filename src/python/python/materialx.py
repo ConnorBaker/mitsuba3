@@ -19,6 +19,12 @@ class MaterialXError(ValueError):
     """A MaterialX graph cannot be represented by the selected surface model."""
 
 
+# 1.39.5 upgraded the standard library from 1.1 to 1.1.1. Our F82 metal
+# tint already uses specular_color alone, as in the corrected definition.
+# Keep the list explicit so a future interface change remains visible.
+_OPENPBR_VERSIONS = ('1.1', '1.1.1')
+
+
 @lru_cache(maxsize=1)
 def _libraries():
     try:
@@ -29,8 +35,8 @@ def _libraries():
     mx.loadLibraries(mx.getDefaultDataLibraryFolders(),
                      mx.getDefaultDataSearchPath(), library)
     definition = library.getNodeDef("ND_open_pbr_surface_surfaceshader")
-    if definition is None or definition.getVersionString() != '1.1':
-        raise MaterialXError("MaterialX standard libraries with OpenPBR 1.1 are required.")
+    if definition is None or definition.getVersionString() not in _OPENPBR_VERSIONS:
+        raise MaterialXError("MaterialX standard libraries with OpenPBR 1.1 or 1.1.1 are required.")
     return mx, library
 
 
@@ -229,8 +235,8 @@ def _shader(source, material, translate, *, geometry=None, look=None):
         raise MaterialXError(f"Unsupported surface {shader.getCategory()!r}. "
                              "Standard Surface translation requires translate_standard_surface=True.")
     node_def = shader.getNodeDef()
-    if not node_def or node_def.getVersionString() != '1.1':
-        raise MaterialXError("Expected the OpenPBR 1.1 surface definition.")
+    if not node_def or node_def.getVersionString() not in _OPENPBR_VERSIONS:
+        raise MaterialXError("Expected an OpenPBR 1.1 or 1.1.1 surface definition.")
     # Expand only standard library implementations. MaterialX resolves their
     # interfaces, units, geometry properties and nested graphs. The library
     # is shared across calls and must remain read-only.

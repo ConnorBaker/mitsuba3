@@ -43,7 +43,7 @@ def test_wave_edit(variant_cuda_ad_rgb):
                    phase_offset=-.8125)
     params = mi.traverse(field)
     for name, value in [('detail', 2.25), ('distortion', 1.125)]:
-        key, = [key for key in params if key.startswith(name + '.')]
+        key, = [key for key in params.keys() if key.startswith(name + '.')]
         params[key] = value
     params.update()
     expected = [.106811345, .955892026, .936302125, .995010734, .996950746, .972989202]
