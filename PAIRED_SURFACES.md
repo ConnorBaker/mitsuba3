@@ -24,9 +24,16 @@ paint = mi.load_dict({
 The [OpenPBR 1.1 subset](src/python/python/ad/bsdfs/openpbr.py) covers RGB
 base, rough diffuse, GGX, F82, opacity, tangent normal maps and zero-depth
 transmission. Use constant IOR. Refractive transmission needs non-unit IOR
-and positive constant specular weight. Choose `layer_model="cycles"` for
-Cycles coat and fuzz attenuation. Subsurface, dispersion, interference,
+and positive constant specular weight. Subsurface, dispersion, interference,
 custom tangents and OpenPBR thin walls are unsupported.
+
+Choose `layer_model="openpbr_coat"` for the [OpenPBR 1.1 coat
+approximation](https://academysoftwarefoundation.github.io/OpenPBR/#model/coat).
+It supports opaque bases without fuzz, constant coat IOR ≥ 1, anisotropic
+GGX, darkening, two-way tint and substrate roughening. The albedo estimate
+uses Mitsuba's diffuse Fresnel fit and the paired single-scattering GGX
+tables. Choose `layer_model="cycles"` for Cycles coat and fuzz attenuation.
+Active layers require an explicit choice.
 
 ## Load a MaterialX document
 
@@ -66,7 +73,7 @@ and Refraction use separate `blender_*` closures. `blender_thin_glass`
 models an uncoated sheet with oblique absorption and internal reflections.
 Polished indirect crossings require the paired path integrator's ray masks.
 
-Run the [Python tests](src/python_tests) for `materialx_*`, `openpbr_surface`,
+Run the [Python tests](src/python_tests) for `materialx_*`, `openpbr_*`,
 `mapped_frames`, `cycles_ggx`, `blender_*` and `principled_*` with
 CUDA. Confirm that the optional MaterialX tests ran.
 

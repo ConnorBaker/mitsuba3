@@ -59,6 +59,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
     """
 
     supports_cycles_tables = True
+    openpbr_coat = False
+    has_clearcoat_anisotropic = False
 
     def __init__(self, props):
         mi.BSDF.__init__(self, props)
@@ -204,7 +206,10 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Clearcoat lobe
         if self.has_clearcoat:
-            components.append(reflect | F.FrontSide)
+            coat = reflect | F.FrontSide
+            if self.has_clearcoat_anisotropic:
+                coat |= F.Anisotropic
+            components.append(coat)
             self.components_mapping.clearcoat = len(components) - 1
 
         # Specular transmission lobe
@@ -321,6 +326,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             self.clearcoat.eval_1(si, active) if self.has_clearcoat else mi.Float(0.0)
         )
         attr.clearcoat_roughness = self.clearcoat_roughness.eval_1(si, active)
+        attr.clearcoat_anisotropic = 0.
         attr.clearcoat_ior = self.clearcoat_ior.eval_1(si, active)
         attr.clearcoat_tint = self.clearcoat_tint.eval(si, active)
         if self.cycles_tables:
@@ -356,8 +362,11 @@ class BlenderPrincipledBSDF(mi.BSDF):
         attr.table_roughness = dr.safe_sqrt(dr.safe_sqrt(u * v))
         attr.alpha_squared = dr.maximum(u, attr.min_alpha) * dr.maximum(v, attr.min_alpha)
         attr.sharp = attr.alpha_squared <= 2e-10
-        cc = dr.maximum(dr.square(attr.clearcoat_roughness), attr.min_alpha)
-        attr.coat_alpha_squared = dr.square(cc)
+        u, v = microfacet_compute_alphas(attr.clearcoat_roughness,
+                                          attr.clearcoat_anisotropic,
+                                          numerical_floor=0.)
+        attr.coat_table_roughness = dr.safe_sqrt(dr.safe_sqrt(u * v))
+        attr.coat_alpha_squared = dr.maximum(u, attr.min_alpha) * dr.maximum(v, attr.min_alpha)
         attr.sharp_coat = attr.coat_alpha_squared <= 2e-10
 
     @staticmethod
@@ -486,19 +495,20 @@ class BlenderPrincipledBSDF(mi.BSDF):
             )
             if self.cycles_tables:
                 coat = cycles_ggx.schlick(
-                    attr.clearcoat_roughness, cc_wi.z, attr.clearcoat_ior,
+                    attr.coat_table_roughness, cc_wi.z, attr.clearcoat_ior,
                     mi.Spectrum(eta_to_r0(attr.clearcoat_ior)))
                 albedos.clearcoat = dr.select(attr.clearcoat_ior > 1., coat, albedos.clearcoat)
-            attenuation = layering(albedos.clearcoat, weights.clearcoat, attenuation)
-
-            # Clearcoat tint models absorption in the layer
-            cc_cos_theta_i = mi.Frame3f.cos_theta(cc_wi)
-            optical_depth = 1.0 / dr.sqrt(
-                1.0
-                - dr.square(1.0 / attr.clearcoat_ior) * (1 - dr.square(cc_cos_theta_i))
-            )
-            cc_tint = dr.power(attr.clearcoat_tint, optical_depth)
-            attenuation *= dr.lerp(1.0, cc_tint, attr.clearcoat)
+            if self.openpbr_coat:
+                # OpenPBR's coating acts on the fully assembled base.
+                # The outgoing angle is not known at lobe selection time.
+                attr.coat_albedo = self._coat_albedo(attr, cc_wi.z, albedos.clearcoat)
+                albedos.clearcoat = attr.coat_albedo
+            else:
+                attenuation = layering(albedos.clearcoat, weights.clearcoat, attenuation)
+                optical_depth = 1.0 / dr.sqrt(
+                    1.0 - dr.square(1.0 / attr.clearcoat_ior) * (1 - dr.square(cc_wi.z)))
+                cc_tint = dr.power(attr.clearcoat_tint, optical_depth)
+                attenuation *= dr.lerp(1.0, cc_tint, attr.clearcoat)
 
         if self.has_metallic:
             weights.metallic *= attenuation * attr.metal_scale
@@ -715,6 +725,11 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Account for lobe albedos in sampling weights
         for k, v in albedos.items():
             sampling_weights[k] *= dr.mean(albedos[k])
+
+        if self.openpbr_coat:
+            # Use the incoming angle on both crossings for sampling only.
+            # The same direction-independent probabilities enter eval_pdf.
+            self._coat_underlayer(attr, sampling_weights, cc_wi.z, cc_wi.z, sampling=True)
 
         if self.cycles_tables and self.has_transmission:
             # Choose a closure with a direction-independent probability,
@@ -982,6 +997,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         weights, sampling_weights, masks = self._lobe_weights(
             attr, ctx, wi, wh, cc_wi, glass_eta, wi_g, wh_g
         )
+        if self.openpbr_coat:
+            self._coat_underlayer(attr, weights, cc_wi.z, cc_frame.to_local(wo_).z)
 
         # Shading and geometric horizon validity flags
         reflect_geom = is_reflection(si.wi, wo_)
@@ -1099,7 +1116,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 min_alpha=attr.min_alpha,
                 fresnel_mode=MicrofacetFresnel.DIELECTRIC,
                 eta=attr.clearcoat_ior,
-                anisotropic=0.0,
+                anisotropic=attr.clearcoat_anisotropic,
                 correlated_shadow_masking=True,
             )
 
@@ -1354,7 +1371,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Clearcoat reflection sampling
         if self.has_clearcoat:
             cc_wh = MicrofacetLobe.sample_wh(
-                cc_wi, sample2, attr.clearcoat_roughness, min_alpha=attr.min_alpha
+                cc_wi, sample2, attr.clearcoat_roughness, attr.clearcoat_anisotropic,
+                min_alpha=attr.min_alpha
             )
             if self.cycles_tables:
                 cc_wh = dr.select(attr.sharp_coat, mi.Vector3f(0, 0, 1), cc_wh)
@@ -1431,6 +1449,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
                                             is_eval=False, wiz0=null_wi.z)
         if self.cycles_tables:
             same_frame = dr.squared_norm(g_frame.n - cc_frame.n) == 0.
+            if self.openpbr_coat:
+                self._coat_underlayer(attr, weights, cc_wi.z, cc_frame.to_local(bs.wo).z)
             value = self._discrete_sample(bs, value, attr, glass_eta, wi_g, cc_wi,
                                           same_frame, weights, sampling_weights, masks)
 
