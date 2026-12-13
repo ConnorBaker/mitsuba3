@@ -85,6 +85,9 @@ def test_document_relative_textures(variant_cuda_ad_rgb, tmp_path, monkeypatch):
 
 
 def test_emission_scale_and_opacity(variant_cuda_ad_rgb):
+    import drjit as dr
+    import mitsuba as mi
+
     doc, shader = _material()
     shader.setInputValue('emission_luminance', 100.0)
     shader.setInputValue('geometry_opacity', 0.5)
@@ -93,6 +96,55 @@ def test_emission_scale_and_opacity(variant_cuda_ad_rgb):
         load_materialx(doc)
     props = load_materialx(doc, luminance_scale=0.25)
     assert props['emitter']['radiance']['value'] == [12.5, 6.25, 3.125]
+    emitter = mi.load_dict(props['emitter'])
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.wi = mi.Vector3f(0., 0., 1.)
+    dr.assert_allclose(emitter.eval(si), mi.Color3f(12.5, 6.25, 3.125))
+    si.wi = -si.wi
+    dr.assert_allclose(emitter.eval(si), 0.)
+
+
+@pytest.mark.parametrize('key', ['emission_luminance', 'emission_color'])
+def test_negative_emission_constants(variant_cuda_ad_rgb, key):
+    doc, shader = _material()
+    shader.setInputValue('emission_luminance', -1. if key == 'emission_luminance' else 1.)
+    if key == 'emission_color':
+        shader.setInputValue(key, mx.Color3(-.5, 1., .5), 'color3')
+    with pytest.raises(MaterialXError, match=key):
+        load_materialx(doc, luminance_scale=1.)
+
+
+def test_spatial_emission_and_presence(variant_cuda_ad_rgb):
+    import drjit as dr
+    import mitsuba as mi
+
+    doc, shader = _material()
+    uv = doc.addNode('texcoord', 'UV', 'vector2')
+    for index, name in enumerate(('geometry_opacity', 'emission_luminance')):
+        t = doc.addNode('extract', name + '_uv', 'float')
+        t.setConnectedNode('in', uv)
+        t.setInputValue('index', index, 'integer')
+        remap = doc.addNode('multiply', name + '_gain', 'float')
+        remap.setConnectedNode('in1', t)
+        remap.setInputValue('in2', 3.)
+        shift = doc.addNode('subtract', name + '_shift', 'float')
+        shift.setConnectedNode('in1', remap)
+        shift.setInputValue('in2', 1.)
+        shader.setConnectedNode(name, shift)
+    shader.setInputValue('emission_color', mx.Color3(4., 1., .25), 'color3')
+    props = load_materialx(doc, luminance_scale=2.)
+    emitter = mi.load_dict(props['emitter'])
+    bsdf = mi.load_dict(props['bsdf'])
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.n = mi.Normal3f(0., 0., 1.)
+    si.sh_frame = mi.Frame3f(si.n)
+    si.wi = mi.Vector3f(0., 0., 1.)
+    for u, v in ((0., .75), (.5, .75), (.95, .95), (.95, .05)):
+        si.uv = mi.Point2f(u, v)
+        opacity = min(1., max(0., 3. * u - 1.))
+        energy = 2. * opacity * max(0., 3. * v - 1.)
+        dr.assert_allclose(bsdf.fetch_attributes(si, True).alpha, opacity, atol=1e-6)
+        dr.assert_allclose(emitter.eval(si), mi.Color3f(4., 1., .25) * energy, atol=1e-5)
 
 
 def _spatial_indices(category='open_pbr_surface'):

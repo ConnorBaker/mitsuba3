@@ -372,6 +372,16 @@ def _field(value):
     return value
 
 
+def _emissive(name, value):
+    """Keep unbounded HDR values and enforce the OpenPBR lower bound."""
+    if isinstance(value, dict):
+        return _expression(*_BINARY['max'], value, 0.)
+    values = value if isinstance(value, tuple) else (value,)
+    if any(not math.isfinite(v) or v < 0. for v in values):
+        raise MaterialXError(f"OpenPBR {name} must be finite and nonnegative.")
+    return value
+
+
 class _Graph:
     def __init__(self, directory, uv_origin, *, geometry=None, geom_infos=()):
         self.directory = directory
@@ -735,7 +745,9 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     ``layer_model='cycles'`` for Cycles coat/fuzz attenuation. The optional
     Standard Surface translation uses MaterialX's own approximate translation
     graph and is never automatic. Emissive graphs require an explicit scene
-    radiance per nit. Relative files resolve against the source document or
+    radiance per nit. Bulk surfaces emit outwards. Their presence scales
+    emission by the same unit-interval opacity used by the BSDF. Relative
+    files resolve against the source document or
     the optional directory. By default UVs follow the MaterialX lower-left
     convention. Select ``uv_origin='upper_left'`` for geometry loaders that
     already flip V. Select a surface by material name or by a geometry path
@@ -804,14 +816,19 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     elif not isinstance(eta, dict) and (not math.isfinite(eta) or eta <= 0.):
         raise MaterialXError("OpenPBR specular_ior must be finite and positive.")
     result = {'bsdf': params}
-    intensity = value('emission_luminance')
+    intensity = _emissive('emission_luminance', value('emission_luminance'))
     if intensity:
         if layered:
             raise MaterialXError("Directional coat or fuzz attenuation of emission is unsupported.")
         if luminance_scale is None or not math.isfinite(luminance_scale) or luminance_scale <= 0:
             raise MaterialXError("Emissive OpenPBR requires a positive luminance_scale.")
-        emission = value('emission_color')
-        for factor in (intensity, luminance_scale, value('geometry_opacity')):
+        emission = _emissive('emission_color', value('emission_color'))
+        opacity = _expression('clip({0}, 0, 1)', lambda x: min(1., max(0., x)),
+                              value('geometry_opacity'))
+        for factor in (intensity, luminance_scale, opacity):
             emission = _expression(*_BINARY['multiply'], emission, factor)
-        result['emitter'] = {'type': 'area', 'twosided': True, 'radiance': _field(emission)}
+        # Adobe OpenPBR 1.1.1 openpbr_compute_emission() suppresses light
+        # leaving a bulk surface towards the interior. Thin walls, which
+        # would emit on both sides, are refused above.
+        result['emitter'] = {'type': 'area', 'twosided': False, 'radiance': _field(emission)}
     return result
