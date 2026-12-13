@@ -222,6 +222,14 @@ class BlenderPrincipledBSDF(mi.BSDF):
             for i in range(len(components)):
                 components[i] |= F.FrontSide | F.BackSide
 
+        # Packed meshes only construct their UV-aligned tangent frame for
+        # BSDFs that request it. Decoding a map in the arbitrary orthonormal
+        # fallback basis rotates the perturbation and erases UV handedness.
+        for i in range(len(components)):
+            is_coat = self.has_clearcoat and i == self.components_mapping.clearcoat
+            if (self.has_clearcoat_normalmap if is_coat else self.has_normalmap):
+                components[i] |= F.NormalMapped
+
         if self.has_alpha:
             f = F.Null | F.FrontSide | F.BackSide
             components.append(f)
