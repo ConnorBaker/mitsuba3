@@ -49,3 +49,50 @@ def test_reject_invisible_transmission_half_vector(variant_cuda_ad_rgb, side):
     dr.assert_allclose(pdf, 0.)
     value, pdf = bsdf.eval_pdf(ctx, si, -si.wi)
     assert dr.all((dr.min(value) > 0.) & (pdf > 0.))
+
+
+@pytest.mark.parametrize('side,energy', [(1., .9015014), (-1., .4425910)])
+def test_current_energy_scale(variant_cuda_ad_rgb, side, energy):
+    ctx, si = mi.BSDFContext(), _hit(side)
+    plain = _glass(cycles_tables=True)
+    multi = _glass(cycles_tables=True, multiscatter=True)
+    for wo in (si.wi, -si.wi):
+        dr.assert_allclose(multi.eval(ctx, si, wo) * energy,
+                           plain.eval(ctx, si, wo), rtol=5e-6)
+
+
+@pytest.mark.parametrize('side', [-1., 1.])
+def test_clear_rough_glass_furnace(variant_cuda_ad_rgb, side):
+    # Sample the actual closure, including its interleaved lobe choices and
+    # rejected samples. The tables were computed by independent Cycles code.
+    ctx, si = mi.BSDFContext(), _hit(side)
+    multi = _glass(cycles_tables=True, multiscatter=True)
+    rng = mi.PCG32(size=131072, initstate=mi.UInt64(172))
+    u = mi.Point2f(rng.next_float32(), rng.next_float32())
+    bs, weight = multi.sample(ctx, si, rng.next_float32(), u, mi.Bool(True))
+    assert dr.all(dr.isfinite(weight), axis=None)
+    assert dr.all((bs.pdf == 0.) | ((bs.wo.z * side > 0.)
+                  == mi.has_flag(bs.sampled_type, mi.BSDFFlags.GlossyReflection)))
+    dr.assert_allclose(dr.mean(weight.x), 1., atol=.015)
+
+
+def test_colored_glass_does_not_steer_diffuse(variant_cuda_ad_rgb):
+    # The probability of first picking diffuse is independent of the sampled
+    # glass half-vector, even for a saturated tint and inside incidence.
+    ctx, si = mi.BSDFContext(), _hit(-1.)
+    bsdf = _glass(cycles_tables=True, transmission=.5,
+                  base_color={'type': 'rgb', 'value': [.04, .25, .81]})
+    rng = mi.PCG32(size=512, initstate=mi.UInt64(473))
+    u = mi.Point2f(rng.next_float32(), rng.next_float32())
+    for i in range(1, 16):
+        bs, _ = bsdf.sample(ctx, si, mi.Float(i / 16.), u, mi.Bool(True))
+        diffuse = mi.has_flag(bs.sampled_type, mi.BSDFFlags.DiffuseReflection)
+        assert dr.all(diffuse) or not dr.any(diffuse)
+
+
+def test_white_metal_at_normal_incidence(variant_cuda_ad_rgb):
+    bsdf = mi.load_dict({'type': 'blender_principled', 'roughness': 1.,
+                        'metallic': 1., 'base_color': 1., 'cycles_tables': True})
+    ctx, si = mi.BSDFContext(), _hit(1.)
+    # D=1/pi, G=F=1, and 1 - log(2) directional reflectance at alpha=1.
+    dr.assert_allclose(bsdf.eval(ctx, si, si.wi), 1. / (4. * dr.pi * .306853), rtol=5e-6)
