@@ -1,4 +1,4 @@
-"""Extract Blender 5.3.1's Apache-2.0 GGX lookups without resampling them.
+"""Extract Blender 5.3.1's Apache-2.0 GGX and thin-film tables without resampling.
 
 Run with the path to intern/cycles/scene/shader.tables. The source hash
 also pins the Blender version and its endpoint and axis conventions.
@@ -32,6 +32,11 @@ def extract(path):
         if not np.isfinite(data).all():
             raise ValueError(f'Non-finite values in {name}')
         yield name, data
+    table = text.split('table_thin_film_cmf[512][6] = {', 1)[1].split('};', 1)[0]
+    data = np.array(re.findall(r'(-?\d+\.\d+e[+-]\d+)f', table), dtype='<f4').reshape(512, 6)
+    if not np.isfinite(data).all():
+        raise ValueError('Non-finite values in thin_film_cmf')
+    yield 'thin_film_cmf', data
 
 
 if __name__ == '__main__':

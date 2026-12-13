@@ -27,11 +27,15 @@ def prepare():
     _coefficients(mi.variant())
 
 
-def lookup(cosine, roughness):
-    """Bilinear lookup on Cycles' endpoint-inclusive 32 by 32 grid."""
+def lookup(cosine, roughness, *, openpbr=False):
+    """Fetch the volume LTC fit shared by Cycles and OpenPBR.
+
+    Cycles floors roughness and omits weak closures. OpenPBR's fuzz model
+    spans [0, 1], including very small nonzero reflectances at grazing.
+    """
     values = _coefficients(mi.variant())
     u = 31 * dr.clip(cosine, 0.0, 1.0)
-    v = 31 * dr.clip(roughness, 0.001, 1.0)
+    v = 31 * dr.clip(roughness, 0. if openpbr else 0.001, 1.0)
     i = dr.minimum(mi.UInt32(u), 30)
     j = dr.minimum(mi.UInt32(v), 30)
     fx, fy = u - mi.Float(i), v - mi.Float(j)
@@ -45,7 +49,8 @@ def lookup(cosine, roughness):
         return dr.lerp(s, t, fy)
 
     a, b, albedo = (component(i) for i in range(3))
-    valid = (dr.abs(a) >= 1e-5) & (albedo >= 1e-5)
+    valid = ((a > 0.) & (albedo > 0.) if openpbr
+             else (dr.abs(a) >= 1e-5) & (albedo >= 1e-5))
     return (dr.select(valid, a, 1.0), dr.select(valid, b, 0.0),
             dr.select(valid, albedo, 0.0))
 
@@ -56,8 +61,8 @@ def _orientation(wi):
     return dr.select(n > 1e-8, wi.x * inv, 1.0), dr.select(n > 1e-8, wi.y * inv, 0.0)
 
 
-def eval_pdf(wi, wo, roughness):
-    a, b, albedo = lookup(wi.z, roughness)
+def eval_pdf(wi, wo, roughness, *, openpbr=False):
+    a, b, albedo = lookup(wi.z, roughness, openpbr=openpbr)
     c, s = _orientation(wi)
     x, y = c * wo.x + s * wo.y, c * wo.y - s * wo.x
     length2 = dr.square(a * x + b * wo.z) + dr.square(a * y) + dr.square(wo.z)
@@ -66,8 +71,8 @@ def eval_pdf(wi, wo, roughness):
     return albedo * pdf, pdf
 
 
-def sample(wi, roughness, sample2):
-    a, b, _ = lookup(wi.z, roughness)
+def sample(wi, roughness, sample2, *, openpbr=False):
+    a, b, _ = lookup(wi.z, roughness, openpbr=openpbr)
     p = mi.warp.square_to_cosine_hemisphere(sample2)
     x = p.x - p.z * b
     c, s = _orientation(wi)

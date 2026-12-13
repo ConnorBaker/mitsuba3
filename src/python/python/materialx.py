@@ -740,21 +740,168 @@ _SURFACE = ('base_weight', 'base_color', 'base_diffuse_roughness', 'base_metalne
             'fuzz_weight', 'fuzz_color', 'fuzz_roughness', 'geometry_opacity')
 
 
+def _distance_in_meters(shader, name, depth):
+    """Resolve a uniform distance without guessing units inside expressions."""
+    if not isinstance(depth, (int, float)) or not math.isfinite(depth) or depth <= 0.:
+        raise MaterialXError(f'OpenPBR {name} must be a positive constant.')
+    port = shader.getInput(name)
+    unit = None
+    while port:
+        if port.hasInterfaceName():
+            port = port.getInterfaceInput()
+            continue
+        if port.getUnit():
+            if port.getUnitType() != 'distance' or (unit and unit != port.getUnit()):
+                raise MaterialXError(f'OpenPBR {name} needs one distance unit.')
+            unit = port.getUnit()
+        node = port.getConnectedNode()
+        if not node:
+            break
+        key = {'constant': 'value', 'dot': 'in'}.get(node.getCategory())
+        if key is None:
+            raise MaterialXError(f'OpenPBR {name} needs a literal distance '
+                                 'or a constant node with an unambiguous unit.')
+        port = node.getInput(key)
+    # OpenPBR 1.1 Parameter conventions use cm for unspecified distances.
+    # MaterialX supplies the registered conversion to SI for explicit units.
+    if not unit:
+        return depth * .01
+    mx, library = _libraries()
+    try:
+        converter = mx.LinearUnitConverter.create(library.getUnitTypeDef('distance'))
+        return converter.convert(depth, unit, 'meter')
+    except (RuntimeError, ValueError, LookupError) as exc:
+        raise MaterialXError(f'Unsupported {name} unit {unit!r}.') from exc
+
+
+def _apply_transmission_volume(result, shader, value, scene_units_per_meter):
+    depth = value('transmission_depth')
+    if not depth:
+        return
+    if scene_units_per_meter is None:
+        raise MaterialXError('OpenPBR transmission_depth needs scene_units_per_meter '
+                             'and a closed boundary with volumetric transport.')
+    if not value('transmission_weight') or value('base_metalness') == 1.:
+        return
+    if value('geometry_opacity') != 1.:
+        raise MaterialXError('OpenPBR transmission_depth requires geometry_opacity=1 '
+                             'on the entire boundary.')
+    from .openpbr_volume import transmission_medium
+    depth_m = _distance_in_meters(shader, 'transmission_depth', depth)
+    try:
+        medium = transmission_medium(depth_m * scene_units_per_meter,
+                                     value('transmission_color'),
+                                     value('transmission_scatter'),
+                                     value('transmission_scatter_anisotropy'))
+    except ValueError as exc:
+        raise MaterialXError(str(exc)) from exc
+    # At positive depth both interfaces transmit without an extra color
+    # factor. Absorption and scattering happen only along the interior path.
+    result['bsdf']['transmission_color'] = 1.
+    if medium:
+        result['interior'] = medium
+
+
+def _apply_subsurface(result, shader, value, scene_units_per_meter):
+    if scene_units_per_meter is None:
+        raise MaterialXError('OpenPBR subsurface_radius needs scene_units_per_meter '
+                             'and a closed boundary with volumetric transport.')
+    # One homogeneous interior cannot choose a different volume per
+    # scattering event. Refuse mixed slabs and partially open boundaries.
+    for key, expected in [('subsurface_weight', 1.), ('geometry_opacity', 1.),
+                          ('transmission_weight', 0.), ('base_metalness', 0.),
+                          ('coat_weight', 0.), ('fuzz_weight', 0.)]:
+        if value(key) != expected:
+            raise MaterialXError(f'OpenPBR bulk subsurface requires {key}={expected:g}.')
+    from .openpbr_volume import subsurface_medium
+    radius_m = _distance_in_meters(shader, 'subsurface_radius', value('subsurface_radius'))
+    try:
+        result['interior'] = subsurface_medium(
+            radius_m * scene_units_per_meter, value('subsurface_radius_scale'),
+            value('subsurface_color'), value('subsurface_scatter_anisotropy'))
+    except ValueError as exc:
+        raise MaterialXError(str(exc)) from exc
+    # The existing GGX dielectric handles the two directions of travel,
+    # including Fresnel, IOR modulation and internal reflection. There is
+    # no additional diffuse BSDF or transmission tint at either crossing.
+    result['bsdf'].update(transmission_weight=1., transmission_color=1.)
+
+
+def _thin_window(params, value):
+    """Lower the smooth OpenPBR window directly to Mitsuba's thin dielectric.
+
+    Adobe openpbr_lobe_utils.h::openpbr_thin_wall_fresnel and Mitsuba
+    thindielectric.cpp use the same 2F/(1+F) sum of internal reflections.
+    Tinted windows also need the spec's absorption factor on every pass.
+    Thin walls have no optical interior, so depth and scatter are inert.
+    """
+    import mitsuba as mi
+    # The built-in plugin can load in other variants, whereas the
+    # MaterialX color controls here have only been defined in linear RGB.
+    if getattr(mi, 'is_spectral', False) or getattr(mi, 'is_polarized', False):
+        raise MaterialXError('OpenPBR thin windows require unpolarized RGB.')
+    for key, expected in (('transmission_weight', 1.), ('specular_roughness', 0.),
+                          ('base_metalness', 0.), ('subsurface_weight', 0.),
+                          ('geometry_opacity', 1.)):
+        if value(key) != expected:
+            raise MaterialXError(f'geometry_thin_walled windows require {key}={expected}.')
+    if 'geometry_normalmap' in params or 'geometry_coat_normalmap' in params:
+        raise MaterialXError('geometry_thin_walled windows require unmapped normals.')
+    eta = params.get('specular_ior', 1.5)
+    weight = params.get('specular_weight', 1.)
+    if (isinstance(eta, dict) or isinstance(weight, dict)
+            or not math.isfinite(weight) or weight < 0.):
+        raise MaterialXError('geometry_thin_walled windows require a constant specular_ior '
+                             'and nonnegative constant specular_weight.')
+
+    # openpbr_apply_specular_weight_to_ior, external medium = air at 1.
+    amplitude = math.sqrt(min(.9999, ((eta - 1.) / (eta + 1.))**2 * weight))
+    absolute = (1. + amplitude) / (1. - amplitude)
+    effective = 1. / absolute if eta < 1. else absolute
+
+    def tint(key):
+        rgb = value(key)
+        if isinstance(rgb, tuple) and not all(math.isfinite(c) for c in rgb):
+            raise MaterialXError(f'Nonfinite geometry_thin_walled window tint {key}.')
+        return _field(_expression('clip({0}, 0, 1)', lambda c: min(1., max(0., c)), rgb))
+
+    reflection = tint('specular_color')
+    transmission = tint('transmission_color')
+    if transmission != {'type': 'rgb', 'value': [1., 1., 1.]}:
+        transmission = {'type': 'openpbr_window_filter', 'ior': effective,
+                        'normal_transmittance': transmission}
+        reflection = {**transmission, 'specular_color': reflection}
+    return {'type': 'thindielectric', 'ext_ior': 1., 'int_ior': effective,
+            'specular_reflectance': reflection, 'specular_transmittance': transmission}
+
+
 def load_materialx(source, material=None, *, geometry=None, look=None,
                    translate_standard_surface=False,
                    layer_model='openpbr', luminance_scale=None, directory=None,
-                   uv_origin='lower_left'):
+                   uv_origin='lower_left', scene_units_per_meter=None,
+                   subsurface_model=None):
     """Return shape properties for a MaterialX document or file.
 
     The default accepts the paired OpenPBR RGB surface subset. Select
-    ``layer_model='openpbr_coat'`` for albedo-scaled opaque coats, or
-    ``layer_model='cycles'`` for Cycles coat/fuzz attenuation. The optional
+    ``layer_model='openpbr_coat'`` for albedo-scaled opaque coat and fuzz, or
+    ``layer_model='cycles'`` for Cycles coat/fuzz attenuation. Emission below
+    unmapped fuzz or a Cycles coat is view dependent. Meshes from Blender
+    supply a smooth-normal attribute. Standalone shapes use face normals.
+    Native OpenPBR coat and mapped normals still reject emission. Smooth
+    uncoated, fully transmitting thin sheets use Mitsuba thindielectric
+    with straight-through null transmission and no interior. The optional
     Standard Surface translation uses MaterialX's own approximate translation
     graph and is never automatic. Emissive graphs require an explicit scene
-    radiance per nit. Bulk surfaces emit outwards. Their presence scales
+    radiance per nit. Bulk surfaces emit outwards, thin sheets emit on
+    both sides. Their presence scales
     emission by the same unit-interval opacity used by the BSDF. Relative
-    files resolve against the source document or
-    the optional directory. By default UVs follow the MaterialX lower-left
+    files resolve against the source document or the optional directory.
+    For full-weight bulk subsurface scattering explicitly select
+    ``subsurface_model='van_de_hulst'``. For either bulk interior
+    set ``scene_units_per_meter`` and
+    attach the entire returned dictionary to a closed, outward-facing
+    shape in a volpath scene. Untagged OpenPBR distances are centimeters.
+    By default UVs follow the MaterialX lower-left
     convention. Select ``uv_origin='upper_left'`` for geometry loaders that
     already flip V. Select a surface by material name or by a geometry path
     in a single look. Geometry selection resolves material assignments only,
@@ -763,6 +910,10 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     The caller keeps responsibility for
     geometry, visibility and rendering properties. Documents stay unchanged.
     """
+    if scene_units_per_meter is not None and (
+            not isinstance(scene_units_per_meter, (int, float)) or
+            not math.isfinite(scene_units_per_meter) or scene_units_per_meter <= 0.):
+        raise MaterialXError('scene_units_per_meter must be finite and positive.')
     doc, shader, root = _shader(source, material, translate_standard_surface,
                                 geometry=geometry, look=look)
     infos = []
@@ -778,8 +929,15 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
 
     if layer_model not in ('openpbr', 'openpbr_coat', 'cycles'):
         raise MaterialXError("layer_model must be 'openpbr', 'openpbr_coat' or 'cycles'.")
-    for key in ('subsurface_weight', 'thin_film_weight', 'geometry_thin_walled',
-                'transmission_dispersion_scale', 'transmission_depth'):
+    if subsurface_model not in (None, 'van_de_hulst'):
+        raise MaterialXError("subsurface_model must be None or 'van_de_hulst'.")
+    subsurface = value('subsurface_weight')
+    thin = value('geometry_thin_walled')
+    if not isinstance(thin, bool):
+        raise MaterialXError('geometry_thin_walled must be a constant boolean.')
+    if subsurface and not thin and subsurface_model is None:
+        raise MaterialXError("Active 'subsurface_weight' requires subsurface_model='van_de_hulst'.")
+    for key in ('thin_film_weight', 'transmission_dispersion_scale'):
         if value(key):
             raise MaterialXError(f"Unsupported active OpenPBR input {key!r}.")
     for key in ('geometry_tangent', 'geometry_coat_tangent'):
@@ -787,14 +945,16 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
             raise MaterialXError(f"Unsupported OpenPBR direction input {key!r}.")
     coat, fuzz = value('coat_weight'), value('fuzz_weight')
     layered = coat or fuzz
-    if fuzz and layer_model != 'cycles':
-        raise MaterialXError("Fuzz requires explicit layer_model='cycles'.")
-    if coat and layer_model == 'openpbr':
-        raise MaterialXError("Coat requires layer_model='openpbr_coat' or 'cycles'.")
-    params = {'type': 'open_pbr_surface'}
-    if coat and layer_model == 'openpbr_coat':
+    if thin and layered:
+        raise MaterialXError('geometry_thin_walled requires uncoated sheets without fuzz.')
+    if layered and layer_model == 'openpbr':
+        layer = 'Fuzz' if fuzz else 'Coat'
+        raise MaterialXError(f"{layer} requires layer_model='openpbr_coat' or 'cycles'.")
+    if layered and layer_model == 'openpbr_coat':
         if value('transmission_weight'):
             raise MaterialXError("openpbr_coat requires an opaque substrate.")
+    params = {'type': 'open_pbr_surface'}
+    if coat and layer_model == 'openpbr_coat':
         coat_ior = value('coat_ior')
         if not isinstance(coat_ior, (int, float)) or not math.isfinite(coat_ior) or coat_ior < 1.:
             raise MaterialXError("openpbr_coat requires a constant coat_ior >= 1.")
@@ -822,10 +982,24 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     elif not isinstance(eta, dict) and (not math.isfinite(eta) or eta <= 0.):
         raise MaterialXError("OpenPBR specular_ior must be finite and positive.")
     result = {'bsdf': params}
+    if thin and value('transmission_weight'):
+        result['bsdf'] = _thin_window(params, value)
+    elif thin:
+        # Radius and radius_scale have no effect for an infinitesimal sheet.
+        params['geometry_thin_walled'] = True
+        if subsurface:
+            for key in ('subsurface_weight', 'subsurface_color', 'subsurface_scatter_anisotropy'):
+                params[key] = _field(value(key))
+    elif subsurface:
+        _apply_subsurface(result, shader, value, scene_units_per_meter)
+    else:
+        _apply_transmission_volume(result, shader, value, scene_units_per_meter)
     intensity = _emissive('emission_luminance', value('emission_luminance'))
     if intensity:
-        if layered:
-            raise MaterialXError("Directional coat or fuzz attenuation of emission is unsupported.")
+        if layered and ((coat and layer_model != 'cycles')
+                        or 'geometry_normalmap' in params or 'geometry_coat_normalmap' in params):
+            raise MaterialXError("Directional attenuation of emission through native OpenPBR "
+                                 "coat or mapped layer normals is unsupported.")
         if luminance_scale is None or not math.isfinite(luminance_scale) or luminance_scale <= 0:
             raise MaterialXError("Emissive OpenPBR requires a positive luminance_scale.")
         emission = _emissive('emission_color', value('emission_color'))
@@ -834,7 +1008,21 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
         for factor in (intensity, luminance_scale, opacity):
             emission = _expression(*_BINARY['multiply'], emission, factor)
         # Adobe OpenPBR 1.1.1 openpbr_compute_emission() suppresses light
-        # leaving a bulk surface towards the interior. Thin walls, which
-        # would emit on both sides, are refused above.
-        result['emitter'] = {'type': 'area', 'twosided': False, 'radiance': _field(emission)}
+        # leaving a bulk surface towards the interior. Sheets emit on both sides.
+        radiance = _field(emission)
+        if layered:
+            radiance = {'type': 'blender_layered_emission', 'radiance': radiance}
+            if coat:
+                radiance.update(clearcoat=params['coat_weight'],
+                                clearcoat_roughness=params.get('coat_roughness', 0.),
+                                clearcoat_ior=params.get('coat_ior', 1.6),
+                                clearcoat_tint=params.get('coat_color', 1.))
+            if fuzz:
+                radiance.update(sheen=params['fuzz_weight'],
+                                sheen_roughness=params.get('fuzz_roughness', .5))
+                if layer_model == 'openpbr_coat':
+                    radiance['openpbr_fuzz'] = True
+                else:
+                    radiance['sheen_tint'] = params.get('fuzz_color', 1.)
+        result['emitter'] = {'type': 'area', 'twosided': thin, 'radiance': radiance}
     return result

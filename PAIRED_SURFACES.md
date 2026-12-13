@@ -25,8 +25,10 @@ The [OpenPBR 1.1 subset](src/python/python/ad/bsdfs/openpbr.py) covers RGB
 base, rough diffuse, GGX, F82, opacity, tangent normal maps and zero-depth
 transmission. Map `specular_ior` and `specular_weight` independently.
 Both reflection and refraction use the adjusted IOR. Unit IOR and zero
-weight allow straight-through transmission. Subsurface, dispersion, interference,
-custom tangents and OpenPBR thin walls are unsupported.
+weight allow straight-through transmission. Bulk interiors attach to a
+shape through MaterialX. Uncoated thin sheets support diffuse scattering
+and two-sided emission. OpenPBR thin glass, dispersion, interference
+and custom tangents are unsupported.
 
 Anisotropic base and coat GGX use the OpenPBR widths and [directional
 reflection tables](src/python/python/ad/bsdfs/tables/precompute_openpbr.py).
@@ -35,10 +37,13 @@ Schlick layer budget still use an isotropic estimate.
 
 Choose `layer_model="openpbr_coat"` for the [OpenPBR 1.1 coat
 approximation](https://academysoftwarefoundation.github.io/OpenPBR/#model/coat).
-It supports opaque bases without fuzz, constant coat IOR ≥ 1, anisotropic
+It supports opaque bases, constant coat IOR ≥ 1, anisotropic
 GGX, darkening, two-way tint and substrate roughening. The albedo estimate
 uses Mitsuba's diffuse Fresnel fit and the paired single-scattering GGX
-tables. Choose `layer_model="cycles"` for Cycles coat and fuzz attenuation.
+tables. [Fuzz](https://academysoftwarefoundation.github.io/OpenPBR/#model/fuzz)
+uses the shared volume LTC fit. Only coverage and angular reflectance dim
+the substrate. Coat coverage blends the base and coat normals for fuzz.
+Choose `layer_model="cycles"` for Cycles coat and fuzz attenuation.
 Active layers require an explicit choice.
 
 ## Load a MaterialX document
@@ -61,8 +66,8 @@ and resolves images relative to the source or an explicit `directory`. Use
 `geometry="/Body/Trim", look="Day"` in place of `material="Paint"`.
 Named looks apply inherited assignments first and the last matching
 assignment wins. Groups use the active or default look. Geometry also
-selects filename tokens and uniform filename properties. Only the surface
-is imported. Variants and nonexclusive stacks require separate handling.
+selects filename tokens and uniform filename properties. Variants and
+nonexclusive stacks require separate handling.
 Primary UVs support affine image placement and procedural fields. The
 native library expands checkerboard, circle, ramp4, range, HSV and color
 adjustment graphs. Secondary UVs and non-affine image maps fail. Choose
@@ -70,7 +75,23 @@ adjustment graphs. Secondary UVs and non-affine image maps fail. Choose
 approximate translator with `translate_standard_surface=True`. Emission
 requires a positive `luminance_scale` in radiance per nit. Bulk surfaces
 emit outwards with clamped opacity. HDR inputs remain unbounded above.
-Layered emission, displacement and media need separate handling.
+Layered emission, displacement and explicit volume shaders require separate handling.
+
+For solids with positive transmission depth or full subsurface weight,
+pass `scene_units_per_meter=1`
+for meter coordinates or `100` for centimeters. Attach the full result to
+a closed, outward-facing shape in a `volpath` scene. Untagged distances use
+centimeters. The [interior](src/python/python/openpbr_volume.py) applies
+constant RGB attenuation and scattering. Its color floor of 0.001 and
+asymmetry limit of 0.999 follow the [Adobe reference](https://github.com/adobe/openpbr-bsdf/blob/c91aad1d1ce1693e803f039d7c92c2965c4eb013/impl/openpbr_volume_utils.h).
+Zero depth keeps the tint on the surface.
+
+`subsurface_model="van_de_hulst"` opts into the [OpenPBR albedo
+fit](https://academysoftwarefoundation.github.io/OpenPBR/#model/basesubstrate/subsurface).
+It assumes an index-matched boundary. Surface IOR and roughness can
+change the observed color. Only uncoated dielectrics with a homogeneous
+interior, unit opacity and positive RGB mean free paths are supported.
+Allow enough volume and transmission bounces to cross both interfaces.
 
 ## Blender closures and tests
 
@@ -80,10 +101,15 @@ IOR](src/python_tests/test_cycles_principled_inputs.py). Filtered widths
 with `alpha_x * alpha_y <= 2e-10` produce discrete events. Refraction also
 uses the discrete measure for a relative IOR within 1e-4 of one. Finite
 GGX lobes retain Mitsuba's 1e-4 minimum width per axis.
-`open_pbr_surface` uses the tables with constant IOR. Paired Glossy, Metallic, Glass
+`open_pbr_surface` uses the tables with constant or spatial IOR. Paired Glossy, Metallic, Glass
 and Refraction use separate `blender_*` closures. `blender_thin_glass`
 models an uncoated sheet with oblique absorption and internal reflections.
 Polished indirect crossings require the paired path integrator's ray masks.
+
+For diffuse sheets, use `thin_subsurface` and `thin_subsurface_anisotropy`
+with `blender_principled`, or `geometry_thin_walled=True`, `subsurface_weight`,
+`subsurface_color` and `subsurface_scatter_anisotropy` with OpenPBR.
+Positive anisotropy favors transmission. Neither sheet needs a medium.
 
 Pass a [bump Field](src/python/python/plugins/textures/bump.py) as
 `bump_reference` to reproduce **Bump Only** on `blender_principled`. Set

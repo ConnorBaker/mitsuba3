@@ -14,7 +14,7 @@ import drjit as dr
 import mitsuba as mi
 
 from .common import *
-from . import cycles_ggx, microfiber
+from . import cycles_ggx, cycles_layers, cycles_thin_film, microfiber
 from .lobes import *
 
 
@@ -43,6 +43,11 @@ class BlenderPrincipledBSDF(mi.BSDF):
         - sheen (Texture): The sheen texture
         - sheen_tint (Texture): The sheen tint texture
         - sheen_roughness (Texture): The sheen roughness texture
+        - thin_subsurface (Texture): Thin-wall diffuse scattering weight
+        - thin_subsurface_anisotropy (Texture): Forward/backward scattering bias
+        - thin_film_thickness (Texture): Cycles dielectric film thickness in nm
+        - thin_film_ior (Texture): Absolute film index of refraction
+        - thin_film_xyz_to_rgb (str): Nine comma-separated XYZ D65 matrix entries, row major
         - spec_ior_level (Texture): The specular IOR level texture to adjust specularity. 0.0 removes all reflections, 1.0 doubles the reflections.
         - spec_tint (Texture): The specular tint texture
         - metallic (Texture): The metallic texture
@@ -64,7 +69,10 @@ class BlenderPrincipledBSDF(mi.BSDF):
     supports_cycles_tables = True
     supports_ior_fields = True
     supports_bump_reference = True
+    supports_thin_subsurface = True
+    supports_dielectric_film = True
     openpbr_coat = False
+    openpbr_fuzz = False
     has_clearcoat_anisotropic = False
 
     def __init__(self, props):
@@ -102,9 +110,19 @@ class BlenderPrincipledBSDF(mi.BSDF):
         self.anisotropic_rot = props.get_texture("anisotropic_rot", 0.0)
         self.has_transmission = is_active(props, "transmission")
         self.transmission = props.get_texture("transmission", 0.0)
+        self.has_thin_subsurface = is_active(props, "thin_subsurface")
+        if self.has_thin_subsurface:
+            if not self.cycles_tables or self.has_transmission:
+                raise ValueError('thin_subsurface requires cycles_tables and no bulk transmission.')
+            self.thin_subsurface = props.get_texture('thin_subsurface')
+            self.thin_subsurface_anisotropy = props.get_unbounded_texture(
+                'thin_subsurface_anisotropy', 0.)
+            self.thin_subsurface_color = (
+                color('thin_subsurface_color') if 'thin_subsurface_color' in props else None)
         self.has_sheen = is_active(props, "sheen")
         self.sheen = props.get_texture("sheen", 0.0)
-        self.has_sheen_tint = is_active(props, "sheen_tint")
+        # Explicit black is a valid tint, including literal scalar zero.
+        self.has_sheen_tint = "sheen_tint" in props
         # HSR: Blender's `Sheen Tint` default is WHITE, and the neutral value of a TINT is 1,
         # not 0. Defaulting it to 0 makes an absent property delete the lobe the caller just
         # asked for by setting `sheen` -- a silent fallback, and the same trap `spec_tint`
@@ -116,6 +134,14 @@ class BlenderPrincipledBSDF(mi.BSDF):
         self.spec_tint = color("spec_tint", 1.0 if self.cycles_tables else 0.0)
         self.has_metallic = is_active(props, "metallic")
         self.metallic = props.get_texture("metallic", 0.0)
+        self.has_thin_film = "thin_film_thickness" in props
+        if self.has_thin_film:
+            if (not self.cycles_tables or not mi.is_rgb or mi.is_polarized or
+                    self.has_metallic or self.has_transmission or self.has_thin_subsurface):
+                raise ValueError('Thin film requires a Cycles RGB opaque dielectric.')
+            self.film_thickness = props.get_unbounded_texture('thin_film_thickness')
+            self.film_ior = props.get_unbounded_texture('thin_film_ior', 1.33)
+            self.film_table = cycles_thin_film.prepare(props)
 
         self.has_clearcoat = is_active(props, "clearcoat")
         self.clearcoat = props.get_texture("clearcoat", 0.0)
@@ -185,6 +211,15 @@ class BlenderPrincipledBSDF(mi.BSDF):
         cb.put("sheen_tint", self.sheen_tint, F.Differentiable)
         cb.put("sheen_roughness", self.sheen_roughness, F.Differentiable)
         cb.put("transmission", self.transmission, F.Differentiable)
+        if self.has_thin_film:
+            cb.put('thin_film_thickness', self.film_thickness, F.Differentiable)
+            cb.put('thin_film_ior', self.film_ior, F.Differentiable)
+        if self.has_thin_subsurface:
+            cb.put('thin_subsurface', self.thin_subsurface, F.Differentiable)
+            cb.put('thin_subsurface_anisotropy', self.thin_subsurface_anisotropy,
+                   F.Differentiable)
+            if self.thin_subsurface_color is not None:
+                cb.put('thin_subsurface_color', self.thin_subsurface_color, F.Differentiable)
         cb.put("normalmap", self.normalmap, F.Differentiable)
         if self.bump_reference is not None:
             cb.put("bump_reference", self.bump_reference, F.Differentiable)
@@ -192,6 +227,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         cb.put("alpha", self.alpha, F.Differentiable)
 
     def parameters_changed(self, keys):
+        if self.has_thin_film and any(k in keys for k in ('metallic', 'transmission')):
+            raise ValueError('Thin film requires a Cycles RGB opaque dielectric.')
         # Update the self.has_* attributes based on keys
         for k in keys:
             name = f"has_{k}"
@@ -219,6 +256,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Diffuse reflection lobe
         components.append(F.DiffuseReflection | F.FrontSide)
         self.components_mapping.diffuse = len(components) - 1
+        if self.has_thin_subsurface:
+            components.append(F.DiffuseTransmission | F.FrontSide | F.BackSide)
+            self.components_mapping.thin_transmit = len(components) - 1
 
         # Clearcoat lobe
         if self.has_clearcoat:
@@ -255,7 +295,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # wrapped in `twosided` here: `shader_setup_from_ray` flips `sd->N`/`sd->Ng` on
         # EVERY backfacing hit, so all of its closures shade on interior hits too. The
         # impls reproduce that with the unconditional mirror; the flags must agree.
-        if self.two_sided or self.has_transmission:
+        if self.two_sided or self.has_transmission or self.has_thin_subsurface:
             for i in range(len(components)):
                 components[i] |= F.FrontSide | F.BackSide
 
@@ -295,6 +335,10 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # below identical to what it was.
         attr.min_alpha = si.min_alpha
         attr.specular_axes = attr.coat_axes = None
+        attr.thin_film = None
+        if self.has_thin_film:
+            attr.thin_film = (self.film_thickness.eval_1(si, active),
+                              self.film_ior.eval_1(si, active), self.film_table)
         attr.diffuse_roughness = self.diffuse_roughness.eval_1(si, active)
         attr.diffuse = 1.0
         attr.base_color = self.base_color.eval(si, active)
@@ -307,6 +351,14 @@ class BlenderPrincipledBSDF(mi.BSDF):
             attr.metal_color = dr.minimum(attr.base_color, 1.)
         else:
             attr.metal_color = attr.base_color
+        if self.has_thin_subsurface:
+            # Cycles uses clamped Base Color. OpenPBR supplies a separate
+            # subsurface color, independent of base_weight and base_color.
+            attr.thin_color = (attr.metal_color if self.thin_subsurface_color is None else
+                               dr.clip(self.thin_subsurface_color.eval(si, active), 0., 1.))
+            attr.thin_weight = dr.clip(self.thin_subsurface.eval_1(si, active), 0., 1.)
+            g = self.thin_subsurface_anisotropy.eval_1(si, active)
+            attr.thin_forward = dr.clip(.5 * (1. + g), 0., 1.)
         attr.metal_scale = 1.0
         attr.glass_tint = dr.sqrt(dr.maximum(attr.metal_color, 0.0)) if self.has_transmission else None
         attr.sheen = self.sheen.eval_1(si, active) if self.has_sheen else mi.Float(0.0)
@@ -397,6 +449,21 @@ class BlenderPrincipledBSDF(mi.BSDF):
         )
         return attr
 
+    def _sheen_frame(self, si, attr, base, coat):
+        """Blend the two closure normals before any glossy corrections.
+
+        Cycles 5.3.1 principled_bsdf_emission and OpenPBR 1.1 Fuzz use
+        the coat's coverage, independently of its reflected energy. The
+        shader graph defaults an unconnected Coat Normal to Geometry.Normal,
+        including a preceding automatic bump from displacement.
+        """
+        if not (self.cycles_tables and self.has_sheen and self.has_clearcoat and
+                (self.has_normalmap or self.has_clearcoat_normalmap)):
+            return base
+        normal = dr.lerp(mi.Vector3f(base.n), mi.Vector3f(coat.n),
+                         dr.clip(attr.clearcoat, 0., 1.))
+        return tangent_frame(normal, si.to_local(si.dp_du))
+
     @staticmethod
     def _classify_microfacets(attr):
         # Cycles kernel/closure/bsdf_microfacet.h::alpha_is_almost_specular.
@@ -450,6 +517,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         glass_eta: mi.Float,
         wi_g: mi.Vector3f,
         wh_g: mi.Vector3f,
+        sheen_wi: mi.Vector3f,
     ) -> Tuple[dotdict, dotdict, dotdict]:
         """
         Calculate lobe weights, sampling weights and masks.
@@ -462,6 +530,14 @@ class BlenderPrincipledBSDF(mi.BSDF):
         """
         weights = dotdict()
         weights.diffuse = mi.UnpolarizedSpectrum(attr.diffuse)
+        if self.has_thin_subsurface:
+            # Cycles 5.3 bsdf_thin_subsurface_setup and OpenPBR 1.1
+            # Thin-walled case. Infinitesimal sheets have no path length.
+            weights.diffuse *= 1. - attr.thin_weight
+            weights.thin_reflect = mi.UnpolarizedSpectrum(
+                attr.thin_weight * (1. - attr.thin_forward))
+            weights.thin_transmit = mi.UnpolarizedSpectrum(
+                attr.thin_weight * attr.thin_forward)
         # HSR: the tint belongs on the WEIGHT, not on the albedo estimate. It used to be
         # applied to `albedos.sheen` alone -- so it governed the layering budget and, through
         # it, the lobe's sampling weight, while `_eval_pdf_impl` added the sheen value
@@ -538,37 +614,50 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Ensure attenuation factor is in [0, 1]
         sanitize = lambda x: dr.select(dr.isfinite(x), dr.clip(x, 0, 1), 0)
         layering = lambda albedo, weight, attenuation: sanitize(
-            attenuation * (1.0 - dr.max(albedo * weight / attenuation))
+            attenuation * (1.0 - dr.max(albedo * weight /
+                                          dr.select(attenuation > 0., attenuation, 1.)))
         )
 
         # Sheen lobe
         if self.has_sheen:
-            albedos.sheen = mi.UnpolarizedSpectrum(
-                microfiber.lookup(sh_wi.z, attr.sheen_roughness)[2])
-            attenuation = layering(albedos.sheen, weights.sheen, attenuation)
+            energy = microfiber.lookup(sheen_wi.z, attr.sheen_roughness,
+                                       openpbr=self.openpbr_fuzz)[2]
+            albedos.sheen = mi.UnpolarizedSpectrum(energy)
+            if self.openpbr_fuzz:
+                # OpenPBR 1.1, Fuzz. Tint colors the reflected lobe only.
+                # Even completely black fuzz reduces substrate illumination.
+                attenuation = 1. - attr.sheen * energy
+            elif self.cycles_tables:
+                attenuation = cycles_layers.sheen_transmission(
+                    attr.sheen, attr.sheen_tint, energy)
+            else:
+                attenuation = layering(albedos.sheen, weights.sheen, attenuation)
 
         # Clearcoat lobe
         if self.has_clearcoat:
             weights.clearcoat *= attenuation
-            albedos.clearcoat = microfacet_estimate_albedo(
-                MicrofacetFresnel.DIELECTRIC,
-                cc_wi,
-                attr.clearcoat_roughness,
-                r0=None,
-                eta=attr.clearcoat_ior,
-                reflection=True,
-                transmission=False,
-            )
             if self.cycles_tables:
-                coat = cycles_ggx.schlick(
-                    attr.coat_table_roughness, cc_wi.z, attr.clearcoat_ior,
-                    mi.Spectrum(eta_to_r0(attr.clearcoat_ior)))
-                albedos.clearcoat = dr.select(attr.clearcoat_ior > 1., coat, albedos.clearcoat)
+                albedos.clearcoat = cycles_layers.coat_albedo(
+                    attr.coat_table_roughness, cc_wi.z, attr.clearcoat_ior)
+            else:
+                albedos.clearcoat = microfacet_estimate_albedo(
+                    MicrofacetFresnel.DIELECTRIC,
+                    cc_wi,
+                    attr.clearcoat_roughness,
+                    r0=None,
+                    eta=attr.clearcoat_ior,
+                    reflection=True,
+                    transmission=False,
+                )
             if self.openpbr_coat:
                 # OpenPBR's coating acts on the fully assembled base.
                 # The outgoing angle is not known at lobe selection time.
                 attr.coat_albedo = self._coat_albedo(attr, cc_wi, albedos.clearcoat)
                 albedos.clearcoat = attr.coat_albedo
+            elif self.cycles_tables:
+                attenuation *= cycles_layers.coat_transmission(
+                    attr.clearcoat, attr.clearcoat_tint, attr.clearcoat_ior, cc_wi.z,
+                    albedos.clearcoat)
             else:
                 attenuation = layering(albedos.clearcoat, weights.clearcoat, attenuation)
                 optical_depth = 1.0 / dr.sqrt(
@@ -650,7 +739,11 @@ class BlenderPrincipledBSDF(mi.BSDF):
             spec_r0, spec_eta = self._specular_parameters(attr)
 
             weights.specular *= attenuation
-            weights.specular[spec_eta == 1.0] = mi.UnpolarizedSpectrum(0.0)
+            no_interface = spec_eta == 1.
+            if self.has_thin_film:
+                # Even an index-matched substrate can carry a reflective film.
+                no_interface &= attr.thin_film[0] <= cycles_thin_film.CUTOFF
+            weights.specular[no_interface] = mi.UnpolarizedSpectrum(0.0)
 
             if self.cycles_tables:
                 albedos.specular = cycles_ggx.schlick(r, mu, spec_eta, spec_r0)
@@ -665,6 +758,11 @@ class BlenderPrincipledBSDF(mi.BSDF):
                     transmission=False,
                 )
             albedos.specular[attr.spec_ior_level == 0.0] = 0.0
+            if self.has_thin_film:
+                # Cycles uses the smooth directional response for layering
+                # when there is no roughness-aware thin-film lookup.
+                albedos.specular = cycles_thin_film.dielectric(
+                    mu, spec_eta, spec_r0, attr.thin_film, albedos.specular)
             # HSR: THE SPECULAR LOBE'S SINGLE-SCATTERING LOSS, SPENT THE WAY CYCLES SPENDS IT.
             #
             # `microfacet_estimate_albedo` returns the roughness-aware FRESNEL reflectance,
@@ -736,14 +834,27 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 # while the BLACK-base control showed the full +2.48% at roughness 0.8, because
                 # with `base_color` 0 there is no substrate for the boost to be stolen back by.
                 # A control that only works on one of the two arms is the tell.
-                albedos.specular *= _S * energy
-                attenuation = layering(albedos.specular, weights.specular, attenuation)
-                weights.specular *= _S
+                darkening = _S * energy
             else:
                 # Plain GGX: Cycles sets neither term, so the substrate is attenuated by the
                 # full Fresnel reflectance while the lobe delivers only `reflectance * E`.
                 # The difference is LOST, and that loss is what the enum exists to switch off.
-                attenuation = layering(albedos.specular, weights.specular, attenuation)
+                darkening = 1.
+
+            effective_albedo = albedos.specular * darkening
+            if self.cycles_tables:
+                # closure_layer_albedo() takes the maximum of the Fresnel
+                # albedo alone. The closure weight includes the (colored)
+                # multiscatter darkening and the remaining layer budget.
+                # Reducing their product instead leaks the strongest tint
+                # into all three channels, even under a neutral substrate.
+                spent = weights.specular * darkening * dr.max(albedos.specular)
+                attenuation = dr.minimum(dr.maximum(attenuation - spent, 0.), attenuation)
+            else:
+                attenuation = layering(effective_albedo, weights.specular, attenuation)
+            albedos.specular = effective_albedo
+            if self.multiscatter:
+                weights.specular *= _S
 
             # OpenPBR specular_color tints the exterior reflection only.
             # Compute transmission into the diffuse layer from the untinted
@@ -753,6 +864,10 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Diffuse lobe
         weights.diffuse *= attenuation
         albedos.diffuse = mi.UnpolarizedSpectrum(attr.base_color)
+        if self.has_thin_subsurface:
+            weights.thin_reflect *= attenuation
+            weights.thin_transmit *= attenuation
+            albedos.thin_reflect = albedos.thin_transmit = attr.thin_color
 
         if self.cycles_tables:
             # A context restricts the measure and sampled components, without
@@ -768,6 +883,10 @@ class BlenderPrincipledBSDF(mi.BSDF):
             diffuse = ctx.is_enabled(+flags.DiffuseReflection, component.diffuse)
             masks.diffuse &= diffuse
             masks.sheen &= diffuse
+            if self.has_thin_subsurface:
+                masks.thin_reflect &= diffuse
+                masks.thin_transmit &= ctx.is_enabled(
+                    +flags.DiffuseTransmission, component.thin_transmit)
             reflection = enabled(component.specular, attr.sharp)
             masks.metallic &= reflection
             masks.specular &= reflection
@@ -884,28 +1003,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         wi = si.wi
         ng = dr.mulsign(ng, dr.dot(ng, wi))
 
-        r = 2.0 * dr.dot(n, wi) * n - wi
-        iz = dr.dot(wi, ng)
-        threshold = dr.minimum(0.9 * iz, 0.01)
-        need = dr.dot(ng, r) < threshold
-
-        # X: the component of N orthogonal to Ng, with N itself as the degenerate
-        # fallback (`safe_normalize_fallback`).
-        x_raw = n - dr.dot(n, ng) * ng
-        x_len2 = dr.squared_norm(x_raw)
-        x = dr.select(x_len2 > 0.0, x_raw * dr.rsqrt(dr.maximum(x_len2, 1e-30)), n)
-
-        ix = dr.dot(wi, x)
-        a = dr.maximum(dr.square(ix) + dr.square(iz), 1e-20)
-        b = 2.0 * (a + iz * threshold)
-        c = dr.square(threshold + iz)
-        disc = dr.safe_sqrt(dr.square(b) - 4.0 * a * c)
-        nz2 = dr.select(ix < 0.0, 0.25 * (b + disc) / a, 0.25 * (b - disc) / a)
-        nx = dr.safe_sqrt(1.0 - nz2)
-        nz = dr.safe_sqrt(nz2)
-        n_new = nx * x + nz * ng
-
-        n_out = dr.normalize(dr.select(need, n_new, n))
+        n_out = cycles_layers.valid_reflection_normal(n, ng, wi)
 
         # Rebuild the frame exactly as `compute_normalmap_frame` does, tangent included,
         # so the anisotropic rotation survives the correction.
@@ -1062,6 +1160,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # valid_coat_normal)`), so the corrected frame feeds everything downstream of
         # `cc_wi`. The coat is isotropic (`bsdf->T = zero_float3()`), hence use_rot=False.
         cc_frame = compute_normalmap_frame(si, normal=attr.clearcoat_normal)
+        sheen_frame = self._sheen_frame(si, attr, frame, cc_frame)
+        sheen_wi = sheen_frame.to_local(si.wi) if sheen_frame is not frame else wi
+        sheen_wo = sheen_frame.to_local(wo_) if sheen_frame is not frame else wo
         if self.bump_map_correction and self.has_clearcoat:
             cc_frame = self._valid_reflection_frame(si, cc_frame, wiz0, attr,
                                                     use_rot=False)
@@ -1069,7 +1170,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Compute lobe weights and sample weights
         weights, sampling_weights, masks = self._lobe_weights(
-            attr, ctx, wi, wh, cc_wi, glass_eta, wi_g, wh_g
+            attr, ctx, wi, wh, cc_wi, glass_eta, wi_g, wh_g, sheen_wi
         )
         if self.openpbr_coat:
             self._coat_underlayer(attr, weights, cc_wi.z, cc_frame.to_local(wo_).z)
@@ -1131,7 +1232,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         masks.diffuse &= reflect_geom & outgoing_above_shading
         if self.has_clearcoat:
             masks.clearcoat &= reflect_geom & (cc_wi.z > 0.0) & (cc_frame.to_local(wo_).z > 0)
-        masks.sheen &= reflect_geom & outgoing_above_shading
+        masks.sheen &= reflect_geom & (sheen_wo.z > 0.)
         masks.metallic &= reflect_geom & reflect_shading_g & incoming_above_shading_g
         masks.specular &= reflect_geom & reflect_shading_g & incoming_above_shading_g
         masks.trans_reflect &= reflect_geom & reflect_shading_g & incoming_above_shading_g
@@ -1156,7 +1257,15 @@ class BlenderPrincipledBSDF(mi.BSDF):
         bump_keep, bump_soft = self._bump_shadowing(si, frame, wo_, is_eval,
                                                     attr.bump_reference)
         masks.diffuse &= bump_keep
-        masks.sheen &= bump_keep
+        if sheen_frame is frame:
+            sheen_keep, sheen_soft = bump_keep, bump_soft
+        else:
+            sheen_keep, sheen_soft = self._bump_shadowing(
+                si, sheen_frame, wo_, is_eval, attr.bump_reference)
+        masks.sheen &= sheen_keep
+        if self.has_thin_subsurface:
+            masks.thin_reflect &= reflect_geom & outgoing_above_shading & bump_keep
+            masks.thin_transmit &= refract_geom & (wo.z < 0.) & bump_keep
         if is_eval:
             # On eval the rejection covers every closure; when sampling it does not, so a
             # sampled specular direction survives. The glossy lobes' rejection tests
@@ -1164,7 +1273,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
             # which piece 3 just corrected -- so it comes from the corrected frame.
             bump_keep_g, _ = self._bump_shadowing(si, g_frame, wo_, is_eval,
                                                   attr.bump_reference)
-            if self.has_clearcoat and self.bump_reference is not None:
+            if self.has_clearcoat and (self.bump_reference is not None or
+                    (self.cycles_tables and (self.has_normalmap or self.has_clearcoat_normalmap))):
                 coat_keep, _ = self._bump_shadowing(si, cc_frame, wo_, is_eval,
                                                     attr.bump_reference)
                 masks.clearcoat &= coat_keep
@@ -1181,11 +1291,12 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Sheen evaluation
         if self.has_sheen:
-            sheen_value, sheen_pdf = microfiber.eval_pdf(wi, wo, attr.sheen_roughness)
+            sheen_value, sheen_pdf = microfiber.eval_pdf(
+                sheen_wi, sheen_wo, attr.sheen_roughness, openpbr=self.openpbr_fuzz)
             pdf[masks.sheen] += sampling_weights.sheen * sheen_pdf
             value[masks.sheen] += (mi.Spectrum(weights.sheen)
                                    * mi.Spectrum(sheen_value)
-                                   * mi.Spectrum(bump_soft))
+                                   * mi.Spectrum(sheen_soft))
 
         # Clearcoat lobe
         if self.has_clearcoat:
@@ -1289,6 +1400,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 fresnel_mode=MicrofacetFresnel.GENERALIZED_SCHLICK,
                 r0=spec_r0,
                 eta=spec_eta,
+                film=attr.thin_film,
             )
 
             value[masks.specular] += mi.Spectrum(weights.specular) * mi.Spectrum(
@@ -1308,6 +1420,19 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 * mi.Spectrum(bump_soft)
             )
             pdf[masks.diffuse] += sampling_weights.diffuse * diffuse_pdf
+
+        if self.has_thin_subsurface:
+            # Reflect only the local normal coordinate for transmission.
+            # This is equivalent to Cycles' flipped normal and mirrored
+            # view. Negating the entire vector reverses the Oren-Nayar
+            # azimuth term and puts the bright side on the wrong edge.
+            sheet_wo = mi.Vector3f(wo.x, wo.y, dr.abs(wo.z))
+            sheet, sheet_pdf = OrenNayarLobe.eval_pdf(
+                wi, sheet_wo, attr.thin_color, attr.diffuse_roughness)
+            sheet *= attr.thin_color * bump_soft
+            for lobe in ('thin_reflect', 'thin_transmit'):
+                value[masks[lobe]] += mi.Spectrum(sheet * weights[lobe])
+                pdf[masks[lobe]] += sampling_weights[lobe] * sheet_pdf
 
         if self.has_alpha:
             value *= mi.Spectrum(attr.alpha)
@@ -1329,7 +1454,10 @@ class BlenderPrincipledBSDF(mi.BSDF):
         sharp = reflected | transmitted
         f0, eta = self._specular_parameters(attr)
         mu = dr.maximum(wi.z, 0.)
-        mass = weights.specular * fresnel_generalized_schlick(mu, f0, eta)
+        specular = fresnel_generalized_schlick(mu, f0, eta)
+        if self.has_thin_film:
+            specular = cycles_thin_film.dielectric(mu, eta, f0, attr.thin_film, specular)
+        mass = weights.specular * specular
         probability = probabilities.specular
         if self.has_metallic:
             mass += weights.metallic * fresnel_f82_tint(mu, attr.metal_color, attr.metal_tint)
@@ -1411,6 +1539,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Apply normalmap for clearcoat lobe -- corrected exactly as in eval; sample and
         # eval must share the coat frame or the pdf stops describing the distribution.
         cc_frame = compute_normalmap_frame(si, normal=attr.clearcoat_normal)
+        sheen_frame = self._sheen_frame(si, attr, frame, cc_frame)
+        sheen_wi = sheen_frame.to_local(si.wi) if sheen_frame is not frame else wi
         if self.bump_map_correction and self.has_clearcoat:
             cc_frame = self._valid_reflection_frame(si, cc_frame, null_wi.z, attr,
                                                     use_rot=False)
@@ -1418,7 +1548,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Compute lobe weights and sample weights
         weights, sampling_weights, _ = self._lobe_weights(
-            attr, ctx, wi, wh, cc_wi, glass_eta, wi_g, wh_g
+            attr, ctx, wi, wh, cc_wi, glass_eta, wi_g, wh_g, sheen_wi
         )
         if self.cycles_tables:
             wh_g = dr.select(attr.sharp, mi.Vector3f(0, 0, 1), wh_g)
@@ -1426,6 +1556,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Pick lobe based on weights
         masks = dotdict()
         masks.diffuse = mi.Bool(active)
+        if self.has_thin_subsurface:
+            masks.thin_reflect = mi.Bool(active)
+            masks.thin_transmit = mi.Bool(active)
         masks.clearcoat = mi.Bool(active) & self.has_clearcoat
         masks.metallic = mi.Bool(active)
         masks.specular = mi.Bool(active)
@@ -1449,12 +1582,26 @@ class BlenderPrincipledBSDF(mi.BSDF):
             b.sampled_component = self.components_mapping.diffuse
             b.sampled_type = +mi.BSDFFlags.DiffuseReflection
             b.eta = 1.0
-            bs[masks.diffuse & is_reflection(si.wi, b.wo)] = b
+            reflected = masks.diffuse
+            if self.has_thin_subsurface:
+                reflected = reflected | masks.thin_reflect
+            bs[reflected & is_reflection(si.wi, b.wo)] = b
+
+        if self.has_thin_subsurface:
+            b = dr.zeros(mi.BSDFSample3f)
+            direction = OrenNayarLobe.sample(sample2)
+            direction.z = -direction.z
+            b.wo = frame.to_world(direction)
+            b.sampled_component = self.components_mapping.thin_transmit
+            b.sampled_type = +mi.BSDFFlags.DiffuseTransmission
+            b.eta = 1.
+            bs[masks.thin_transmit & is_refraction(si.wi, b.wo)] = b
 
         # Cycles classifies microfiber as a diffuse reflection.
         if self.has_sheen:
             b = dr.zeros(mi.BSDFSample3f)
-            b.wo = frame.to_world(microfiber.sample(wi, attr.sheen_roughness, sample2))
+            b.wo = sheen_frame.to_world(microfiber.sample(
+                sheen_wi, attr.sheen_roughness, sample2, openpbr=self.openpbr_fuzz))
             b.sampled_component = self.components_mapping.diffuse
             b.sampled_type = +mi.BSDFFlags.DiffuseReflection
             b.eta = 1.0
