@@ -23,13 +23,13 @@ from .tables import fetch_table
 # ------------------------------------------------------------------------------
 
 
-def r0_to_eta(r0: mi.Float) -> mi.Float:
+def r0_to_eta(r0: mi.Float, limit: float = 0.3) -> mi.Float:
     """
     Convert R0 (reflectivity at perpendicular) into IOR
     """
     assert r0 is not None
     # Clamp the value of r0 in case it is unrealistic
-    r0 = dr.clip(r0, 0.0, 0.3)
+    r0 = dr.clip(r0, 0.0, limit)
     sqrt_r0 = dr.sqrt(r0)
     return (1.0 + sqrt_r0) / (1.0 - sqrt_r0)
 

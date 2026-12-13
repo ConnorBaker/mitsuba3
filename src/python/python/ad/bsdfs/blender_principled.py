@@ -87,7 +87,10 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # constructor sets `distribution = CLOSURE_BSDF_MICROFACET_MULTI_GGX_GLASS_ID`.
         self.multiscatter = props.get("multiscatter", True)
         self.cycles_tables = bool(props.get("cycles_tables", False))
-        self.base_color = props.get_texture("base_color", 0.5)
+        # Cycles accepts HDR inputs. Its closure-specific bounds are
+        # applied at the shading point, after interpolation and math.
+        color = props.get_unbounded_texture if self.cycles_tables else props.get_texture
+        self.base_color = color("base_color", 0.5)
         self.diffuse_roughness = props.get_texture("diffuse_roughness", 0.0)
         self.roughness = props.get_texture("roughness", 0.5)
         self.has_specular = True
@@ -105,10 +108,10 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # asked for by setting `sheen` -- a silent fallback, and the same trap `spec_tint`
         # carries. The exporter always emits this property, so nothing that round-trips
         # through Blender is affected; what is affected is a hand-written dict.
-        self.sheen_tint = props.get_texture("sheen_tint", 1.0)
+        self.sheen_tint = color("sheen_tint", 1.0)
         self.sheen_roughness = props.get_texture("sheen_roughness", 0.5)
         self.has_spec_tint = self.cycles_tables or is_active(props, "spec_tint")
-        self.spec_tint = props.get_texture("spec_tint", 1.0 if self.cycles_tables else 0.0)
+        self.spec_tint = color("spec_tint", 1.0 if self.cycles_tables else 0.0)
         self.has_metallic = is_active(props, "metallic")
         self.metallic = props.get_texture("metallic", 0.0)
 
@@ -116,7 +119,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         self.clearcoat = props.get_texture("clearcoat", 0.0)
         self.clearcoat_roughness = props.get_texture("clearcoat_roughness", 0.0)
         self.clearcoat_ior = props.get_texture("clearcoat_ior", 1.5)
-        self.clearcoat_tint = props.get_texture("clearcoat_tint", 1.0)
+        self.clearcoat_tint = color("clearcoat_tint", 1.0)
         self.has_clearcoat_normalmap = is_active(props, "clearcoat_normalmap")
         self.clearcoat_normalmap = props.get_texture("clearcoat_normalmap", 0.0)
 
@@ -289,9 +292,15 @@ class BlenderPrincipledBSDF(mi.BSDF):
         attr.base_color = self.base_color.eval(si, active)
         # The Blender profile ties glass tint and metallic reflectance
         # to base_color. OpenPBR exposes independent inputs.
-        attr.metal_color = attr.base_color
+        if self.cycles_tables:
+            # Blender 5.3.1 kernel/svm/closure.h. Only the conductor F0
+            # and glass tint share an upper bound. Diffuse can exceed one.
+            attr.base_color = dr.maximum(attr.base_color, 0.)
+            attr.metal_color = dr.minimum(attr.base_color, 1.)
+        else:
+            attr.metal_color = attr.base_color
         attr.metal_scale = 1.0
-        attr.glass_tint = dr.sqrt(dr.maximum(attr.base_color, 0.0)) if self.has_transmission else None
+        attr.glass_tint = dr.sqrt(dr.maximum(attr.metal_color, 0.0)) if self.has_transmission else None
         attr.sheen = self.sheen.eval_1(si, active) if self.has_sheen else mi.Float(0.0)
         attr.sheen_tint = (
             self.sheen_tint.eval(si, active)
@@ -323,7 +332,11 @@ class BlenderPrincipledBSDF(mi.BSDF):
             else mi.UnpolarizedSpectrum(0.0)
         )
         attr.spec_ior_level = self.spec_ior_level.eval_1(si, active)
-        attr.metal_tint = attr.spec_tint if self.has_spec_tint else None
+        if self.cycles_tables:
+            attr.spec_tint = dr.maximum(attr.spec_tint, 0.)
+            attr.metal_tint = dr.minimum(attr.spec_tint, 1.)
+        else:
+            attr.metal_tint = attr.spec_tint if self.has_spec_tint else None
         attr.dielectric_color = 1.0
         attr.glass_reflection_color = 1.0
         attr.spec_eta = None
@@ -338,8 +351,18 @@ class BlenderPrincipledBSDF(mi.BSDF):
         attr.clearcoat_ior = self.clearcoat_ior.eval_1(si, active)
         attr.clearcoat_tint = self.clearcoat_tint.eval(si, active)
         if self.cycles_tables:
+            attr.metallic = dr.clip(attr.metallic, 0., 1.)
+            attr.transmission = dr.clip(attr.transmission, 0., 1.)
+            attr.diffuse_roughness = dr.clip(attr.diffuse_roughness, 0., 1.)
+            attr.spec_ior_level = dr.maximum(attr.spec_ior_level, 0.)
             attr.roughness = dr.clip(attr.roughness, 0., 1.)
             attr.anisotropic = dr.clip(attr.anisotropic, 0., 1.)
+            attr.sheen = dr.maximum(attr.sheen, 0.)
+            attr.sheen_tint = dr.maximum(attr.sheen_tint, 0.)
+            attr.sheen_roughness = dr.clip(attr.sheen_roughness, 0., 1.)
+            attr.clearcoat = dr.maximum(attr.clearcoat, 0.)
+            attr.clearcoat_tint = dr.maximum(attr.clearcoat_tint, 0.)
+            attr.clearcoat_ior = dr.maximum(attr.clearcoat_ior, 1.)
             attr.clearcoat_roughness = dr.clip(attr.clearcoat_roughness, 0., 1.)
         # Cycles' SetNormal runs before the surface graph. A tangent
         # Normal Map still reads the original mesh tangent basis.
@@ -383,13 +406,19 @@ class BlenderPrincipledBSDF(mi.BSDF):
         attr.coat_alpha_squared = dr.maximum(u, attr.min_alpha) * dr.maximum(v, attr.min_alpha)
         attr.sharp_coat = attr.coat_alpha_squared <= 2e-10
 
-    @staticmethod
-    def _specular_parameters(attr):
+    def _specular_parameters(self, attr):
         r0 = eta_to_r0(attr.eta) * 2.0 * attr.spec_ior_level
         eta = attr.spec_eta
         if eta is None:
-            eta = r0_to_eta(r0)
+            # Cycles bsdf_util.h::ior_from_F0 limits only the inverse
+            # conversion. Keep the original F0 for tinted highlights.
+            eta = r0_to_eta(r0, limit=.99 if self.cycles_tables else .3)
             eta = dr.select(attr.eta < 1.0, 1.0 / eta, eta)
+            if self.cycles_tables:
+                # The default level bypasses the inverse in Cycles. Preserve
+                # its continuous derivative for optimization at that point.
+                eta = dr.replace_grad(dr.select(attr.spec_ior_level == .5,
+                                                attr.eta, eta), eta)
         return r0 * attr.spec_tint, eta
 
     def _lobe_weights(
