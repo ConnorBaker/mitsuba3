@@ -34,6 +34,17 @@ using namespace detail;
 
 namespace {
 
+/// Compute the signed UV area with the rounding error of the second
+/// product restored. A lone FMA can return a nonzero determinant even
+/// when both edges are identical (for example, (0.1f, 0.1f)). Both
+/// differential evaluation and instanced attribute lookup must choose
+/// exactly the same fallback chart on these faces.
+template <typename Vector2>
+static auto uv_determinant(const Vector2 &a, const Vector2 &b) {
+    auto q = a.y() * b.x();
+    return dr::fmsub(a.x(), b.y(), q) + dr::fnmadd(a.y(), b.x(), q);
+}
+
 /// Build a first-vertex representative map of ``map``
 template <typename IndexBuffer>
 static IndexBuffer build_rep(const IndexBuffer &map, size_t groups) {
@@ -2243,7 +2254,7 @@ Mesh<Float, Spectrum>::barycentric_coordinates(const SurfaceInteraction3f &si,
             Point2f center(dr::fmadd(e1, weights.x(),
                            dr::fmadd(e2, weights.y(), Vector2f(uv0))));
             Vector2f d = si.uv - center;
-            Float det = dr::fmsub(e1.x(), e2.y(), e1.y() * e2.x());
+            Float det = uv_determinant(e1, e2);
             Float inv = dr::rcp(dr::select(det == 0.f, 1.f, det));
             // A degenerate map uses the barycentric derivatives in
             // compute_surface_interaction, so the offset is already local.
@@ -2397,7 +2408,7 @@ Mesh<Float, Spectrum>::compute_surface_interaction(const Ray3f &ray,
 
             si.uv = Point2f(dr::fmadd(duv0, b1, dr::fmadd(duv1, b2, Vector2f(uv0))));
 
-            Float det = dr::fmsub(duv0.x(), duv1.y(), duv0.y() * duv1.x());
+            Float det = uv_determinant(duv0, duv1);
 
             // Faces that occupy no UV area have no parameterization to invert.
             // Substituting the identity map keeps the barycentric one.

@@ -7,7 +7,7 @@ import pytest
 
 
 @pytest.mark.parametrize('moving', [False, True])
-@pytest.mark.parametrize('mode', ['none', 'skewed', 'collapsed'])
+@pytest.mark.parametrize('mode', ['none', 'skewed', 'collapsed', 'duplicate', 'collinear', 'tiny'])
 def test_transformed_attributes(variant_cuda_ad_rgb, moving, mode):
     mesh = mi.Mesh("with_attributes")
     positions = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], np.float32)
@@ -15,6 +15,9 @@ def test_transformed_attributes(variant_cuda_ad_rgb, moving, mode):
         'none': None,
         'skewed': np.array([[.5, 0], [1.5, .5], [1.5, -.5]], np.float32),
         'collapsed': np.full((3, 2), .25, np.float32),
+        'duplicate': np.array([[0, 0], [.1, .1], [.1, .1]], np.float32),
+        'collinear': np.array([[0, 0], [.1, .3], [.2, .6]], np.float32),
+        'tiny': np.array([[0, 0], [1e-5, 0], [0, 1e-5]], np.float32),
     }[mode]
     mesh.from_corners(positions=positions, corner_vertex=np.arange(3, dtype=np.int32),
                       texcoords=uvs, attrs={'vertex_location': positions,
@@ -46,8 +49,10 @@ def test_transformed_attributes(variant_cuda_ad_rgb, moving, mode):
     dr.assert_allclose(field.eval_3(si, True), [.25, .375, 0], atol=1e-5)
     dr.assert_allclose(si.shape.eval_attribute_1('vertex_scalar', si, True), .375, atol=1e-5)
     # A finite-difference sample follows the UV basis even on a collapsed map.
-    si.uv += mi.Vector2f(.02, .01) if mode == 'skewed' else mi.Vector2f(.02, 0.)
-    si.p += si.dp_du * .02 + si.dp_dv * (.01 if mode == 'skewed' else 0.)
+    du = 2.e-7 if mode == 'tiny' else .02
+    dv = .01 if mode == 'skewed' else 0.
+    si.uv += mi.Vector2f(du, dv)
+    si.p += si.dp_du * du + si.dp_dv * dv
     dr.assert_allclose(field.eval_3(si, True), [.27, .375, 0], atol=1e-5)
 
 
