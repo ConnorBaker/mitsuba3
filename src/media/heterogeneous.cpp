@@ -48,6 +48,15 @@ Heterogeneous medium (:monosp:`heterogeneous`)
    - Extinction coefficient in inverse scene units (Default: 1).
    - |exposed|, |differentiable|
 
+ * - sigma_a, sigma_s
+   - |volume|, |volume|
+   - Optional pair of nonnegative RGB absorption and scattering fields
+     sharing one bounding box. Supply both in place of ``sigma_t`` and
+     ``albedo``. The fields are filtered independently before computing
+     extinction, with ``scale`` applied to both. Their maxima must bound
+     each field over the entire volume.
+   - |exposed|, |differentiable|
+
  * - scale
    - |float|
    - Optional scale factor that will be applied to the extinction parameter.
@@ -177,15 +186,30 @@ public:
     HeterogeneousMedium(const Properties &props) : Base(props) {
         m_is_homogeneous = false;
         Base::configure_emission(props);
-        m_albedo = props.get_volume_field<Field>("albedo", 0.75f);
-        m_sigmat = props.get_volume_field<Field>("sigma_t", 1.0f);
-        if constexpr (is_spectral_v<Spectrum>) {
-            require_field_spectral_evaluable(m_albedo.get(), "albedo");
-            require_field_spectral_evaluable(m_sigmat.get(), "sigma_t");
+        bool has_a = props.has_property("sigma_a"), has_s = props.has_property("sigma_s");
+        if (has_a || has_s) {
+            if (!(has_a && has_s) || props.has_property("albedo") ||
+                props.has_property("sigma_t"))
+                Throw("Supply both sigma_a and sigma_s without sigma_t or albedo.");
+            if constexpr (!is_rgb_v<Spectrum>)
+                Throw("The sigma_a and sigma_s pair requires RGB transport.");
+            if (has_flag(m_phase_function->flags(), PhaseFunctionFlags::Microflake))
+                Throw("Independent coefficient fields require a phase without projected area.");
+            m_sigma_a = props.get_volume_field<Field>("sigma_a");
+            m_sigma_s = props.get_volume_field<Field>("sigma_s");
+        } else {
+            m_albedo = props.get_volume_field<Field>("albedo", 0.75f);
+            m_sigmat = props.get_volume_field<Field>("sigma_t", 1.0f);
+            if constexpr (is_spectral_v<Spectrum>) {
+                require_field_spectral_evaluable(m_albedo.get(), "albedo");
+                require_field_spectral_evaluable(m_sigmat.get(), "sigma_t");
+            }
         }
 
         m_scale = props.get<ScalarFloat>("scale", 1.0f);
         m_has_spectral_extinction = props.get<bool>("has_spectral_extinction", true);
+        if (m_sigma_a && !m_has_spectral_extinction)
+            Throw("Independent RGB coefficients require has_spectral_extinction=true.");
         m_majorant_factor = props.get<ScalarFloat>("majorant_factor", 1.f);
         if (!std::isfinite(m_majorant_factor) || m_majorant_factor < 1.f)
             Throw("majorant_factor must be finite and at least one.");
@@ -200,8 +224,13 @@ public:
 
     void traverse(TraversalCallback *cb) override {
         cb->put("scale",   m_scale,  ParamFlags::NonDifferentiable);
-        cb->put("albedo",  m_albedo, ParamFlags::Differentiable);
-        cb->put("sigma_t", m_sigmat, ParamFlags::Differentiable);
+        if (m_sigma_a) {
+            cb->put("sigma_a", m_sigma_a, ParamFlags::Differentiable);
+            cb->put("sigma_s", m_sigma_s, ParamFlags::Differentiable);
+        } else {
+            cb->put("albedo",  m_albedo, ParamFlags::Differentiable);
+            cb->put("sigma_t", m_sigmat, ParamFlags::Differentiable);
+        }
         Base::traverse(cb);
     }
 
@@ -221,6 +250,13 @@ public:
                                 Mask active) const override {
         MI_MASKED_FUNCTION(ProfilerPhase::MediumEvaluate, active);
 
+        if (m_sigma_a) {
+            // Interpolating an albedo texture would average ratios, losing
+            // scattering energy when absorption and scattering vary independently.
+            auto s = m_sigma_s->eval(mi, active);
+            auto t = m_scale * (m_sigma_a->eval(mi, active) + s);
+            return { m_scale * s, m_max_density - t, t };
+        }
         auto sigmat = m_scale * m_sigmat->eval(mi, active);
         if (has_flag(m_phase_function->flags(), PhaseFunctionFlags::Microflake))
             sigmat *= m_phase_function->projected_area(mi, active);
@@ -232,15 +268,19 @@ public:
 
     std::tuple<Mask, Float, Float>
     intersect_aabb(const Ray3f &ray) const override {
-        return m_sigmat->bbox().ray_intersect(ray);
+        return (m_sigma_a ? m_sigma_a : m_sigmat)->bbox().ray_intersect(ray);
     }
 
     std::string to_string() const override {
         std::ostringstream oss;
-        oss << "HeterogeneousMedium[" << std::endl
-            << "  albedo  = " << string::indent(m_albedo) << std::endl
-            << "  sigma_t = " << string::indent(m_sigmat) << std::endl
-            << "  scale   = " << string::indent(m_scale) << std::endl
+        oss << "HeterogeneousMedium[" << std::endl;
+        if (m_sigma_a)
+            oss << "  sigma_a = " << string::indent(m_sigma_a) << std::endl
+                << "  sigma_s = " << string::indent(m_sigma_s) << std::endl;
+        else
+            oss << "  albedo  = " << string::indent(m_albedo) << std::endl
+                << "  sigma_t = " << string::indent(m_sigmat) << std::endl;
+        oss << "  scale   = " << string::indent(m_scale) << std::endl
             << "  majorant_factor = " << m_majorant_factor << std::endl
             << "]";
         return oss.str();
@@ -249,7 +289,19 @@ public:
     MI_DECLARE_CLASS(HeterogeneousMedium)
 private:
     void update_majorant() {
-        ScalarFloat rate = m_scale * m_majorant_factor * m_sigmat->max();
+        ScalarFloat rate;
+        if (m_sigma_a) {
+            if (m_sigma_a->bbox() != m_sigma_s->bbox())
+                Throw("sigma_a and sigma_s require the same bounding box.");
+            // A common scalar tracking law remains valid even if the
+            // coefficient maxima occur in different voxels or channels.
+            ScalarFloat a = m_sigma_a->max(), s = m_sigma_s->max();
+            rate = m_scale * m_majorant_factor * (a + s);
+            if (!(a >= 0.f && s >= 0.f && m_scale >= 0.f && std::isfinite(rate)))
+                Throw("Coefficient bounds and scale must be finite and nonnegative.");
+        } else {
+            rate = m_scale * m_majorant_factor * m_sigmat->max();
+        }
         if (Base::has_emission()) {
             rate = std::max(rate, m_min_rate);
             if (!(rate > 0.f && std::isfinite(rate)))
@@ -258,12 +310,12 @@ private:
         m_max_density = dr::opaque<Float>(rate);
     }
 
-    ref<Field> m_sigmat, m_albedo;
+    ref<Field> m_sigmat, m_albedo, m_sigma_a, m_sigma_s;
     ScalarFloat m_min_rate = 0.f;
     ScalarFloat m_scale, m_majorant_factor;
     Float m_max_density;
 
-    MI_TRAVERSE_CB(Base, m_sigmat, m_albedo, m_max_density)
+    MI_TRAVERSE_CB(Base, m_sigmat, m_albedo, m_sigma_a, m_sigma_s, m_max_density)
 };
 
 MI_EXPORT_PLUGIN(HeterogeneousMedium)
