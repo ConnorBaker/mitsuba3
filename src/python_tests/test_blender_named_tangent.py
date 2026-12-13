@@ -27,7 +27,7 @@ def test_named_tangent(variant_cuda_ad_rgb, orientation):
         'instance': {'type': 'instance', 'shape': {'type': 'ref', 'id': 'group'},
                      'to_world': transform}})
     center = (matrix @ np.float32([1., 1., 0., 1.]))[:3]
-    ray = mi.Ray3f(mi.Point3f(*(center + [0., 0., 1.])), mi.Vector3f(0., 0., -1.))
+    ray = mi.Ray3f(mi.Point3f(*map(float, center + [0., 0., 1.])), mi.Vector3f(0., 0., -1.))
     si = scene.ray_intersect(ray)
     assert dr.all(si.is_valid())
     field = mi.load_dict({
