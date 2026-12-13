@@ -61,11 +61,10 @@ has a :ref:`null <bsdf-null>` or :ref:`thin dielectric <bsdf-thindielectric>` BS
 to it (as compared to, say, a :ref:`dielectric <bsdf-dielectric>` or
 :ref:`roughdielectric <bsdf-roughdielectric>` BSDF).
 
-.. note:: This integrator does not implement good sampling strategies to render
-    participating media with a spectrally varying extinction coefficient. For these cases,
-    it is better to use the more advanced :ref:`volumetric path tracer with
-    spectral MIS <integrator-volpathmis>`, which will produce in a significantly less noisy
-    rendered image.
+.. note:: RGB homogeneous free flights sample a mixture weighted by the
+    incoming throughput. For media with spectrally varying extinction
+    the :ref:`volumetric path tracer with spectral MIS <integrator-volpathmis>`
+    also accounts for the full path when weighting competing proposals.
 
 .. warning:: This integrator does not support forward-mode differentiation.
 
@@ -104,6 +103,37 @@ public:
             DRJIT_MARK_USED(idx);
         }
         return m;
+    }
+
+    // Adapt the RGB distance mixture to the absolute throughput, as in
+    // Chiang, Kutz and Burley (2016). Albedo can vary over the flight,
+    // so use only the incident throughput. Even a transparent channel
+    // contributes to the escape mass. Reserve a small uniform component
+    // to keep every interval representable when splitting the variate.
+    MI_INLINE UnpolarizedSpectrum choose_flight_channel(
+        const Spectrum &throughput, Float &sample, UInt32 &channel,
+        Mask homogeneous) const {
+        if constexpr (is_rgb_v<Spectrum>) {
+            constexpr float floor = 1.f / 256.f;
+            UnpolarizedSpectrum beta = dr::abs(dr::detach(unpolarized_spectrum(throughput)));
+            Float sum = dr::sum(beta);
+            Mask valid = dr::isfinite(sum) && sum > 1e-30f;
+            auto q = dr::select(valid, beta / dr::select(valid, sum, 1.f), 1.f / 3.f);
+            q = floor + (1.f - 3.f * floor) * q;
+
+            Float a = q[0], b = 1.f - q[2];
+            Mask red = sample < a, blue = sample >= b;
+            Float lo = dr::select(red, 0.f, dr::select(blue, b, a)),
+                  hi = dr::select(blue, 1.f, dr::select(red, a, b));
+            dr::masked(channel, homogeneous) =
+                dr::select(red, 0u, dr::select(blue, 2u, 1u));
+            dr::masked(sample, homogeneous) =
+                dr::minimum((sample - lo) / (hi - lo), dr::OneMinusEpsilon<Float>);
+            // Evaluate the actual interval widths, including rounding of b.
+            return UnpolarizedSpectrum(a, b - a, 1.f - b);
+        } else {
+            return 1.f;
+        }
     }
 
     std::pair<Spectrum, Mask> sample(const Scene *scene,
@@ -240,9 +270,12 @@ public:
 
             if (dr::any_or<true>(active_medium)) {
                 Mask homogeneous = active_medium && medium->is_homogeneous();
-                mei = detail::sample_flight<Spectrum, false>(
-                    medium, ray, sampler->next_1d(active_medium), channel,
-                    homogeneous, active_medium);
+                UInt32 flight_channel = channel;
+                Float distance_sample = sampler->next_1d(active_medium);
+                auto proposal = choose_flight_channel(throughput, distance_sample,
+                                                       flight_channel, homogeneous);
+                mei = medium->sample_interaction(ray, distance_sample,
+                                                 flight_channel, active_medium);
                 Mask source = active_medium && medium->has_emission();
                 if (this->hide_emitters())
                     source &= depth > 0u;
@@ -268,8 +301,9 @@ public:
                 }
                 if (dr::any_or<true>(is_spectral)) {
                     auto [tr, free_flight_pdf] = medium->transmittance_eval_pdf(mei, si, is_spectral);
-                    detail::mix_flight_pdf<Spectrum, false>(free_flight_pdf, homogeneous);
                     Float tr_pdf = index_spectrum(free_flight_pdf, channel);
+                    if constexpr (is_rgb_v<Spectrum>)
+                        dr::masked(tr_pdf, homogeneous) = dr::dot(proposal, free_flight_pdf);
                     dr::masked(throughput, is_spectral) *= dr::select(tr_pdf > 0.f, tr / tr_pdf, 0.f);
                 }
 

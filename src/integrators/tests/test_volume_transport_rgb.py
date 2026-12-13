@@ -78,3 +78,21 @@ def test_diffuse_and_shadow(variant_cuda_ad_rgb, method, shadow):
     else:
         del scene['box']
         _check(scene, color)
+
+
+@pytest.mark.parametrize('sigma', [[0., 0., .95], [.95, .001, .06], [.04, .75, .4]])
+def test_homogeneous_throughput_bound(variant_cuda_ad_rgb, sigma):
+    # With no NEE, roulette, absorption or angular importance ratios,
+    # each sample is the emergent RGB throughput. For proposal p_i >=
+    # lambda beta_i / sum(beta), a flight multiplies its 1-norm by
+    # at most 1 / lambda. Equal independent proposals could multiply
+    # a sole remaining channel by three at *every* real collision.
+    scene = _scene({'type': 'volpath'}, sigma)
+    depth = 80
+    scene['integrator'].update(max_depth=depth, rr_depth=depth+1)
+    scene['box']['interior']['sample_emitters'] = False
+    scene['sensor']['film'].update(width=384, height=384)
+    image = np.asarray(mi.render(mi.load_dict(scene), seed=22967, spp=1))
+    assert np.isfinite(image).all()
+    assert np.max(np.abs(image).sum(axis=2)) < 3.01 * (1. - 3./256.)**(-depth)
+    np.testing.assert_allclose(image.mean((0, 1), dtype=np.float64), 1., atol=.02)
