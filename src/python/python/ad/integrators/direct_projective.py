@@ -393,10 +393,10 @@ class DirectProjectiveIntegrator(PSIntegrator):
         active &= si_boundary.is_valid()
 
         # Connect `si_boundary` to the sensor
-        it = dr.zeros(mi.Interaction3f)
-        it.p = si_boundary.p
-        sensor_ds, sensor_weight = sensor.sample_direction(it, sampler.next_2d(active), active)
-        active &= (sensor_ds.pdf != 0)
+        # Forward the boundary ray's time and wavelengths to the camera.
+        sensor_ds, sensor_weight = sensor.sample_direction(
+            si_boundary, sampler.next_2d(active), active)
+        active &= (sensor_ds.pdf > 0) & dr.any(mi.unpolarized_spectrum(sensor_weight) > 0)
 
         # Transmittance towards the sensor (zero when occluded)
         cam_test_ray = si_boundary.spawn_ray_to(sensor_ds.p)
@@ -412,7 +412,8 @@ class DirectProjectiveIntegrator(PSIntegrator):
         active &= (dr.max(bsdf_val) != 0)
 
         importance = bsdf_val * sensor_weight * tr
-        return importance, sensor_ds.uv, mi.UInt32(2), active
+        return (dr.select(active, importance, 0),
+                dr.select(active, sensor_ds.uv, 0), mi.UInt32(2), active)
 
 mi.register_integrator("direct_projective", lambda props: DirectProjectiveIntegrator(props))
 

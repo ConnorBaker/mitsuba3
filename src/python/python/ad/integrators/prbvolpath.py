@@ -55,6 +55,10 @@ class PRBVolpathIntegrator(RBIntegrator):
     See the paper :cite:`Vicini2021` for details on PRB and differentiable delta
     tracking.
 
+    A medium attached to the selected sensor initializes camera rays in
+    both the primal and replay passes. Use a medium boundary to stop
+    attenuation at the edge of a finite region.
+
     .. warning::
         This integrator is not supported in variants which track polarization
         states.
@@ -68,25 +72,40 @@ class PRBVolpathIntegrator(RBIntegrator):
     """
     def __init__(self, props):
         super().__init__(props)
-        self.use_nee = False
+        # Surface interactions may always require next-event estimation.
+        self.use_nee = True
         self.nee_handle_homogeneous = False
         self.handle_null_scattering = False
-        self.is_prepared = False
 
-    def prepare_scene(self, scene):
-        if self.is_prepared:
-            return
+    def _sensor_sample_kwargs(self, sensor: mi.Sensor) -> dict:
+        return {"medium": sensor.get_medium()}
 
+    def prepare_scene(self, scene, sensor_medium=None):
+        # A render call can select a different sensor, including one outside
+        # scene.sensors(). Recompute the flags for that camera and the scene
+        # at each trace, including both passes of a replay.
+        self.nee_handle_homogeneous = False
+        self.handle_null_scattering = False
+
+        def register_medium(medium):
+            if medium is None:
+                return
+            if isinstance(medium, mi.MediumPtr):
+                # Direct callers of sample() may supply a per-lane pointer.
+                # Its contents cannot be inspected as a scalar during tracing.
+                self.nee_handle_homogeneous = True
+                self.handle_null_scattering = True
+            elif medium.is_homogeneous():
+                self.nee_handle_homogeneous = True
+            else:
+                self.handle_null_scattering = True
+
+        register_medium(sensor_medium)
         for shape in scene.shapes():
-            for medium in [shape.interior_medium(), shape.exterior_medium()]:
-                if medium is not None:
-                    # Enable NEE if a medium specifically asks for it
-                    self.use_nee = self.use_nee or medium.use_emitter_sampling()
-                    self.nee_handle_homogeneous = self.nee_handle_homogeneous or medium.is_homogeneous()
-                    self.handle_null_scattering = self.handle_null_scattering or (not medium.is_homogeneous())
-        self.is_prepared = True
-        # By default enable always NEE in case there are surfaces
-        self.use_nee = True
+            register_medium(shape.interior_medium())
+            register_medium(shape.exterior_medium())
+            if self.nee_handle_homogeneous and self.handle_null_scattering:
+                break
 
     @dr.syntax
     def sample(self,
@@ -97,9 +116,10 @@ class PRBVolpathIntegrator(RBIntegrator):
                δL: Optional[mi.Spectrum],
                state_in: Optional[mi.Spectrum],
                active: mi.Bool,
+               medium: Optional[mi.Medium] = None,
                **kwargs # Absorbs unused arguments
     ) -> Tuple[mi.Spectrum, mi.Bool, List[mi.Float], mi.Spectrum]:
-        self.prepare_scene(scene)
+        self.prepare_scene(scene, medium)
 
         if mode == dr.ADMode.Forward:
             raise RuntimeError("PRBVolpathIntegrator doesn't support "
@@ -123,8 +143,11 @@ class PRBVolpathIntegrator(RBIntegrator):
         last_scatter_event = dr.zeros(mi.Interaction3f)
         last_scatter_direction_pdf = mi.Float(1.0)
 
-        # TODO: support sensors inside media
-        medium = dr.zeros(mi.MediumPtr)
+        if medium is None:
+            medium = dr.zeros(mi.MediumPtr)
+        else:
+            medium = mi.MediumPtr(medium)
+            medium = dr.select(active, medium, dr.zeros(mi.MediumPtr))
 
         channel = 0
         depth = mi.UInt32(0)

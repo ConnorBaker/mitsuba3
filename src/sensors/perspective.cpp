@@ -334,21 +334,33 @@ public:
             return { ds, dr::zeros<Spectrum>() };
 
         Float scale = m_zoom.scale(it.time, m_shutter_open, m_shutter_open_time);
-        Point3f projected = ref_p;
+        // In a mixed wavefront an inactive point may lie exactly on the
+        // pinhole plane. Keep its homogeneous division finite.
+        Point3f projected = dr::select(active, ref_p, Point3f(0.f, 0.f, 1.f));
         if (m_zoom.enabled()) {
             projected.x() /= scale;
             projected.y() /= scale;
         }
         Point3f screen_sample = m_sample_to_camera.inverse() * projected;
-        ds.uv = Point2f(screen_sample.x() - m_scaled_principal_point_offset.x(),
-                        screen_sample.y() - m_scaled_principal_point_offset.y());
-        active &= (ds.uv.x() >= 0) && (ds.uv.x() <= 1) && (ds.uv.y() >= 0) &&
-                  (ds.uv.y() <= 1);
+        Point2f uv(screen_sample.x() - m_scaled_principal_point_offset.x(),
+                   screen_sample.y() - m_scaled_principal_point_offset.y());
+        ds.uv = uv * m_resolution;
+
+        // Boundary samples and indirect sensor connections can land beyond
+        // the crop while their reconstruction filter still reaches a pixel.
+        // Test in crop-relative pixels, preserving both camera clip planes.
+        if (m_film->sample_border()) {
+            ScalarFloat border = (ScalarFloat) m_film->rfilter()->border_size();
+            active &= dr::all((ds.uv >= -border) &&
+                              (ds.uv <= m_resolution + border));
+        } else {
+            active &= (uv.x() >= 0) && (uv.x() <= 1) &&
+                      (uv.y() >= 0) && (uv.y() <= 1);
+        }
         if (dr::none_or<false>(active))
             return { ds, dr::zeros<Spectrum>() };
 
-        Float rs_weight = eval_rolling_shutter_weight(it.time, ds.uv);
-        ds.uv *= m_resolution;
+        Float rs_weight = eval_rolling_shutter_weight(it.time, uv);
 
         Vector3f local_d(ref_p);
         Float dist     = dr::norm(local_d);

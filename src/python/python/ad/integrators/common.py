@@ -60,6 +60,13 @@ class ADIntegrator(mi.CppADIntegrator):
         return f'{type(self).__name__}[max_depth = {self.max_depth},' \
                f' rr_depth = { self.rr_depth }]'
 
+    def _sensor_sample_kwargs(self, sensor: mi.Sensor) -> dict:
+        """Allow an integrator to request extra initial state for camera rays.
+
+        Keep the documented sample() signature usable by custom integrators.
+        """
+        return {}
+
     def render(self: mi.SamplingIntegrator,
                scene: mi.Scene,
                sensor: Union[int, mi.Sensor] = 0,
@@ -96,7 +103,8 @@ class ADIntegrator(mi.CppADIntegrator):
                 δL=None,
                 δaovs=None,
                 state_in=None,
-                active=mi.Bool(True)
+                active=mi.Bool(True),
+                **self._sensor_sample_kwargs(sensor)
             )
 
             # Prepare an ImageBlock as specified by the film
@@ -157,7 +165,8 @@ class ADIntegrator(mi.CppADIntegrator):
                     scene=scene,
                     sampler=sampler,
                     ray=ray,
-                    active=mi.Bool(True)
+                    active=mi.Bool(True),
+                    **self._sensor_sample_kwargs(sensor)
                 )
 
                 block = film.create_block()
@@ -213,7 +222,8 @@ class ADIntegrator(mi.CppADIntegrator):
                     scene=scene,
                     sampler=sampler,
                     ray=ray,
-                    active=mi.Bool(True)
+                    active=mi.Bool(True),
+                    **self._sensor_sample_kwargs(sensor)
                 )
 
                 # Prepare an ImageBlock as specified by the film
@@ -612,7 +622,8 @@ class RBIntegrator(ADIntegrator):
                 depth=mi.UInt32(0),
                 δL=None,
                 state_in=None,
-                active=mi.Bool(True)
+                active=mi.Bool(True),
+                **self._sensor_sample_kwargs(sensor)
             )
 
             # Launch the Monte Carlo sampling process in forward mode (2)
@@ -625,7 +636,8 @@ class RBIntegrator(ADIntegrator):
                 δL=None,
                 δaovs=None,
                 state_in=state_out,
-                active=mi.Bool(True)
+                active=mi.Bool(True),
+                **self._sensor_sample_kwargs(sensor)
             )
 
             # Prepare an ImageBlock as specified by the film
@@ -789,7 +801,8 @@ class RBIntegrator(ADIntegrator):
                 δL=None,
                 δaovs=None,
                 state_in=None,
-                active=mi.Bool(True)
+                active=mi.Bool(True),
+                **self._sensor_sample_kwargs(sensor)
             )
 
             # Launch Monte Carlo sampling in backward AD mode (2)
@@ -802,7 +815,8 @@ class RBIntegrator(ADIntegrator):
                 δL=δL,
                 δaovs=δaovs,
                 state_in=state_out,
-                active=mi.Bool(True)
+                active=mi.Bool(True),
+                **self._sensor_sample_kwargs(sensor)
             )
 
             # We don't need any of the outputs here
@@ -1164,21 +1178,27 @@ class PSIntegrator(ADIntegrator):
         motion = dr.dot(p, ss.n)
 
         # Compute the derivative
-        derivative = ΔL * motion * dr.rcp(ss.pdf) * J
+        # Invalid silhouettes can have zero density or project through z=0.
+        # Avoid introducing 0 * inf into the graph before the splat mask.
+        inverse_pdf = dr.rcp(dr.select(active, ss.pdf, 1))
+        derivative = ΔL * motion * inverse_pdf * dr.select(active, J, 0)
 
         # Prepare a new imageblock and compute splatting coordinates
         film.prepare(aovs)
         with dr.suspend_grad():
             it = dr.zeros(mi.Interaction3f)
-            it.p = ss.p
-            sensor_ds, _ = sensor.sample_direction(it, mi.Point2f(0))
+            it.p, it.time, it.wavelengths = ss.p, ss.time, wavelengths
+            sensor_ds, _ = sensor.sample_direction(it, mi.Point2f(0), active)
 
         # Particle tracer style imageblock to accumulate primarily visible derivatives
         block = film.create_block(normalize=True)
         block.set_coalesce(block.coalesce() and spp >= 4)
         ADIntegrator._splat_to_block(
-            block, film, sensor_ds.uv,
-            value=derivative * dr.rcp(mi.ScalarFloat(spp)),
+            block, film, sensor_ds.uv + mi.ScalarPoint2f(block.offset()),
+            # Boundary samples are not tied to pixels: normalize by their
+            # count and the pixel area, not by `spp`
+            value=derivative * (dr.prod(film.crop_size()) /
+                                mi.ScalarFloat(sampler.wavefront_size())),
             weight=0,
             alpha=1,
             aovs=[],
@@ -1286,14 +1306,16 @@ class PSIntegrator(ADIntegrator):
                 scene, sensor, sample, sampler, preprocess=False)
             active = dr.any(value != 0)
 
-            # Account for the guiding sampling density and spp
-            value *= rcp_pdf_guiding * dr.rcp(spp)
+            # Account for the guiding density, the sample count and the
+            # pixel area
+            value *= rcp_pdf_guiding * (dr.prod(film.crop_size()) /
+                                        mi.ScalarFloat(sampler.wavefront_size()))
 
             # Splat the result to the film
             block = film.create_block(normalize=True)
             block.set_coalesce(block.coalesce() and spp >= 4)
             ADIntegrator._splat_to_block(
-                block, film, sensor_uv,
+                block, film, sensor_uv + mi.ScalarPoint2f(block.offset()),
                 value=value,
                 weight=0,
                 alpha=1,
