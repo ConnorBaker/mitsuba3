@@ -1,6 +1,7 @@
 #pragma once
 
 #include <mitsuba/core/vector.h>
+#include <mitsuba/core/warp.h>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -129,6 +130,37 @@ template <typename Float> struct PanoramaMapping {
             jacobian *= width_mm * height_mm;
         return { { xy.x(), xy.y(), c }, jacobian,
                  poly ? dr::abs(theta) <= fov / 2 : r2 <= 0.25f };
+    }
+
+    /// Lift a Cycles pupil sample into the plane perpendicular to the
+    /// chief ray. Use the same triangle coordinates as regular_polygon_sample
+    /// so a given input selects the same point as in the Cycles kernel.
+    Vector3f aperture_offset(const Vector3f &direction, const Point2f &sample,
+                             int blades, Scalar rotation, Scalar ratio) const {
+        Point2f p;
+        if (blades == 0) {
+            p = warp::square_to_uniform_disk_concentric(sample);
+        } else {
+            Scalar half = dr::Pi<Scalar> / Scalar(blades);
+            Float sector = sample.x() * Scalar(blades), index = dr::floor(sector);
+            Float t = dr::sqrt(sector - index), a = 1.f - t, b = sample.y() * t;
+            Float x = (a + b) * std::cos(half), y = (a - b) * std::sin(half);
+            auto [s, c] = dr::sincos(index * (2 * half) + rotation);
+            p = Point2f(c * x - s * y, s * x + c * y);
+        }
+        p.x() /= ratio;
+
+        // Cycles projects its +x axis into the tangent plane. The mirror
+        // ball uses a different camera frame with reversed handedness.
+        bool mirror = model == Model::MirrorBall;
+        Vector3f axis = mirror ? Vector3f(-1, 0, 0) : Vector3f(0, 0, 1);
+        Vector3f u = axis - direction * dr::dot(axis, direction);
+        Float length2 = dr::squared_norm(u);
+        Mask stable = length2 > 1e-12f;
+        u *= dr::rsqrt(dr::select(stable, length2, 1.f));
+        u = dr::select(stable, u, Vector3f(0, 1, 0));
+        Vector3f v = dr::cross(direction, u);
+        return p.x() * u + p.y() * (mirror ? -v : v);
     }
 
     /// Pick the angular representative nearest the middle of the shifted film.

@@ -194,6 +194,33 @@ def test_panorama_aperture(variants_vec_backends_once_rgb, model):
         _connect(sensor, mi.Point3f(0, 0, 1))
 
 
+@pytest.mark.parametrize("model", ["equirectangular", "mirrorball"])
+@pytest.mark.parametrize("blades", [0, 5])
+def test_panorama_pupil_coordinates(variants_vec_backends_once_rgb, model, blades):
+    """The same two variates select the same tangent-plane point as Cycles."""
+    chief = _sample(_camera(model), 0.61, 0.29)[0].d
+    sensor = _camera(model, focus_distance=3, aperture_radius=0.1, aperture_ratio=1.4,
+                     aperture_blades=blades, aperture_rotation=0.37)
+    if blades:
+        sample = (0.45, 0.25)
+        # Third sector, fraction 0.25. The adjacent vertex weights are
+        # 1 - sqrt(0.25) and sqrt(0.25) * 0.25.
+        angle = math.pi / blades
+        rotation = 4 * angle + 0.37
+        x, y = 0.625 * math.cos(angle), 0.375 * math.sin(angle)
+        a = x * math.cos(rotation) - y * math.sin(rotation)
+        b = x * math.sin(rotation) + y * math.cos(rotation)
+    else:
+        sample, a, b = (0.75, 0.5), 0.5, 0.0
+    mirror = model == "mirrorball"
+    axis = mi.Vector3f(-1, 0, 0) if mirror else mi.Vector3f(0, 0, 1)
+    u = dr.normalize(axis - chief * dr.dot(axis, chief))
+    v = dr.cross(u, chief) if mirror else dr.cross(chief, u)
+    expected = 0.1 * (u * (a / 1.4) + v * b)
+    ray, _ = _sample(sensor, 0.61, 0.29, aperture=sample)
+    assert dr.allclose(ray.o - ray.d * 0.2, expected, atol=1e-6)
+
+
 def test_panorama_polynomial_and_updates(variants_vec_backends_once_rgb):
     sensor = _camera("fisheye_lens_polynomial")
     ray, _ = _sample(sensor, 0.5, 0.5)
