@@ -2238,7 +2238,34 @@ Mesh<Float, Spectrum>::barycentric_coordinates(const SurfaceInteraction3f &si,
           v = dr::fnmadd(a12, b1, a11 * b2) * inv_det,
           w = 1.f - u - v;
 
-    return {w, u, v};
+    Point3f result(w, u, v);
+    if (unlikely(m_is_instance && has_mesh_attributes())) {
+        // On an instance si.p is in world space and the vertices are in
+        // group space. Recover the weights at the local hit and account
+        // for any subsequent bump-map UV offset. Inverting the absolute
+        // UVs alone would fail on a collapsed UV triangle.
+        Point2f weights = si.instance_prim_uv;
+        if (has_texcoords()) {
+            Point2f uv0(vertex_texcoord(fi[0], active));
+            Vector2f e1 = Point2f(vertex_texcoord(fi[1], active)) - uv0,
+                     e2 = Point2f(vertex_texcoord(fi[2], active)) - uv0;
+            Point2f center(dr::fmadd(e1, weights.x(),
+                           dr::fmadd(e2, weights.y(), Vector2f(uv0))));
+            Vector2f d = si.uv - center;
+            Float det = dr::fmsub(e1.x(), e2.y(), e1.y() * e2.x());
+            Float inv = dr::rcp(dr::select(det == 0.f, 1.f, det));
+            // A degenerate map uses the barycentric derivatives in
+            // compute_surface_interaction, so the offset is already local.
+            weights += dr::select(det == 0.f, d, Vector2f(
+                dr::fmsub(d.x(), e2.y(), d.y() * e2.x()) * inv,
+                dr::fmsub(e1.x(), d.y(), e1.y() * d.x()) * inv));
+        } else {
+            weights = si.uv;
+        }
+        Point3f local(1.f - weights.x() - weights.y(), weights.x(), weights.y());
+        result = dr::select(si.instance_index != 0u, local, result);
+    }
+    return result;
 }
 
 
@@ -2429,6 +2456,8 @@ Mesh<Float, Spectrum>::compute_surface_interaction(const Ray3f &ray,
         }
     }
 
+    if (unlikely(m_is_instance && has_mesh_attributes()))
+        si.instance_prim_uv = Point2f(b1, b2);
     si.prim_index = pi.prim_index;
     si.shape    = this;
     si.instance_index = 0;

@@ -58,6 +58,8 @@ MI_PY_EXPORT(SurfaceInteraction) {
         .def_field(SurfaceInteraction3f, wi,            D(SurfaceInteraction, wi))
         .def_field(SurfaceInteraction3f, prim_index,    D(SurfaceInteraction, prim_index))
         .def_field(SurfaceInteraction3f, instance_index, D(SurfaceInteraction, instance_index))
+        .def_field(SurfaceInteraction3f, instance_prim_uv,
+                   "Hit barycentrics on an instanced mesh with attributes")
         .def_field(SurfaceInteraction3f, min_alpha, D(SurfaceInteraction, min_alpha))
 
         // Methods
@@ -99,7 +101,7 @@ MI_PY_EXPORT(SurfaceInteraction) {
     MI_PY_DRJIT_STRUCT(si, SurfaceInteraction3f, t, time, wavelengths, p, n,
                        p_err, shape, uv, sh_frame, frame_flipped, dp_du, dp_dv,
                        dn_du, dn_dv, footprint, footprint_scale, wi,
-                       prim_index, instance_index, min_alpha)
+                       prim_index, instance_index, instance_prim_uv, min_alpha)
 }
 
 MI_PY_EXPORT(MediumInteraction) {
