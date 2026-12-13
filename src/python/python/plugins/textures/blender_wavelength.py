@@ -31,11 +31,14 @@ class BlenderWavelength(TextureBase):
         self.to_xyz = self.from_xyz.inverse()
 
     def eval_3(self, si, active=True):
-        x = (self.nm.eval_1(si, active) - 380.) * .2
+        nm = self.nm.eval_1(si, active)
+        x = (nm - 380.) * .2
         # float_to_int in Cycles truncates toward zero. The (-1, 0)
         # interval extrapolates the first two knots. The last is exclusive.
         i = mi.Int32(x)
-        valid = active & (i >= 0) & (i < 80)
+        # Test the original input. CUDA contraction of the affine map
+        # can round an exact 375 nm to a position just above -1.
+        valid = active & (nm > 375.) & (nm < 780.)
         lo = mi.Float(dr.clip(i, 0, 79)) * 5. + 380.
         xyz = dr.lerp(_sample_xyz(lo), _sample_xyz(lo + 5.), x - mi.Float(i))
         color = mi.Color3f(self.from_xyz @ xyz) * (1. / 2.52)
