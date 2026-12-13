@@ -36,6 +36,7 @@ if mi.variant() is not None and not mi.variant().startswith('scalar'):
         'mix_color',
         'noise',
         'noise_texture',
+        'blender_patterns',
         'normalmap',
         'rgb_to_bw',
         'separate_rgb',
