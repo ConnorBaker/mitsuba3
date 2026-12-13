@@ -406,6 +406,15 @@ struct SurfaceInteraction : Interaction<Float_, Spectrum_> {
     Index instance_index = 0;
 
     /**
+     * Barycentrics of an instanced mesh hit with vertex attributes.
+     *
+     * Shading runs in world space while a shared mesh stores positions in
+     * group space. Keep the two weights of vertices 1 and 2 from the local
+     * intersection. A zero constant suffices on all other shapes.
+     */
+    Point2f instance_prim_uv = Point2f(0.f);
+
+    /**
      * \brief Lower bound on microfacet roughness imposed by the path so far
      *        ("filter glossy").
      *
@@ -469,6 +478,7 @@ struct SurfaceInteraction : Interaction<Float_, Spectrum_> {
         wi              = dr::zeros<Vector3f>(size);
         prim_index      = dr::zeros<Index>(size);
         instance_index  = dr::zeros<Index>(size);
+        instance_prim_uv = dr::zeros<Point2f>(size);
         min_alpha       = dr::zeros<Float>(size);
         shape           = dr::zeros<ShapePtr>(size);
     }
@@ -802,7 +812,8 @@ struct SurfaceInteraction : Interaction<Float_, Spectrum_> {
 
     DRJIT_STRUCT(SurfaceInteraction, t, time, wavelengths, p, n, p_err, shape, uv,
                  sh_frame, frame_flipped, dp_du, dp_dv, dn_du, dn_dv,
-                 footprint, footprint_scale, wi, prim_index, instance_index, min_alpha)
+                 footprint, footprint_scale, wi, prim_index, instance_index,
+                 instance_prim_uv, min_alpha)
 };
 
 // -----------------------------------------------------------------------------

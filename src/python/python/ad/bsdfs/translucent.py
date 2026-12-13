@@ -1,60 +1,53 @@
-from __future__ import annotations  # Delayed parsing of type annotations
+"""Blender Translucent BSDF, a two-sided Lambertian transmitter."""
+
+from __future__ import annotations
 
 import drjit as dr
 import mitsuba as mi
 
+
 class TranslucentBSDF(mi.BSDF):
-    """
-    Translucent BSDF (Lambertian diffuse transmission) that matches Blender Cycles 4.5 Translucent shader node.
-
-    Attributes
-    ----------
-    color : mi.Texture or mi.Color3f
-        Underlying texture or color of the BSDF, default is white (mi.Color3f(1)).
-
-    TODO Support for normal maps
-    """
-
     def __init__(self, props):
-        mi.BSDF.__init__(self, props)
-
+        super().__init__(props)
         self.color = props.get_texture("color", 1.0)
-
-        self.m_flags = mi.BSDFFlags.DiffuseTransmission | mi.BSDFFlags.FrontSide | mi.BSDFFlags.BackSide
+        self.m_flags = (mi.BSDFFlags.DiffuseTransmission |
+                        mi.BSDFFlags.FrontSide | mi.BSDFFlags.BackSide)
         self.m_components = [self.m_flags]
 
-    def eval(self, ctx, si, wo, active):
-        active &= mi.Frame3f.cos_theta(si.wi) * mi.Frame3f.cos_theta(wo) >= mi.Float(0.0)
-        coso = dr.abs(mi.Frame3f.cos_theta(wo))
-        color = self.color.eval(si, active) 
-        # `mi.UnpolarizedSpectrum`, NOT `mi.Color3f`. MEASURED on mitsuba 3.10.0.dev1 /
-        # drjit 1.6.0.dev1: under `cuda_ad_rgb` the two are the SAME TYPE at width 3, so
-        # this is a strict no-op there; under `cuda_ad_spectral` `Color3f` is width 3
-        # while the value branch (a spectral texture eval) is width 4, and the call dies
-        # with `drjit.select(<drjit.cuda.ad.Bool>): Incompatible arguments.` -- so this
-        # BSDF could not be evaluated at all under any spectral variant.
-        return dr.select(active, mi.UnpolarizedSpectrum(0.0), color * dr.inv_pi * coso)
+    def eval(self, ctx, si, wo, active=True):
+        return self.eval_pdf(ctx, si, wo, active)[0]
 
-    def pdf(self, ctx, si, wo, active):
-        active &= mi.Frame3f.cos_theta(si.wi) * mi.Frame3f.cos_theta(wo) >= mi.Float(0.0)
-        coso = dr.abs(mi.Frame3f.cos_theta(wo))
-        return dr.select(active, 0.0, coso * dr.inv_pi)
-    
-    def sample(self, ctx, si, sample1, sample2, active = True):        
+    def pdf(self, ctx, si, wo, active=True):
+        # A hemisphere test alone cannot distinguish inactive lanes. The
+        # mask also matters for position-dependent fields on absent hits.
+        valid = ((si.wi.z * wo.z < 0.0) & active &
+                 ctx.is_enabled(+mi.BSDFFlags.DiffuseTransmission))
+        return dr.select(valid, dr.abs(wo.z) * dr.inv_pi, 0.0)
+
+    def eval_pdf(self, ctx, si, wo, active=True):
+        pdf = self.pdf(ctx, si, wo, active)
+        valid = pdf > 0.0
+        value = dr.select(valid, self.color.eval(si, valid) * pdf,
+                          mi.UnpolarizedSpectrum(0.0))
+        return (mi.mueller.depolarizer(value) if mi.is_polarized else value), pdf
+
+    def sample(self, ctx, si, sample1, sample2, active=True):
         bs = mi.BSDFSample3f()
         bs.wo = mi.warp.square_to_cosine_hemisphere(sample2)
-        bs.wo.z = dr.select(mi.Frame3f.cos_theta(si.wi) > mi.Float(0.0), -bs.wo.z, bs.wo.z)
+        bs.wo.z = dr.select(si.wi.z > 0, -bs.wo.z, bs.wo.z)
         bs.pdf = self.pdf(ctx, si, bs.wo, active)
         bs.eta = mi.Float(1.0)
-        bs.sampled_component = self.m_components[0]
+        bs.sampled_component = mi.UInt32(0)
         bs.sampled_type = +mi.BSDFFlags.DiffuseTransmission
+        valid = bs.pdf > 0.0
+        weight = dr.select(valid, self.color.eval(si, valid), mi.UnpolarizedSpectrum(0.0))
+        return bs, (mi.mueller.depolarizer(weight) if mi.is_polarized else weight)
 
-        return bs, self.color.eval(si, active)
-    
     def traverse(self, cb):
         cb.put('color', self.color, mi.ParamFlags.Differentiable)
 
-    def parameters_changed(self, keys):
-        print("🏝️ there is nothing to do here 🏝️")
+    def to_string(self):
+        return f'TranslucentBSDF[color={self.color}]'
+
 
 mi.register_bsdf("translucent", lambda props: TranslucentBSDF(props))
