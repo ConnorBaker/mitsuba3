@@ -135,6 +135,11 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
         if self.has_transmission:
             a.transmission = dr.clip(a.transmission, 0.0, 1.0)
             a.glass_tint = dr.clip(self.transmission_color.eval(si, active), 0.0, 1.0)
+            # OpenPBR 1.1, Dielectric base. An internal reflection cannot
+            # receive the initial highlight tint. The incident direction
+            # here still has its original sign, before two-sided evaluation.
+            a.glass_reflection_color = dr.select(
+                si.wi.z >= 0., a.dielectric_color, mi.UnpolarizedSpectrum(1.))
         if self.has_anisotropic:
             a.roughness, a.anisotropic = anisotropic_parameters(
                 dr.clip(a.roughness, 0.0, 1.0), dr.clip(a.anisotropic, 0.0, 1.0))

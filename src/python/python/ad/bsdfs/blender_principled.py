@@ -303,6 +303,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         attr.spec_ior_level = self.spec_ior_level.eval_1(si, active)
         attr.metal_tint = attr.spec_tint if self.has_spec_tint else None
         attr.dielectric_color = 1.0
+        attr.glass_reflection_color = 1.0
         attr.spec_eta = None
         attr.metallic = (
             self.metallic.eval_1(si, active) if self.has_metallic else mi.Float(0.0)
@@ -489,7 +490,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Transmission lobe
         if self.has_transmission:
-            weights.trans_reflect *= attenuation * attr.dielectric_color
+            weights.trans_reflect *= attenuation * attr.glass_reflection_color
             weights.trans_refract *= attenuation
             if self.cycles_tables:
                 glass_f0 = eta_to_r0(attr.eta) * attr.spec_tint
@@ -519,7 +520,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
                     # A black transmission tint leaves a reflective closure.
                     fss = dr.select(
                         dr.max(attr.glass_tint) > 0., attr.glass_tint,
-                        attr.dielectric_color * generalized_schlick_Fss(glass_f0, glass_eta),
+                        generalized_schlick_Fss(glass_f0, glass_eta),
                     )
                     _ms_glass = cycles_ggx.transmission(r, mu, glass_eta, fss)
                 else:
@@ -538,7 +539,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 spec_eta[attr.eta < 1.0] = 1.0 / spec_eta
             spec_r0 *= attr.spec_tint
 
-            weights.specular *= attenuation * attr.dielectric_color
+            weights.specular *= attenuation
             weights.specular[spec_eta == 1.0] = mi.UnpolarizedSpectrum(0.0)
 
             if self.cycles_tables:
@@ -634,6 +635,11 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 # The difference is LOST, and that loss is what the enum exists to switch off.
                 attenuation = layering(albedos.specular, weights.specular, attenuation)
 
+            # OpenPBR specular_color tints the exterior reflection only.
+            # Compute transmission into the diffuse layer from the untinted
+            # dielectric. Blender already includes its tint in spec_r0.
+            weights.specular *= attr.dielectric_color
+
         # Diffuse lobe
         weights.diffuse *= attenuation
         albedos.diffuse = mi.UnpolarizedSpectrum(attr.base_color)
@@ -660,7 +666,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             glass = sampling_weights.trans_reflect + sampling_weights.trans_refract
             fresnel = fresnel_generalized_schlick(dr.dot(wi_g, wh_g), glass_f0, glass_eta)
             reflection = dr.select(masks.trans_reflect,
-                                   dr.mean(fresnel * attr.dielectric_color), 0.)
+                                   dr.mean(fresnel * attr.glass_reflection_color), 0.)
             refraction = dr.select(masks.trans_refract,
                                    dr.mean((1. - fresnel) * attr.glass_tint), 0.)
             total = reflection + refraction
