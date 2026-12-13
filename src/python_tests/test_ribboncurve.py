@@ -75,6 +75,22 @@ def test_faces_each_ray(variant_cuda_ad_rgb, tmp_path):
     assert dr.allclose(si.sh_frame.n, -direction)
 
 
+def test_root_generated_and_point_object_coordinates(variant_cuda_ad_rgb, tmp_path):
+    scene = _ribbons(tmp_path, [
+        [(-1, 0, 0, .2), (0, 0, 0, .2), (1, 0, 0, .2)],
+        [(1.5, 0, 0, .2), (3, 0, 0, .2)],
+    ], to_object=mi.ScalarTransform4f().translate([1, 0, 0]),
+       generated_scale=mi.ScalarVector3f(.25, 1., 0.),
+       generated_offset=mi.ScalarVector3f(.1, .5, .5))
+    x = mi.Float([-.7, .5, 2.1])
+    si = scene.ray_intersect(mi.Ray3f(mi.Point3f(x, 0, -2), mi.Vector3f(0, 0, 1)))
+    assert dr.all(si.is_valid())
+    local = si.shape.eval_attribute_3('vertex_hsr_object', si)
+    generated = si.shape.eval_attribute_3('vertex_hsr_generated', si)
+    assert dr.allclose(local, mi.Vector3f(x + 1, 0, 0))
+    assert dr.allclose(generated, mi.Vector3f([.1, .1, .725], .5, .5))
+
+
 @pytest.mark.parametrize('points,kwargs,reason', [
     ([(0, 0, 0, .2)], {}, 'at least two'),
     ([(0, 0, 0, .2), (1, 0, 0, -.1)], {}, 'nonnegative'),

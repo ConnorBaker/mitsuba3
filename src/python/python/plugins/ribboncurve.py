@@ -8,6 +8,35 @@ and shading code on the device. Positions and radii are in world units.
 import drjit as dr
 import mitsuba as mi
 
+from .textures._base import TextureBase
+from .textures.texture_coordinate import _rows
+
+
+class _Coordinate(TextureBase):
+    """Object coordinates at the hit, or Generated at the first key of its strand."""
+
+    def __init__(self, to_object, generated=None):
+        super().__init__(mi.Properties())
+        self.to_object = to_object
+        self.generated = generated
+
+    def eval_3(self, si, active=True):
+        if self.generated is None:
+            return mi.Vector3f(self.to_object @ mi.Point3f(si.p))
+        roots, indices, scale, offset = self.generated
+        index = dr.gather(mi.UInt32, indices, si.prim_index, active)
+        p = dr.gather(mi.Point3f, roots, index, active)
+        return dr.fma(mi.Vector3f(self.to_object @ p), scale, offset)
+
+    def eval_color3(self, si, active=True):
+        return mi.Color3f(self.eval_3(si, active))
+
+    def is_spatially_varying(self):
+        return True
+
+    def to_string(self):
+        return 'RibbonCoordinate[]'
+
 
 def _segments(points, offsets):
     """Turn each interval into four key indices with constant endpoint extension."""
@@ -105,6 +134,8 @@ class RibbonCurve(mi.Shape):
         super().__init__(props)
         if self.is_emitter() or 'to_world' in props:
             raise ValueError("Ribbon curves require non-emissive, world-space points")
+        if 'filename' not in props:
+            raise ValueError("Ribbon curves require a packed curve filename")
         self.steps = props.get('steps', 4)
         if type(self.steps) is not int or self.steps not in (1, 2, 4, 8, 16):
             raise ValueError("Ribbon steps must be 1, 2, 4, 8 or 16")
@@ -121,6 +152,21 @@ class RibbonCurve(mi.Shape):
         self.indices = tuple(mi.UInt32(k) for k in keys)
         self.points = mi.Vector4f(np.ascontiguousarray(points.T))
         dr.make_opaque(self.indices, self.points)
+        # Blender's particle curves use one Generated position per strand.
+        # Keep these as ordinary surface fields so shared mesh materials
+        # can query the same attributes on either kind of shape.
+        if 'to_object' in props:
+            transform = mi.Transform4f(_rows(props.get('to_object')))
+            self.add_texture_attribute('vertex_hsr_object', _Coordinate(transform))
+            if 'generated_scale' in props:
+                scale = mi.Vector3f(*map(float, props.get('generated_scale')))
+                offset = mi.Vector3f(*map(float, props.get('generated_offset')))
+                roots = mi.Point3f(np.ascontiguousarray(points[offsets[:-1], :3].T))
+                owner = mi.UInt32(np.repeat(np.arange(n, dtype=np.uint32),
+                                            np.diff(offsets).astype(np.int64) - 1))
+                dr.make_opaque(roots, owner)
+                generated = _Coordinate(transform, (roots, owner, scale, offset))
+                self.add_texture_attribute('vertex_hsr_generated', generated)
         self.initialize()
 
     def primitive_count(self):
@@ -183,16 +229,17 @@ class RibbonCurve(mi.Shape):
         # shading frame, with the signed width coordinate as its sine.
         si = dr.zeros(mi.SurfaceInteraction3f)
         si.t = dr.select(active, pi.t, dr.inf)
-        si.p = ray(si.t)
+        t = dr.select(active, pi.t, 0.)
+        si.p = ray(t)
         si.n = -_unit(ray.d)
-        si.p_err = dr.dot(dr.abs(si.n), dr.abs(ray.o) + dr.abs(ray.d * si.t)) * mi.math.PositionEpsilon
-        si.uv = pi.prim_uv
-        _, tangent = _cubic(self._controls(pi.prim_index, active), pi.prim_uv.x)
+        si.p_err = dr.dot(dr.abs(si.n), dr.abs(ray.o) + dr.abs(ray.d * t)) * mi.math.PositionEpsilon
+        si.uv = dr.select(active, pi.prim_uv, mi.Vector2f(0))
+        _, tangent = _cubic(self._controls(pi.prim_index, active), si.uv.x)
         si.dp_du = _xyz(tangent)
         si.dp_dv = dr.cross(si.dp_du, si.n)
         side = _unit(si.dp_dv)
         center = _unit(dr.cross(side, si.dp_du))
-        sine = pi.prim_uv.y
+        sine = si.uv.y
         rounded = _unit(side * sine + center * dr.safe_sqrt(1 - dr.square(sine)))
         si.sh_frame.n = dr.select(dr.squared_norm(rounded) > 0, rounded, si.n)
         si.sh_frame.s = si.dp_du

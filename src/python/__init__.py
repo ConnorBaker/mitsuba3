@@ -140,8 +140,8 @@ def set_variant(*args: str) -> None:
             for module_name in ('mitsuba.python.ad.integrators',
                                 'mitsuba.python.ad.loaders',
                                 'mitsuba.python.ad.bsdfs',
-                                'mitsuba.python.plugins.ribboncurve',
                                 'mitsuba.python.plugins.textures',
+                                'mitsuba.python.plugins.ribboncurve',
                                 'mitsuba.python.plugins.emitters'):
                 _importlib.reload(_importlib.import_module(module_name))
 
