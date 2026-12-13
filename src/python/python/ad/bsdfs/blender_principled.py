@@ -804,14 +804,27 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 # while the BLACK-base control showed the full +2.48% at roughness 0.8, because
                 # with `base_color` 0 there is no substrate for the boost to be stolen back by.
                 # A control that only works on one of the two arms is the tell.
-                albedos.specular *= _S * energy
-                attenuation = layering(albedos.specular, weights.specular, attenuation)
-                weights.specular *= _S
+                darkening = _S * energy
             else:
                 # Plain GGX: Cycles sets neither term, so the substrate is attenuated by the
                 # full Fresnel reflectance while the lobe delivers only `reflectance * E`.
                 # The difference is LOST, and that loss is what the enum exists to switch off.
-                attenuation = layering(albedos.specular, weights.specular, attenuation)
+                darkening = 1.
+
+            effective_albedo = albedos.specular * darkening
+            if self.cycles_tables:
+                # closure_layer_albedo() takes the maximum of the Fresnel
+                # albedo alone. The closure weight includes the (colored)
+                # multiscatter darkening and the remaining layer budget.
+                # Reducing their product instead leaks the strongest tint
+                # into all three channels, even under a neutral substrate.
+                spent = weights.specular * darkening * dr.max(albedos.specular)
+                attenuation = dr.minimum(dr.maximum(attenuation - spent, 0.), attenuation)
+            else:
+                attenuation = layering(effective_albedo, weights.specular, attenuation)
+            albedos.specular = effective_albedo
+            if self.multiscatter:
+                weights.specular *= _S
 
             # OpenPBR specular_color tints the exterior reflection only.
             # Compute transmission into the diffuse layer from the untinted

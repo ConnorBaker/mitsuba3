@@ -94,3 +94,26 @@ def test_layered_emission_sampling(variant_cuda_ad_rgb, native):
         assert dr.all(si.is_valid())
         dr.assert_allclose(weight, light.eval(si) * (4. * math.pi * (1 if native else 2)),
                            rtol=1.e-5, atol=1.e-5)
+
+
+@pytest.mark.parametrize('ior,r,mu,ggx,multi', [
+    # Direct host evaluation of Cycles 5.3.1 scene/shader.tables with
+    # specular tint (1, .2, 0), level .5 and no layers above the dielectric.
+    (1.5, .5, .2, .83320594, (.85649605, .85718562, .85735724)),
+    (2.4, .8, .1, .78197674, (.81319142, .81638277, .81712891)),
+    (3., 1., 1., .74934603, (.89901476, .91626936, .91995729)),
+])
+@pytest.mark.parametrize('multiscatter', [False, True])
+def test_colored_specular_budget(variant_cuda_ad_rgb, ior, r, mu, ggx, multi, multiscatter):
+    bsdf = mi.load_dict({
+        'type': 'blender_principled', 'cycles_tables': True, 'two_sided': True,
+        'spec_ior_level': .5, 'eta': ior, 'roughness': r, 'base_color': 1.,
+        'spec_tint': _rgb((1., .2, 0.)), 'multiscatter': multiscatter,
+    })
+    ctx = mi.BSDFContext()
+    ctx.type_mask = +mi.BSDFFlags.DiffuseReflection
+    expected = mi.Color3f(*(multi if multiscatter else [ggx] * 3))
+    for side in (1., -1.):
+        value, pdf = bsdf.eval_pdf(ctx, _interaction(side * mu), mi.Vector3f(0., 0., side))
+        dr.assert_allclose(value * math.pi, expected, atol=2.e-6)
+        dr.assert_allclose(pdf, 1. / math.pi, atol=1.e-6)
