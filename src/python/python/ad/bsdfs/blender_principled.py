@@ -756,11 +756,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         if use_rot and attr.anisotropic_rot is not None:
             dp_du = mi.Transform4f().rotate(si.n, attr.anisotropic_rot * 360.0) @ dp_du
         dp_du = si.to_local(dp_du)
-        g_frame = mi.Frame3f()
-        g_frame.n = n_out
-        g_frame.s = dr.normalize(-n_out * dr.dot(n_out, dp_du) + dp_du)
-        g_frame.t = dr.cross(g_frame.n, g_frame.s)
-        return g_frame
+        return tangent_frame(n_out, dp_du)
 
     def _bump_shadowing(self, si, frame, wo, is_eval):
         """Cycles' `bump_shadowing_term` (`kernel/closure/bsdf.h`).
