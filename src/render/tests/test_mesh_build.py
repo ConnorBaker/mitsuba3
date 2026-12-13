@@ -164,6 +164,25 @@ def test04_corner_build_basic(variants_all_rgb):
     assert m.vertex_count() == 4
 
 
+@pytest.mark.parametrize("dtype", [np.int32, np.uint32])
+def test_corner_indices_read_only(variants_all_rgb, dtype):
+    """A DCC can expose immutable index buffers for the entire snapshot."""
+    positions, corner_vertex, uv = quad_corners()
+    indices = [corner_vertex.astype(dtype), np.arange(6, dtype=dtype),
+               np.array([0, 3, 6], dtype=dtype)]
+    for buf in indices:
+        buf.flags.writeable = False
+    before = [buf.copy() for buf in indices]
+    m = mi.Mesh("readonly")
+    m.from_corners(positions=positions, corner_vertex=indices[0],
+                   corner_index=indices[1], face_offsets=indices[2],
+                   texcoords=uv)
+    assert np.array_equal(faces_of(m), [[0, 1, 2], [0, 2, 3]])
+    for buf, original in zip(indices, before):
+        assert not buf.flags.writeable
+        assert np.array_equal(buf, original)
+
+
 @pytest.mark.parametrize("hard_edge", [False, True])
 def test05_corner_build_seam_maps(variant_scalar_rgb, hard_edge):
     """A UV seam splits the shared vertices, which nonetheless remain a

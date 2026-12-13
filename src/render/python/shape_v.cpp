@@ -405,7 +405,7 @@ using NdPoints = nb::ndarray<const float, nb::shape<-1, 3>, nb::c_contig,
 using NdTexcoords = nb::ndarray<const float, nb::shape<-1, 2>, nb::c_contig,
                                 nb::device::cpu>;
 
-using NdIndex = nb::ndarray<nb::ndim<1>, nb::c_contig, nb::device::cpu>;
+using NdIndex = nb::ndarray<nb::ro, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
 /// Reinterpret a 32-bit index array as unsigned. Negative entries turn into
 /// large indices, which the subsequent bounds checks reject.
