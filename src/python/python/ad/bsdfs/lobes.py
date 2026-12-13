@@ -171,7 +171,8 @@ def microfacet_fresnel(
 
 
 def microfacet_compute_alphas(
-    roughness: mi.Float, anisotropic: mi.Float, min_alpha: mi.Float = 0.0
+    roughness: mi.Float, anisotropic: mi.Float, min_alpha: mi.Float = 0.0,
+    *, numerical_floor=1e-4
 ) -> Tuple[mi.Float, mi.Float]:
     """
     Calculates the microfacet distribution parameters based on Disney Course Notes
@@ -192,8 +193,9 @@ def microfacet_compute_alphas(
     # DIFFERENT distributions exactly where the energy tables are least forgiving --
     # measured as the whole of `Steel Coated`'s furnace deficit (0.6014 at the
     # roughness-1 corner, parity at 0.1793 where no axis clamps).
-    ax = dr.minimum(dr.maximum(dr.maximum(1e-4, min_alpha), roughness_2 / aspect), 1.0)
-    ay = dr.minimum(dr.maximum(dr.maximum(1e-4, min_alpha), roughness_2 * aspect), 1.0)
+    floor = dr.maximum(numerical_floor, min_alpha)
+    ax = dr.minimum(dr.maximum(floor, roughness_2 / aspect), 1.0)
+    ay = dr.minimum(dr.maximum(floor, roughness_2 * aspect), 1.0)
     return ax, ay
 
 

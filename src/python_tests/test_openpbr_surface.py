@@ -62,6 +62,46 @@ def test_diffuse_limit_and_alpha_zero(variant_cuda_ad_rgb):
         assert dr.allclose(weight, 1)
 
 
+@pytest.mark.parametrize('side', [1., -1.])
+@pytest.mark.parametrize('transmission_color', [.0, .8])
+def test_initial_glass_reflection_tint(variant_cuda_ad_rgb, side, transmission_color):
+    # OpenPBR 1.1, Dielectric base. The specular tint affects the initial
+    # reflection only, including for colored glass and total absorption.
+    params = {'type': 'open_pbr_surface', 'transmission_weight': 1.,
+              'transmission_color': transmission_color, 'specular_roughness': .5}
+    tint = (.15, .4, .65)
+    tinted = mi.load_dict({**params, 'specular_color': _color(*tint)})
+    white = mi.load_dict(params)
+    ctx, si = mi.BSDFContext(), _interaction()
+    si.wi = mi.Vector3f(0., 0., side)
+    for reflection in (True, False):
+        wo = si.wi if reflection else -si.wi
+        ref = white.eval(ctx, si, wo)
+        if reflection or transmission_color:
+            assert dr.all(dr.min(ref) > 0)
+        scale = mi.Color3f(*tint) if reflection and side > 0 else 1.
+        dr.assert_allclose(tinted.eval(ctx, si, wo), ref * scale, rtol=2e-6, atol=1e-7)
+        if side < 0.:
+            dr.assert_allclose(tinted.pdf(ctx, si, wo), white.pdf(ctx, si, wo),
+                               rtol=2e-6, atol=1e-7)
+
+
+def test_tint_preserves_diffuse_energy(variant_cuda_ad_rgb):
+    ctx, si, wo = mi.BSDFContext(), _interaction(), mi.Vector3f(0, 0, 1)
+
+    def substrate(tint):
+        params = {'type': 'open_pbr_surface', 'specular_color': tint,
+                  'specular_roughness': .6}
+        both = mi.load_dict({**params, 'base_color': _color(.2, .5, .8)})
+        highlight = mi.load_dict({**params, 'base_color': 0.})
+        return both.eval(ctx, si, wo) - highlight.eval(ctx, si, wo)
+
+    expected = substrate(1.)
+    assert dr.all(dr.min(expected) > 0)
+    dr.assert_allclose(substrate(.0), expected, rtol=2e-6, atol=1e-7)
+    dr.assert_allclose(substrate(_color(.1, .2, .3)), expected, rtol=2e-6, atol=1e-7)
+
+
 @pytest.mark.parametrize('kwargs', [
     {},
     {'base_metalness': 1.0, 'specular_color': _color(0.8, 0.55, 1.0)},

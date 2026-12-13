@@ -44,7 +44,9 @@ scene = mi.load_dict({"type": "scene", "object": shape})
 ```
 
 The [converter](src/python/python/materialx.py) validates a private copy
-and resolves images relative to the source or an explicit `directory`.
+and resolves images relative to the source or an explicit `directory`. Use
+`geometry="/Body/Trim", look="Day"` in place of `material="Paint"` for
+a unique MaterialX material assignment. This selects the surface only.
 Primary UVs support affine image placement and procedural fields. The
 native library expands checkerboard, circle, ramp4, range, HSV and color
 adjustment graphs. Secondary UVs and non-affine image maps fail. Choose
@@ -56,14 +58,16 @@ displacement and media need separate handling.
 ## Blender closures and tests
 
 `blender_principled` keeps the older GGX tables by default. Set
-`cycles_tables=True` for Blender 5.3.1 data and side-aware glass.
+`cycles_tables=True` for Blender 5.3.1 data and side-aware glass. Filtered
+widths with `alpha_x * alpha_y <= 2e-10` produce discrete events. The finite
+GGX evaluator retains Mitsuba's 1e-4 minimum width per axis.
 `open_pbr_surface` enables this by default. Paired Glossy, Metallic, Glass
 and Refraction use separate `blender_*` closures. `blender_thin_glass`
 models an uncoated sheet with oblique absorption and internal reflections.
 Polished indirect crossings require the paired path integrator's ray masks.
 
 Run the [Python tests](src/python_tests) for `materialx_*`, `openpbr_surface`,
-`mapped_frames`, `cycles_ggx`, `blender_*` and `principled_rough_glass` with
+`mapped_frames`, `cycles_ggx`, `blender_*` and `principled_*` with
 CUDA. Confirm that the optional MaterialX tests ran.
 
 The [table notices](src/python/python/ad/bsdfs/tables/NOTICE-cycles-ggx.txt)
