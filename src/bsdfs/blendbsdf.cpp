@@ -121,6 +121,8 @@ public:
             else
                 weight = 1.f - weight;
             auto [bs, result] = m_nested_bsdf[sample_first ? 0 : 1]->sample(ctx2, si, sample1, sample2, active);
+            if (!sample_first)
+                bs.sampled_component += (uint32_t) m_nested_bsdf[0]->component_count();
             result *= weight;
             return { bs, result };
         }
@@ -128,33 +130,36 @@ public:
         BSDFSample3f bs = dr::zeros<BSDFSample3f>();
         Spectrum result(0.f);
 
-        Mask m0 = active && sample1 >  weight,
-             m1 = active && sample1 <= weight;
+        // Conditional samples on a discrete or 1D lobe cannot be mixed
+        // with a density per unit solid angle. Only evaluate the other
+        // material for successful samples of a smooth component.
+        auto sample_child = [&](uint32_t i, const Float &fraction,
+                                const Float &xi, Mask choose) {
+            if (dr::none_or<false>(choose))
+                return;
+            Float probability = dr::detach(fraction);
+            auto [child, weight_i] = m_nested_bsdf[i]->sample(
+                ctx, si, xi / dr::select(choose, probability, 1.f),
+                sample2, choose);
+            Mask valid = choose && child.pdf > 0.f;
+            Mask smooth = valid && has_flag(child.sampled_type, BSDFFlags::Smooth);
 
-        if (dr::any_or<true>(m0)) {
-            auto [bs0, result0] = m_nested_bsdf[0]->sample(
-                ctx, si, (sample1 - weight) / (1 - weight), sample2, m0);
-            auto [eval1, pdf1] = m_nested_bsdf[1]->eval_pdf(ctx, si, bs0.wo, m0);
-            auto pdf_weighted = weight * pdf1 + (1.f - weight) * bs0.pdf;
-            auto result_weighted = (weight * eval1 + (1.f - weight) * result0 * bs0.pdf) 
-                                    * dr::select(pdf_weighted > 0.f, dr::rcp(pdf_weighted), 0.f);
-            bs0.pdf = pdf_weighted;
-            dr::masked(bs, m0) = bs0;
-            dr::masked(result, m0) = result_weighted;
-        }
+            auto [other, pdf] = m_nested_bsdf[1 - i]->eval_pdf(ctx, si, child.wo, smooth);
+            Spectrum value = fraction * weight_i * child.pdf +
+                             dr::select(smooth, (1.f - fraction) * other, Spectrum(0.f));
+            child.pdf = probability * child.pdf +
+                        dr::select(smooth, (1.f - probability) * pdf, 0.f);
+            if (i == 1)
+                child.sampled_component += (uint32_t) m_nested_bsdf[0]->component_count();
+            dr::masked(bs, valid) = child;
+            dr::masked(result, valid) = value / dr::select(valid, child.pdf, 1.f);
+        };
 
-        if (dr::any_or<true>(m1)) {
-            auto [bs1, result1] = m_nested_bsdf[1]->sample(
-                ctx, si, sample1 / weight, sample2, m1);
-            auto [eval0, pdf0] = m_nested_bsdf[0]->eval_pdf(ctx, si, bs1.wo, m1);
-            auto pdf_weighted = weight * bs1.pdf + (1.f - weight) * pdf0;
-            auto result_weighted = (weight * result1 * bs1.pdf + (1.f - weight) * eval0) 
-                                    * dr::select(pdf_weighted > 0.f, dr::rcp(pdf_weighted), 0.f);
-            bs1.pdf = pdf_weighted;
-            dr::masked(bs, m1) = bs1;
-            dr::masked(result, m1) = result_weighted;
-        }
-
+        // sample1 may be exactly zero. Avoid selecting a zero-width lobe
+        // or dividing by zero at either endpoint of the weight interval.
+        Mask second = sample1 < weight || weight == 1.f;
+        sample_child(0, 1.f - weight, sample1 - dr::detach(weight), active && !second);
+        sample_child(1, weight, sample1, active && second);
 
         return { bs, result };
     }
