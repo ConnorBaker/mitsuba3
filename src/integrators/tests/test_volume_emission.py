@@ -143,12 +143,25 @@ def test_emission_constraints(variants_all_rgb):
 
 def test_no_silent_prb_loss(variant_cuda_ad_rgb):
     scene = mi.load_dict(_scene('prbvolpath', {'type': 'homogeneous', 'emission': .5}))
+    # Check the public per-integrator entry point. mi.render wraps the cause
+    # in the generic dr.custom error when recording a differentiable render.
     with pytest.raises(RuntimeError, match='cannot replay medium emission'):
-        mi.render(scene, spp=1)
+        scene.integrator().render(scene, spp=1)
 
 
 def test_emission_at_volume_limit(variants_all_rgb):
     scene = _scene('volpath', {'type': 'homogeneous', 'sigma_t': .5, 'albedo': .9,
                                 'emission': .3}, cycles_lobe_limits=True, volume_max_depth=0)
-    scene['integrator']['max_depth'] = 2
-    np.testing.assert_allclose(_render(scene, 32)[..., :3], .3 * _length(.5), atol=2e-4)
+    # The camera segment is deterministic even in a scattering medium.
+    scene['integrator']['max_depth'] = 1
+    direct = _render(scene, 32)[..., :3]
+    np.testing.assert_allclose(direct, .3 * _length(.5), atol=2e-4)
+    # Cycles' zero indirect volume bounces still permits direct scattering.
+    # There are no other real interactions in this scene. The entire image
+    # must equal an explicit single-scatter control with the same draws.
+    scene['integrator']['max_depth'] = 8
+    limited = _render(scene, 32)[..., :3]
+    scene['integrator'].update(max_depth=2, volume_max_depth=-1)
+    control = _render(scene, 32)[..., :3]
+    assert np.all(control > direct)
+    np.testing.assert_allclose(limited, control, rtol=1e-6, atol=1e-6)
