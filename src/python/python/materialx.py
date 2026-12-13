@@ -125,6 +125,32 @@ def _material(mx, doc, material, geometry, look):
     return node
 
 
+def _translation_inputs(shader):
+    """Expose each source as a unique output of one private graph.
+
+    MaterialX 1.39.4 ShaderTranslator uses the first output's graph as
+    its workspace, looks up all incoming nodes there by local name and
+    removes their outputs. Direct node links have no output to consume.
+    Native graph interfaces keep direct links, shared outputs and nodes
+    with the same name in different graphs distinct.
+    """
+    workspace = None
+    for index, port in enumerate(shader.getInputs()):
+        if not port.getConnectedNode():
+            continue
+        if workspace is None:
+            workspace = shader.getDocument().addNodeGraph()
+        name = f'input{index}'
+        kind = port.getType()
+        inlet = workspace.addInput(name, kind)
+        inlet.copyContentFrom(port)
+        node = workspace.addNode('dot', f'pass{index}', kind)
+        node.addInput('in', kind).setInterfaceName(name)
+        output = workspace.addOutput(f'out{index}', kind)
+        output.setConnectedNode(node)
+        port.setConnectedOutput(output)
+
+
 def _shader(source, material, translate, *, geometry=None, look=None):
     mx, library = _libraries()
     if isinstance(source, mx.Document):
@@ -180,9 +206,16 @@ def _shader(source, material, translate, *, geometry=None, look=None):
                     continue
                 raise MaterialXError(f"Unsupported translation input {port.getNamePath()}.")
             if port.getName() == 'opacity':
-                if not port.hasValueString() or len(set(port.getValue())) > 1:
+                upstream = port.getConnectedNode()
+                gray = (upstream and upstream.getCategory() == 'convert'
+                        and upstream.getInput('in') and upstream.getInput('in').getType() == 'float')
+                if not gray and (not port.hasValueString() or len(set(port.getValue())) > 1):
                     raise MaterialXError("Only scalar Standard Surface opacity is supported.")
-        gen.ShaderTranslator.create().translateShader(shader, 'open_pbr_surface')
+        _translation_inputs(shader)
+        try:
+            gen.ShaderTranslator.create().translateShader(shader, 'open_pbr_surface')
+        except (LookupError, RuntimeError) as exc:
+            raise MaterialXError(f"Cannot translate {shader.getNamePath()}: {exc}") from exc
         graphs = {p.getNodeGraphString() for p in shader.getInputs() if p.hasNodeGraphString()}
         for name in graphs:
             doc.getNodeGraph(name).flattenSubgraphs(
@@ -763,6 +796,13 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     for name in _SURFACE:
         if name in names:
             params[name] = _field(value(name))
+    eta = params.get('specular_ior', 1.5)
+    if eta == 0. and params.get('specular_weight') == 0.:
+        # MaterialX 1.39.4 standard_surface_velvet sets both to zero.
+        # Zero weight gives an exactly matched interface for any IOR.
+        params['specular_ior'] = 1.
+    elif not isinstance(eta, dict) and (not math.isfinite(eta) or eta <= 0.):
+        raise MaterialXError("OpenPBR specular_ior must be finite and positive.")
     result = {'bsdf': params}
     intensity = value('emission_luminance')
     if intensity:

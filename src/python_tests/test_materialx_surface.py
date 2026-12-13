@@ -95,6 +95,93 @@ def test_emission_scale_and_opacity(variant_cuda_ad_rgb):
     assert props['emitter']['radiance']['value'] == [12.5, 6.25, 3.125]
 
 
+def _spatial_indices(category='open_pbr_surface'):
+    doc, shader = _material(category)
+    uv = doc.addNode('texcoord', 'UV', 'vector2')
+    u = doc.addNode('extract', 'U', 'float')
+    u.setConnectedNode('in', uv)
+    u.setInputValue('index', 0, 'integer')
+    v = doc.addNode('extract', 'V', 'float')
+    v.setConnectedNode('in', uv)
+    v.setInputValue('index', 1, 'integer')
+    ior = doc.addNode('add', 'Index', 'float')
+    ior.setConnectedNode('in1', u)
+    ior.setInputValue('in2', 1.)
+    standard = category == 'standard_surface'
+    shader.setConnectedNode('specular_IOR' if standard else 'specular_ior', ior)
+    shader.setConnectedNode('specular' if standard else 'specular_weight', v)
+    shader.setInputValue('transmission' if standard else 'transmission_weight', 1.)
+    return doc
+
+
+@pytest.mark.parametrize('origin', ['lower_left', 'upper_left'])
+@pytest.mark.parametrize('category', ['open_pbr_surface', 'standard_surface'])
+def test_materialx_ior_and_weight_map(variant_cuda_ad_rgb, origin, category, tmp_path):
+    import drjit as dr
+    import mitsuba as mi
+
+    doc = _spatial_indices(category)
+    path = _write(doc, tmp_path / 'variable.mtlx')
+    params = load_materialx(path, uv_origin=origin,
+                            translate_standard_surface=category == 'standard_surface')['bsdf']
+    assert isinstance(params['specular_ior'], dict)
+    assert isinstance(params['specular_weight'], dict)
+    bsdf = mi.load_dict(params)
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.n = mi.Normal3f(0., 0., 1.)
+    si.sh_frame = mi.Frame3f(si.n)
+    si.wi = mi.Vector3f(0., 0., 1.)
+    for u, v in ((.3, .25), (.4, .75), (0., .5), (.4, 0.)):
+        si.uv = mi.Point2f(u, v)
+        weight = v if origin == 'lower_left' else 1. - v
+        amp = np.sqrt(weight) * u / (u + 2.)
+        expected = float((1. + amp) / (1. - amp))
+        dr.assert_allclose(bsdf.fetch_attributes(si, True).eta, expected, atol=2e-6)
+        b, w = bsdf.sample(mi.BSDFContext(), si, .8, [.12, .43])
+        dr.assert_allclose(b.eta, expected, atol=2e-6)
+        assert dr.all((b.pdf > 0.) & (w[0] > 0.))
+
+
+def test_invalid_specular_index(variant_cuda_ad_rgb):
+    doc, shader = _material()
+    shader.setInputValue('specular_ior', 0.)
+    with pytest.raises(MaterialXError, match='specular_ior'):
+        load_materialx(doc)
+    shader.setInputValue('specular_weight', 0.)
+    assert load_materialx(doc)['bsdf']['specular_ior'] == 1.
+
+
+def test_translate_separate_graphs_with_same_local_node_name(variant_cuda_ad_rgb):
+    doc, shader = _material('standard_surface')
+    for graph, key, value in [('Index', 'specular_IOR', 1.61), ('Weight', 'specular', .76)]:
+        scope = doc.addNodeGraph(graph)
+        node = scope.addNode('constant', 'Same', 'float')
+        node.setInputValue('value', value)
+        out = scope.addOutput('out', 'float')
+        out.setConnectedNode(node)
+        shader.setConnectedOutput(key, out)
+    before = mx.writeToXmlString(doc)
+    surface = load_materialx(doc, translate_standard_surface=True)['bsdf']
+    assert surface['specular_ior'] == pytest.approx(1.61)
+    assert surface['specular_weight'] == pytest.approx(.76)
+    assert mx.writeToXmlString(doc) == before
+
+
+def test_direct_grayscale_opacity(variant_cuda_ad_rgb):
+    import drjit as dr
+    import mitsuba as mi
+
+    doc = _spatial_indices('standard_surface')
+    gray = doc.addNode('convert', 'Gray', 'color3')
+    gray.setConnectedNode('in', doc.getNode('V'))
+    doc.getNode('Surface').setConnectedNode('opacity', gray)
+    params = load_materialx(doc, translate_standard_surface=True)['bsdf']
+    bsdf = mi.load_dict(params)
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.uv = mi.Point2f(.6, .4)
+    dr.assert_allclose(bsdf.fetch_attributes(si, True).alpha, .4)
+
+
 def test_ambiguous_or_unsupported_graph(variant_cuda_ad_rgb):
     doc, shader = _material()
     doc.addMaterialNode('Paint2', shader)
