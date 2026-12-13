@@ -582,10 +582,14 @@ public:
 
             if (dr::any_or<true>(active_medium)) {
                 Mask homogeneous = active_medium && medium->is_homogeneous();
-                auto mei = detail::sample_flight<Spectrum, false>(
-                    medium, ray, sampler->next_1d(active_medium), channel,
-                    homogeneous, active_medium);
-                dr::masked(ray.maxt, homogeneous && mei.is_valid()) = dr::minimum(mei.t, remaining_dist);
+                // Homogeneous shadow segments have a known survival probability.
+                // Integrate the free-flight draw out of the estimator. Trace to
+                // the next surface or emitter so each medium transition still
+                // contributes its own exact optical depth. Keep the sampler
+                // dimension and the heterogeneous tracking path unchanged.
+                auto mei = medium->sample_interaction(
+                    ray, sampler->next_1d(active_medium), channel, active_medium);
+                dr::masked(mei.t, homogeneous) = dr::Infinity<Float>;
                 Mask intersect = needs_intersection && active_medium;
                 if (dr::any_or<true>(intersect))
                     dr::masked(si, intersect) = scene->ray_intersect(
@@ -597,12 +601,13 @@ public:
 
                 Mask is_spectral = medium->has_spectral_extinction() && active_medium;
                 Mask not_spectral = !is_spectral && active_medium;
-                if (dr::any_or<true>(is_spectral)) {
+                Mask attenuate = is_spectral || homogeneous;
+                if (dr::any_or<true>(attenuate)) {
                     auto [tr, free_flight_pdf] = detail::shadow_flight_pdf(
                         mei, dr::minimum(remaining_dist, si.t));
-                    detail::mix_flight_pdf<Spectrum, false>(free_flight_pdf, homogeneous);
-                    Float tr_pdf = index_spectrum(free_flight_pdf, channel);
-                    dr::masked(transmittance, is_spectral) *= dr::select(tr_pdf > 0.f, tr / tr_pdf, 0.f);
+                    Float tr_pdf = dr::select(homogeneous, 1.f,
+                                              index_spectrum(free_flight_pdf, channel));
+                    dr::masked(transmittance, attenuate) *= dr::select(tr_pdf > 0.f, tr / tr_pdf, 0.f);
                 }
 
                 // Handle exceeding the maximum distance by medium sampling

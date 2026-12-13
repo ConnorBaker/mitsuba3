@@ -6,9 +6,10 @@ NAMESPACE_BEGIN(mitsuba)
 NAMESPACE_BEGIN(detail)
 
 /* A fixed RGB channel has no collision support in homogeneous media
-   where its extinction vanishes. Without pathwise spectral MIS, use
-   the equal mixture of the three free-flight laws at *each* segment.
-   Splitting the original draw leaves the other sampler dimensions alone.
+   where its extinction vanishes. In volpathmis without pathwise spectral
+   MIS, use the same equal RGB mixture for each distance proposal on both
+   subpaths. The simpler volpath integrator weights forward flights by
+   throughput and integrates homogeneous shadow segments analytically.
    The heterogeneous plugin already uses one common tracking rate. */
 template <typename Spectrum, bool SpectralMis, typename MediumPtr, typename Ray,
           typename Float, typename UInt32, typename Mask>
