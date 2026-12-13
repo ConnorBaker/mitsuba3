@@ -559,10 +559,16 @@ class OrenNayarLobe:
         # follows Cycles and tests only the outgoing direction, and unclamped it would put a
         # negative `cos_theta_i` into `oren_nayar_G` (through `acos` and a `tan`) and into
         # the `t` denominator.
-        cos_theta_i = dr.maximum(mi.Frame3f.cos_theta(wi), 0.0)
-        cos_theta_o = dr.maximum(mi.Frame3f.cos_theta(wo), 0.0)
+        cos_theta_i = dr.clip(mi.Frame3f.cos_theta(wi), 0.0, 1.0)
+        cos_theta_o = dr.clip(mi.Frame3f.cos_theta(wo), 0.0, 1.0)
 
-        sigma = dr.clip(roughness, 0.0, 1.0)
+        # As of Cycles 5.3, bsdf_oren_nayar_param uses one copy of
+        # saturated albedo in the compensation term. The closure weight
+        # already supplies the second factor of the base color.
+        albedo = dr.clip(albedo, 0.0, 1.0)
+        rough = roughness >= 1e-5
+        # Avoid an unselected infinity in Eavg / (1 - Eavg) at sigma=0.
+        sigma = dr.select(rough, dr.minimum(roughness, 1.0), 1.0)
         A = 1.0 / (dr.pi + sigma * (dr.pi / 2.0 - 2.0 / 3.0))
         B = sigma * A
 
@@ -570,7 +576,7 @@ class OrenNayarLobe:
         E_avg = A * dr.pi + ((2 * dr.pi - 5.6) / 3.0) * B
         Ems = (
             dr.inv_pi
-            * dr.square(albedo)
+            * albedo
             * (E_avg / (1.0 - E_avg))
             / (1.0 - albedo * (1.0 - E_avg))
         )
@@ -579,7 +585,7 @@ class OrenNayarLobe:
             sin_theta = dr.sqrt(1.0 - dr.square(cos_theta))
             theta = dr.acos(cos_theta)
             G = sin_theta * (theta - 2.0 / 3.0 - sin_theta * cos_theta) + 2.0 / 3.0 * (
-                sin_theta / cos_theta
+                sin_theta / dr.maximum(cos_theta, 1e-6)
             ) * (1.0 - dr.square(sin_theta) * sin_theta)
             # The tan(theta) term starts to act up at low cos_theta, so fall back to Taylor expansion.
             G[cos_theta < 1e-6] = (dr.pi / 2.0 - 2.0 / 3.0) - cos_theta
@@ -598,8 +604,8 @@ class OrenNayarLobe:
 
         value = cos_theta_o * (mi.UnpolarizedSpectrum(single_scatter) + multi_scatter)
 
-        # Fallback to Lambertian when roughness == 0.0
-        value[B <= 0.0] = mi.UnpolarizedSpectrum(cos_theta_o * dr.inv_pi)
+        # diffuse_roughness_is_almost_zero() selects Lambertian below 1e-5.
+        value = dr.select(rough, value, mi.UnpolarizedSpectrum(cos_theta_o * dr.inv_pi))
 
         pdf = dr.abs(cos_theta_o) * dr.inv_pi
 

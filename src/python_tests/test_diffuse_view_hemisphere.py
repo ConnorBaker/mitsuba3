@@ -30,7 +30,7 @@ alone. This test exercises the composite through the public `eval` / `sample`, s
 satisfied by fixing only one of them.
 
 THE PROPERTY, chosen so no constant has to be trusted. Configure the plugin as a pure
-Lambertian -- `diffuse_roughness = 0` takes `OrenNayarLobe`'s `B <= 0` branch, which is
+Lambertian -- `diffuse_roughness = 0` takes `OrenNayarLobe`'s Lambertian branch, which is
 `cos_theta_o / pi` -- and turn the bump correction off so the GGX softening is out of the way.
 Cycles' value then depends on `wo` alone, so `eval` at a view BELOW the closure horizon must
 EQUAL `eval` at a view above it, for the same `wo`. That is an identity, not a fitted number.
@@ -255,11 +255,13 @@ def cy_oren_nayar(n, v, l, albedo, roughness):
     a = 1.0 / (np.pi + sigma * (np.pi / 2 - 2.0 / 3.0))
     b = sigma * a
     nl = max(float(np.dot(n, l)), 0.0)
-    if b <= 0.0:
+    if roughness < 1e-5:
         return nl / np.pi
     nv = max(float(np.dot(n, v)), 0.0)
     Eavg = a * np.pi + ((2 * np.pi - 5.6) / 3.0) * b
-    Ems = (1.0 / np.pi) * albedo ** 2 * (Eavg / (1.0 - Eavg)) / (1.0 - albedo * (1.0 - Eavg))
+    # Blender 5.3 kernel/closure/bsdf_oren_nayar.h, bsdf_oren_nayar_param.
+    albedo = np.clip(albedo, 0., 1.)
+    Ems = (1.0 / np.pi) * albedo * (Eavg / (1.0 - Eavg)) / (1.0 - albedo * (1.0 - Eavg))
     ms_term = Ems * (1.0 - (a * np.pi + b * _cy_G(nv)))
     t = float(np.dot(l, v)) - nl * nv
     if t > 0.0:
