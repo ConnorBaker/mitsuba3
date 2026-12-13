@@ -827,6 +827,49 @@ def _apply_subsurface(result, shader, value, scene_units_per_meter):
     result['bsdf'].update(transmission_weight=1., transmission_color=1.)
 
 
+def _thin_window(params, value):
+    """Lower the smooth OpenPBR window directly to Mitsuba's thin dielectric.
+
+    Adobe openpbr_lobe_utils.h::openpbr_thin_wall_fresnel and Mitsuba
+    thindielectric.cpp use the same 2F/(1+F) sum of internal reflections.
+    Both color controls apply after this sum. Thin walls have no optical
+    interior, so depth, transmission scatter and absorption length are inert.
+    """
+    import mitsuba as mi
+    # The built-in plugin can load in other variants, whereas the
+    # MaterialX color controls here have only been defined in linear RGB.
+    if getattr(mi, 'is_spectral', False) or getattr(mi, 'is_polarized', False):
+        raise MaterialXError('OpenPBR thin windows require unpolarized RGB.')
+    for key, expected in (('transmission_weight', 1.), ('specular_roughness', 0.),
+                          ('base_metalness', 0.), ('subsurface_weight', 0.),
+                          ('geometry_opacity', 1.)):
+        if value(key) != expected:
+            raise MaterialXError(f'geometry_thin_walled windows require {key}={expected}.')
+    if 'geometry_normalmap' in params or 'geometry_coat_normalmap' in params:
+        raise MaterialXError('geometry_thin_walled windows require unmapped normals.')
+    eta = params.get('specular_ior', 1.5)
+    weight = params.get('specular_weight', 1.)
+    if (isinstance(eta, dict) or isinstance(weight, dict)
+            or not math.isfinite(weight) or weight < 0.):
+        raise MaterialXError('geometry_thin_walled windows require a constant specular_ior '
+                             'and nonnegative constant specular_weight.')
+
+    # openpbr_apply_specular_weight_to_ior, external medium = air at 1.
+    amplitude = math.sqrt(min(.9999, ((eta - 1.) / (eta + 1.))**2 * weight))
+    absolute = (1. + amplitude) / (1. - amplitude)
+    effective = 1. / absolute if eta < 1. else absolute
+
+    def tint(key):
+        rgb = value(key)
+        if isinstance(rgb, tuple) and not all(math.isfinite(c) for c in rgb):
+            raise MaterialXError(f'Nonfinite geometry_thin_walled window tint {key}.')
+        return _field(_expression('clip({0}, 0, 1)', lambda c: min(1., max(0., c)), rgb))
+
+    return {'type': 'thindielectric', 'ext_ior': 1., 'int_ior': effective,
+            'specular_reflectance': tint('specular_color'),
+            'specular_transmittance': tint('transmission_color')}
+
+
 def load_materialx(source, material=None, *, geometry=None, look=None,
                    translate_standard_surface=False,
                    layer_model='openpbr', luminance_scale=None, directory=None,
@@ -839,7 +882,9 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     ``layer_model='cycles'`` for Cycles coat/fuzz attenuation. Emission below
     unmapped fuzz or a Cycles coat is view dependent. Meshes from Blender
     supply a smooth-normal attribute. Standalone shapes use face normals.
-    Native OpenPBR coat and mapped normals still reject emission. The optional
+    Native OpenPBR coat and mapped normals still reject emission. Smooth
+    uncoated, fully transmitting thin sheets use Mitsuba thindielectric
+    with straight-through null transmission and no interior. The optional
     Standard Surface translation uses MaterialX's own approximate translation
     graph and is never automatic. Emissive graphs require an explicit scene
     radiance per nit. Bulk surfaces emit outwards, thin sheets emit on
@@ -895,9 +940,8 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
             raise MaterialXError(f"Unsupported OpenPBR direction input {key!r}.")
     coat, fuzz = value('coat_weight'), value('fuzz_weight')
     layered = coat or fuzz
-    if thin and (layered or value('transmission_weight')):
-        raise MaterialXError('geometry_thin_walled currently requires uncoated sheets '
-                             'without fuzz or glass transmission.')
+    if thin and layered:
+        raise MaterialXError('geometry_thin_walled requires uncoated sheets without fuzz.')
     if layered and layer_model == 'openpbr':
         layer = 'Fuzz' if fuzz else 'Coat'
         raise MaterialXError(f"{layer} requires layer_model='openpbr_coat' or 'cycles'.")
@@ -933,7 +977,9 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     elif not isinstance(eta, dict) and (not math.isfinite(eta) or eta <= 0.):
         raise MaterialXError("OpenPBR specular_ior must be finite and positive.")
     result = {'bsdf': params}
-    if thin:
+    if thin and value('transmission_weight'):
+        result['bsdf'] = _thin_window(params, value)
+    elif thin:
         # Radius and radius_scale have no effect for an infinitesimal sheet.
         params['geometry_thin_walled'] = True
         if subsurface:
