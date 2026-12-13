@@ -31,10 +31,16 @@ class WindowFilter(TextureBase):
             cb.put('specular_color', self.reflectance, mi.ParamFlags.Differentiable)
 
     def eval_color3(self, si, active=True):
-        f, ct, _, _ = mi.fresnel(dr.abs(si.wi.z), mi.Float(self.ior))
+        mu, eta = dr.abs(si.wi.z), mi.Float(self.ior)
+        f, ct, _, _ = mi.fresnel(mu, eta)
         color = dr.clip(self.absorption.eval(si, active), 0., 1.)
         # One crossing has length d/cos(theta_t) by Snell's law.
-        a = dr.select(ct < 0., dr.power(color, dr.rcp(dr.maximum(-ct, 1.e-8))), 0.)
+        # For equal indices, 1 - (1 - mu^2) loses small cosines in
+        # float32. Keep the exact straight-through angle and the limit at
+        # grazing, where a channel without absorption still transmits.
+        cosine = dr.select(eta == 1., mu, -ct)
+        a = dr.select(cosine > 0., dr.power(color, dr.rcp(dr.maximum(cosine, 1.e-8))),
+                      dr.select(color == 1., 1., 0.))
         denominator = 1. - dr.square(f * a)
         # T = a(1-f)^2 / (1-(af)^2). Divide by the native clear-pane
         # T0 = (1-f)/(1+f), cancelling the grazing zero analytically.

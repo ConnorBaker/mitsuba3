@@ -145,3 +145,25 @@ def test_cuda_matched_and_total_reflection(variant_cuda_ad_rgb, ior, mu):
         expected = mi.Color3f(.7, .2, 1.)
         dr.assert_allclose(bsdf.eval_null(si), 0.)
     dr.assert_allclose(weight * sample.pdf, expected, atol=1.e-6)
+
+
+@pytest.mark.parametrize('ior,weight', [(1., 1.), (1.7, 0.)])
+def test_cuda_grazing_matched_tint(variant_cuda_ad_rgb, ior, weight):
+    import drjit as dr
+    import mitsuba as mi
+
+    doc, shader = _window()
+    shader.setInputValue('specular_ior', ior)
+    shader.setInputValue('specular_weight', weight)
+    shader.setInputValue('transmission_color', mx.Color3(1., .5, 0.))
+    bsdf = mi.load_dict(load_materialx(doc)['bsdf'])
+    for mu in (-.125, 1.e-5, -1.e-5, 0.):
+        si = dr.zeros(mi.SurfaceInteraction3f)
+        si.wi = mi.Vector3f(math.sqrt(1. - mu**2), 0., mu)
+        # The unabsorbed channel survives all path lengths, including
+        # the grazing limit. An index-matched pane has no reflected mass.
+        expected = mi.Color3f(1., .5**(1. / abs(mu)) if mu else 0., 0.)
+        dr.assert_allclose(bsdf.eval_null(si), expected, atol=1.e-6)
+        bs, value = bsdf.sample(mi.BSDFContext(), si, 0., [.2, .8])
+        assert dr.all(bs.is_null() & (bs.pdf == 1.))
+        dr.assert_allclose(value, expected, atol=1.e-6)
