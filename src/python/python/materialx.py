@@ -104,6 +104,22 @@ def _shader(source, material, translate):
     node_def = shader.getNodeDef()
     if not node_def or node_def.getVersionString() != '1.1':
         raise MaterialXError("Expected the OpenPBR 1.1 surface definition.")
+    # Ask the standard library to expand its own tiling and placement
+    # graphs. This preserves operation order, interface values, default
+    # geometry properties, image colorspaces and units. getNodeGraphs()
+    # also lists the shared data library, which must remain read-only.
+    def standard_uv(node):
+        if node.getCategory() not in ('tiledimage', 'place2d'):
+            return False
+        definition = node.getNodeDef()
+        return definition is not None and definition.getName() in (
+            'ND_place2d_vector2', 'ND_tiledimage_float', 'ND_tiledimage_color3',
+            'ND_tiledimage_vector3')
+
+    for graph in [doc, *(g for g in doc.getNodeGraphs() if g.getDocument() == doc)]:
+        if any(standard_uv(n) for n in graph.getNodes()):
+            graph.flattenSubgraphs(filter=standard_uv)
+    _validate(doc)
     return doc, shader, directory
 
 
@@ -169,6 +185,7 @@ class _Graph:
             raise MaterialXError("uv_origin must be 'lower_left' or 'upper_left'.")
         self.uv_origin = uv_origin
         self.cache = {}
+        self.uv_cache = {}
 
     def value(self, node, key):
         port = node.getInput(key)
@@ -197,6 +214,94 @@ class _Graph:
             return value
         raise MaterialXError(f"Unsupported input type {kind} at {port.getNamePath()}.")
 
+    def _uv(self, node, key):
+        """Represent constant and affine UV fields by two rows [u, v, offset]."""
+        import numpy as np
+
+        port = node.getInput(key) or node.getNodeDef().getActiveInput(key)
+        if port and port.hasInterfaceName():
+            port = port.getInterfaceInput()
+        if not port:
+            raise MaterialXError(f"Missing UV input {node.getNamePath()}/{key}.")
+        source = port.getConnectedNode()
+        if source is None:
+            if port.getDefaultGeomPropString() == 'UV0':
+                return np.eye(2, 3)
+            if not port.hasValueString() or port.getType() not in ('float', 'vector2'):
+                raise MaterialXError(f"Expected primary UVs at {port.getNamePath()}.")
+            value = port.getValue()
+            unit = port.getUnit()
+            if unit:
+                mx, library = _libraries()
+                kind = port.getUnitType()
+                if kind != 'distance':
+                    raise MaterialXError(f"Unsupported UV unit {unit!r} at {port.getNamePath()}.")
+                converter = mx.LinearUnitConverter.create(library.getUnitTypeDef(kind))
+                value = converter.convert(value, unit, 'meter')
+            result = np.zeros((2, 3))
+            result[:, 2] = value if port.getType() == 'float' else tuple(value)
+            return result
+        path = source.getNamePath()
+        if path not in self.uv_cache:
+            self.uv_cache[path] = self._uv_node(source)
+        return self.uv_cache[path]
+
+    def _uv_node(self, node):
+        import numpy as np
+
+        op = node.getCategory()
+        if op == 'texcoord' and node.getType() == 'vector2' and self.value(node, 'index') == 0:
+            return np.eye(2, 3)
+        if op in ('dot', 'constant'):
+            return self._uv(node, 'value' if op == 'constant' else 'in')
+        if op == 'switch':
+            which = self.value(node, 'which')
+            if isinstance(which, int) and 0 <= which < 10:
+                return self._uv(node, 'in' + str(which + 1))
+        if op in ('add', 'subtract', 'multiply', 'divide'):
+            a, b = self._uv(node, 'in1'), self._uv(node, 'in2')
+            if op == 'add':
+                return a + b
+            if op == 'subtract':
+                return a - b
+            if op == 'multiply' and not a[:, :2].any():
+                return b * a[:, 2:]
+            if not b[:, :2].any():
+                if op == 'multiply':
+                    return a * b[:, 2:]
+                if b[:, 2].all():
+                    return a / b[:, 2:]
+        if op == 'rotate2d':
+            amount = self.value(node, 'amount')
+            if isinstance(amount, (int, float)):
+                port = node.getInput('amount')
+                if port and port.getUnit():
+                    mx, library = _libraries()
+                    converter = mx.LinearUnitConverter.create(library.getUnitTypeDef('angle'))
+                    amount = converter.convert(amount, port.getUnit(), 'degree')
+                # The MaterialX rotate2d implementation is clockwise in UV.
+                radians = math.radians(amount)
+                c, s = math.cos(radians), math.sin(radians)
+                return np.array([[c, s], [-s, c]]) @ self._uv(node, 'in')
+        raise MaterialXError(f"Expected affine primary UVs at {node.getNamePath()}.")
+
+    def _image_matrix(self, node):
+        import numpy as np
+
+        a = self._uv(node, 'texcoord')
+        if not np.isfinite(a).all() or np.linalg.det(a[:, :2]) == 0.:
+            raise MaterialXError(f"Invalid or singular UV transform at {node.getNamePath()}.")
+        result = np.eye(4)
+        result[:2, :2] = a[:, :2]
+        result[:2, 3] = a[:, 2]
+        # MaterialX samples in lower-left UVs. A loader with upper-left
+        # UVs has already flipped V, so undo it before the user's mapping.
+        flip = np.eye(4)
+        flip[1, 1], flip[1, 3] = -1., 1.
+        if self.uv_origin == 'upper_left':
+            result = result @ flip
+        return flip @ result
+
     def image(self, node):
         if node.getType() not in ('color3', 'float'):
             raise MaterialXError(f"Unsupported image output at {node.getNamePath()}.")
@@ -210,11 +315,7 @@ class _Graph:
             path = self.directory / path
         if not path.is_file():
             raise MaterialXError(f"Missing image {path}.")
-        uv = node.getInput('texcoord')
-        if uv is not None:
-            source = uv.getConnectedNode()
-            if not source or source.getCategory() != 'texcoord' or self.value(source, 'index') != 0:
-                raise MaterialXError(f"Expected primary UVs at {node.getNamePath()}.")
+        matrix = self._image_matrix(node)
         u, v = (self.value(node, axis + 'addressmode') for axis in 'uv')
         wrap = {'periodic': 'repeat', 'clamp': 'clamp', 'mirror': 'mirror'}
         filters = {'closest': 'nearest', 'linear': 'bilinear'}
@@ -222,6 +323,10 @@ class _Graph:
         if u != v or u not in wrap or mode not in filters:
             raise MaterialXError(f"Unsupported image addressing or filtering at {node.getNamePath()}.")
         for port in node.getInputs():
+            if port.getName() in ('framerange', 'frameoffset', 'frameendaction'):
+                default = node.getNodeDef().getActiveInput(port.getName())
+                if port.hasValueString() and port.getValue() == default.getValue():
+                    continue
             if port.getName() not in ('file', 'texcoord', 'uaddressmode', 'vaddressmode',
                                       'filtertype', 'default'):
                 raise MaterialXError(f"Unsupported image parameter {port.getNamePath()}.")
@@ -235,11 +340,9 @@ class _Graph:
         image = {'type': 'bitmap', 'filename': str(path.resolve()),
                  'filter_type': filters[mode], 'wrap_mode': wrap[u],
                  'raw': space not in _SRGB}
-        if self.uv_origin == 'lower_left':
-            # The MaterialX image node assigns UV (0, 0) to the lower
-            # left. Mitsuba's bitmap addresses row zero at the top.
+        if any(matrix[i, j] != (i == j) for i in range(2) for j in (0, 1, 3)):
             import mitsuba as mi
-            image['to_uv'] = mi.ScalarTransform4f().translate([0, 1, 0]).scale([1, -1, 1])
+            image['to_uv'] = mi.ScalarTransform4f(matrix.tolist())
         if node.getType() == 'float':
             return {'type': 'math', 'expr': 'in[0].r', 'in0': image}
         return image
