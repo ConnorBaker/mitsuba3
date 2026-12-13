@@ -22,8 +22,9 @@ Fournier-Forand phase function (:monosp:`fournier_forand`)
    - |float|
    - Fraction of scattered energy in the backward hemisphere in (0, 0.5). Default 0.1.
 
-This model of scattering by particles in water uses the backscatter
-parameterization of Fournier and Forand (doi:10.1117/12.366488). The
+This model of scattering by particles in water follows Fournier and Forand
+(doi:10.1117/12.190063) with the revised backscatter parameterization
+of Fournier and Jonasz (doi:10.1117/12.366488). The
 phase is evaluated analytically, with the energy of the unresolved forward
 cone (half-angle about 0.48 microradians) spread uniformly inside the cone.
 The sampling density uses the integrated mass in logarithmic angle bins.

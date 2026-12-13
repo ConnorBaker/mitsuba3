@@ -29,14 +29,18 @@ def samples(phase, count=65536):
     w = (mi.Float((i * 29989) % count) + 0.5) / count
     wo, weight, pdf = phase.sample(ctx, m, u, mi.Point2f(v, w))
     value, checked = phase.eval_pdf(ctx, m, wo)
-    assert dr.all(dr.isfinite(wo) & (pdf > 0))
+    assert dr.all(dr.isfinite(wo) & (pdf > 0), axis=None)
     assert dr.allclose(dr.squared_norm(wo), 1, atol=3e-6)
     assert dr.allclose(weight * pdf, value, rtol=4e-4, atol=2e-6)
     # Logarithmic bins have step discontinuities. A direction rounded to a
     # neighboring bin can straddle the step, but the throughput must agree.
     rel = dr.abs(checked - pdf) / pdf
     assert dr.count(rel > 2e-4)[0] <= 4
-    return np.array(-wo.z, dtype=float), np.array(weight[0], dtype=float)
+    # A single-precision z component collapses the inner lobe for
+    # |g| = 0.999. Recover cosines from all three sampled components.
+    direction = np.asarray(wo, dtype=np.float64)
+    cosine = -direction[2] / np.linalg.norm(direction, axis=0)
+    return cosine, np.array(weight[0], dtype=float)
 
 
 @pytest.mark.parametrize(
