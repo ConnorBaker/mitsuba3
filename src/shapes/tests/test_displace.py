@@ -80,3 +80,25 @@ def test03_footprint_prefilter(variants_all_backends_once):
         'midlevel': 0.0,
     })
     assert np.allclose(positions(mesh)[:, 2], 0.5, atol=0.02)
+
+
+def test04_first_corner_height(variant_cuda_ad_rgb):
+    """At a shared edge the earlier face owns the displacement sample."""
+    # The lower-numbered vertices are deliberately on the second face.
+    # Each side of the seam has its own UV but positions 0 and 2 are shared.
+    corners = np.uint32([0, 2, 3, 0, 1, 2])
+    points = np.float32([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]])
+    uv = np.float32([[.6, 0], [.9, 1], [.6, 1], [.1, 0], [.4, 0], [.4, 1]])
+    triangles = [[3, 4, 5], [0, 1, 2]]
+    for reverse in (False, True):
+        base = mi.Mesh('seam', faces=triangles[::-1] if reverse else triangles,
+                       positions=points, position_index=corners, texcoords=uv)
+        for options in ({}, {'first_corner_height': False}, {'first_corner_height': True}):
+            displaced = mi.load_dict({
+                'type': 'displace', 'mesh': base, 'height': step_texture(),
+                'midlevel': 0., **options
+            })
+            seam = (.8 if reverse else .2) if options.get('first_corner_height') else .5
+            expected = np.float32([seam, .2, seam, .8])
+            np.testing.assert_allclose(positions(displaced)[:, 2], expected[corners], atol=1e-6)
+            np.testing.assert_allclose(np.array(displaced.texcoords()), uv, atol=1e-6)

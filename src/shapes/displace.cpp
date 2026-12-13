@@ -38,6 +38,14 @@ Displaced mesh (:monosp:`displace`)
    - |float|
    - Height value at which the surface stays in place. (Default: 0.5)
 
+ * - first_corner_height
+   - |bool|
+   - At a UV seam use the height at the first incident corner in triangle
+     order. By default the heights of vertices sharing a position are
+     averaged. This option only changes height selection. It leaves the
+     displacement direction, texture filtering and shading UVs unchanged.
+     (Default: |false|)
+
  * - face_normals
    - |bool|
    - When set to |true|, the displaced mesh uses face normals, which gives it
@@ -167,6 +175,17 @@ public:
         IndexBuffer pidx = mesh->position_index(),
                     nidx = has_normals ? mesh->normal_index() : IndexBuffer();
 
+        // Cycles scene/mesh_displace.cpp evaluates a source position once,
+        // at its first displacing triangle. Use face order here, since the
+        // vertex IDs of a packed mesh need not follow its corner order.
+        IndexBuffer first;
+        if (props.get<bool>("first_corner_height", false) && has_texcoords &&
+            !pidx.empty() && F && height->is_spatially_varying()) {
+            if (F > 0xffffffffu / 3u)
+                Throw("displace: too many triangle corners for first_corner_height.");
+            first = dr::full<IndexBuffer>(0xffffffffu, P);
+        }
+
         auto position = [&](const UInt32 &v) {
             return Point3f(deinterleave<3>(positions, gather_map(pidx, v)));
         };
@@ -190,6 +209,10 @@ public:
             n *= dr::rsqrt(length_sqr);
 
             for (int k = 0; k < 3; ++k) {
+                if (!first.empty())
+                    dr::scatter_reduce(ReduceOp::Min, first, f * 3u + (uint32_t) k,
+                                       gather_map(pidx, fi[k]));
+
                 Float angle = dr::unit_angle(dr::normalize(p[(k + 1) % 3] - p[k]),
                                              dr::normalize(p[(k + 2) % 3] - p[k]));
                 interleaved_add<3>(dir, Vector3f(n * angle),
@@ -206,11 +229,17 @@ public:
             }
         });
 
-        // Height of each position, averaged over its vertices
+        // Height of each position, averaged over its vertices by default
         Buffer h_sum = dr::zeros<Buffer>(P), h_count = dr::zeros<Buffer>(P);
 
         foreach_index<UInt32>(V, [&](const UInt32 &v) {
             UInt32 pv = gather_map(pidx, v);
+            Mask active = true;
+            if (!first.empty()) {
+                UInt32 corner = gather_map(first, pv);
+                active = corner != 0xffffffffu;
+                active &= gather_map(faces.array(), dr::select(active, corner, 0u)) == v;
+            }
             Vector3f d = deinterleave<3>(dir, pv);
             Float length_sqr = dr::squared_norm(d);
 
@@ -227,8 +256,8 @@ public:
                 si.footprint = Matrix2f(s, 0.f, 0.f, s);
             }
 
-            dr::scatter_reduce(ReduceOp::Add, h_sum, height->eval_1(si), pv);
-            dr::scatter_reduce(ReduceOp::Add, h_count, Float(1.f), pv);
+            dr::scatter_reduce(ReduceOp::Add, h_sum, height->eval_1(si, active), pv, active);
+            dr::scatter_reduce(ReduceOp::Add, h_count, Float(1.f), pv, active);
         });
 
         // Displace each position and bake the transform into it

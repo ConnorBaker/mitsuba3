@@ -9,3 +9,6 @@ from . import tensor_io
 # The Blender exporter can keep per-corner Fields on mesh lights when
 # the endpoint supplies both the primitive index and the sampled shape.
 AREA_MESH_ATTRIBUTES = True
+
+# Optional Blender UV seam policy on the displace shape.
+DISPLACE_FIRST_CORNER_HEIGHT = True
