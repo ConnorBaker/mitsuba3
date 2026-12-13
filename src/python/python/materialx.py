@@ -73,12 +73,21 @@ def _shader(source, material, translate):
     shader = shaders[0]
     if shader.getCategory() == 'standard_surface' and translate:
         from MaterialX import PyMaterialXGenShader as gen
-        # Only permit explicitly connected inputs the official translator
-        # knows about. It would otherwise silently discard, e.g., normals.
+        # Standard Surface and OpenPBR share world-space normal inputs. The
+        # translator omits these ports, so preserve supported connections
+        # across translation and reject any other genuinely unmapped input.
         translation = library.getNodeDef('ND_standard_surface_to_open_pbr_surface')
         if translation is None:
             raise MaterialXError("No Standard Surface to OpenPBR translation library.")
+        normals = {}
         for port in shader.getInputs():
+            if port.getName() in ('normal', 'coat_normal'):
+                source_node = port.getConnectedNode()
+                if source_node and source_node.getCategory() == 'normalmap':
+                    normals['geometry_' + port.getName()] = dict(
+                        (key, port.getAttribute(key)) for key in port.getAttributeNames())
+                    shader.removeInput(port.getName())
+                    continue
             if not translation.getInput(port.getName()):
                 # The library's own documents often spell out rotation
                 # and extra roughness at their exact nodedef defaults.
@@ -97,6 +106,10 @@ def _shader(source, material, translate):
         for name in graphs:
             doc.getNodeGraph(name).flattenSubgraphs(
                 filter=lambda n: n.getCategory() == 'standard_surface_to_open_pbr_surface')
+        for name, attributes in normals.items():
+            port = shader.addInput(name, 'vector3')
+            for key, value in attributes.items():
+                port.setAttribute(key, value)
         _validate(doc)
     if shader.getCategory() != 'open_pbr_surface':
         raise MaterialXError(f"Unsupported surface {shader.getCategory()!r}. "
@@ -303,7 +316,7 @@ class _Graph:
         return flip @ result
 
     def image(self, node):
-        if node.getType() not in ('color3', 'float'):
+        if node.getType() not in ('color3', 'float', 'vector3'):
             raise MaterialXError(f"Unsupported image output at {node.getNamePath()}.")
         file = node.getInput('file')
         if file is None or not file.hasValueString():
@@ -333,6 +346,8 @@ class _Graph:
         space = file.getActiveColorSpace() or node.getActiveColorSpace()
         if space not in _LINEAR + _SRGB:
             raise MaterialXError(f"Unsupported image color space {space!r}.")
+        if node.getType() == 'vector3' and space in _SRGB:
+            raise MaterialXError(f"Vector images require raw data at {node.getNamePath()}.")
         if space in _SRGB and path.suffix.lower() not in ('.jpg', '.jpeg', '.png'):
             raise MaterialXError("sRGB decoding requires a tagged PNG or JPEG image.")
         # The bitmap field decodes sRGB before bilinear filtering. Keep raw
@@ -346,6 +361,44 @@ class _Graph:
         if node.getType() == 'float':
             return {'type': 'math', 'expr': 'in[0].r', 'in0': image}
         return image
+
+    def normalmap(self, port):
+        """Convert the MaterialX normalmap node to encoded tangent-space RGB."""
+        node = port.getConnectedNode()
+        if not node or node.getCategory() != 'normalmap':
+            raise MaterialXError(f"Expected a normalmap node at {port.getNamePath()}.")
+        for key in ('normal', 'tangent', 'bitangent'):
+            if node.getInput(key):
+                raise MaterialXError(f"Custom normalmap {key} at {node.getNamePath()} is unsupported.")
+        encoded = self.value(node, 'in')
+        scale = node.getInput('scale')
+        if scale and scale.getType() == 'vector2':
+            if not scale.hasValueString():
+                raise MaterialXError(f"Expected a constant vector2 scale at {scale.getNamePath()}.")
+            sx, sy = tuple(scale.getValue())
+        else:
+            sx = sy = self.value(node, 'scale')
+        if not isinstance(encoded, dict) and not isinstance(sx, dict):
+            if not isinstance(encoded, tuple):
+                encoded = (encoded,) * 3
+            x, y, z = encoded
+            vector = ((2 * x - 1) * sx, (2 * y - 1) * sy, 2 * z - 1)
+            length = math.hypot(*vector)
+            if not math.isfinite(length):
+                raise MaterialXError(f"Invalid tangent normal at {node.getNamePath()}.")
+            if length == 0. or not any(encoded):
+                return _field((.5, .5, 1.))
+            return _field(tuple(.5 + .5 * v / length for v in vector))
+        # Match MaterialX's mx_normalmap_vector2. Black texels denote the
+        # unperturbed surface. Treat a zero decoded direction the same way
+        # to keep the renderer's subsequent normal normalization finite.
+        return _expression(
+            'tmp[0] = {0} * 2 - 1; '
+            'tmp[1] = rgb(tmp[0].r * {1}, tmp[0].g * {2}, tmp[0].b); '
+            'tmp[2] = 3 * mean(tmp[1] * tmp[1]); '
+            'mean({0} * {0}) == 0 ? rgb(0.5, 0.5, 1) : '
+            '(tmp[2] > 0 ? 0.5 + tmp[1] * (0.5 / sqrt(max(tmp[2], 1e-30))) : '
+            'rgb(0.5, 0.5, 1))', None, encoded, sx, sy)
 
     def evaluate(self, node):
         op = node.getCategory()
@@ -432,8 +485,7 @@ def load_materialx(source, material=None, *, translate_standard_surface=False,
                 'coat_roughness_anisotropy'):
         if value(key):
             raise MaterialXError(f"Unsupported active OpenPBR input {key!r}.")
-    for key in ('geometry_normal', 'geometry_coat_normal', 'geometry_tangent',
-                'geometry_coat_tangent'):
+    for key in ('geometry_tangent', 'geometry_coat_tangent'):
         if key in names:
             raise MaterialXError(f"Unsupported OpenPBR direction input {key!r}.")
     if value('coat_weight') and value('coat_darkening') != 1:
@@ -442,6 +494,9 @@ def load_materialx(source, material=None, *, translate_standard_surface=False,
     if layered and layer_model != 'cycles':
         raise MaterialXError("Coat and fuzz require explicit layer_model='cycles'.")
     params = {'type': 'open_pbr_surface'}
+    for key in ('geometry_normal', 'geometry_coat_normal'):
+        if key in names:
+            params[key + 'map'] = graph.normalmap(shader.getInput(key))
     if layered:
         params['layer_model'] = layer_model
     for name in _SURFACE:
