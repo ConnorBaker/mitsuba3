@@ -26,8 +26,9 @@ base, rough diffuse, GGX, F82, opacity, tangent normal maps and zero-depth
 transmission. Map `specular_ior` and `specular_weight` independently.
 Both reflection and refraction use the adjusted IOR. Unit IOR and zero
 weight allow straight-through transmission. Bulk interiors attach to a
-shape through MaterialX. Dispersion, interference, custom tangents and
-OpenPBR thin walls are unsupported.
+shape through MaterialX. Uncoated thin sheets support diffuse scattering
+and two-sided emission. OpenPBR thin glass, dispersion, interference
+and custom tangents are unsupported.
 
 Anisotropic base and coat GGX use the OpenPBR widths and [directional
 reflection tables](src/python/python/ad/bsdfs/tables/precompute_openpbr.py).
@@ -100,10 +101,15 @@ IOR](src/python_tests/test_cycles_principled_inputs.py). Filtered widths
 with `alpha_x * alpha_y <= 2e-10` produce discrete events. Refraction also
 uses the discrete measure for a relative IOR within 1e-4 of one. Finite
 GGX lobes retain Mitsuba's 1e-4 minimum width per axis.
-`open_pbr_surface` uses the tables with constant IOR. Paired Glossy, Metallic, Glass
+`open_pbr_surface` uses the tables with constant or spatial IOR. Paired Glossy, Metallic, Glass
 and Refraction use separate `blender_*` closures. `blender_thin_glass`
 models an uncoated sheet with oblique absorption and internal reflections.
 Polished indirect crossings require the paired path integrator's ray masks.
+
+For diffuse sheets, use `thin_subsurface` and `thin_subsurface_anisotropy`
+with `blender_principled`, or `geometry_thin_walled=True`, `subsurface_weight`,
+`subsurface_color` and `subsurface_scatter_anisotropy` with OpenPBR.
+Positive anisotropy favors transmission. Neither sheet needs a medium.
 
 Pass a [bump Field](src/python/python/plugins/textures/bump.py) as
 `bump_reference` to reproduce **Bump Only** on `blender_principled`. Set

@@ -839,7 +839,8 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     ``layer_model='cycles'`` for Cycles coat/fuzz attenuation. The optional
     Standard Surface translation uses MaterialX's own approximate translation
     graph and is never automatic. Emissive graphs require an explicit scene
-    radiance per nit. Bulk surfaces emit outwards. Their presence scales
+    radiance per nit. Bulk surfaces emit outwards, thin sheets emit on
+    both sides. Their presence scales
     emission by the same unit-interval opacity used by the BSDF. Relative
     files resolve against the source document or the optional directory.
     For full-weight bulk subsurface scattering explicitly select
@@ -878,10 +879,12 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     if subsurface_model not in (None, 'van_de_hulst'):
         raise MaterialXError("subsurface_model must be None or 'van_de_hulst'.")
     subsurface = value('subsurface_weight')
-    if subsurface and subsurface_model is None:
+    thin = value('geometry_thin_walled')
+    if not isinstance(thin, bool):
+        raise MaterialXError('geometry_thin_walled must be a constant boolean.')
+    if subsurface and not thin and subsurface_model is None:
         raise MaterialXError("Active 'subsurface_weight' requires subsurface_model='van_de_hulst'.")
-    for key in ('thin_film_weight', 'geometry_thin_walled',
-                'transmission_dispersion_scale'):
+    for key in ('thin_film_weight', 'transmission_dispersion_scale'):
         if value(key):
             raise MaterialXError(f"Unsupported active OpenPBR input {key!r}.")
     for key in ('geometry_tangent', 'geometry_coat_tangent'):
@@ -889,6 +892,9 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
             raise MaterialXError(f"Unsupported OpenPBR direction input {key!r}.")
     coat, fuzz = value('coat_weight'), value('fuzz_weight')
     layered = coat or fuzz
+    if thin and (layered or value('transmission_weight')):
+        raise MaterialXError('geometry_thin_walled currently requires uncoated sheets '
+                             'without fuzz or glass transmission.')
     if layered and layer_model == 'openpbr':
         layer = 'Fuzz' if fuzz else 'Coat'
         raise MaterialXError(f"{layer} requires layer_model='openpbr_coat' or 'cycles'.")
@@ -926,7 +932,13 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     elif not isinstance(eta, dict) and (not math.isfinite(eta) or eta <= 0.):
         raise MaterialXError("OpenPBR specular_ior must be finite and positive.")
     result = {'bsdf': params}
-    if subsurface:
+    if thin:
+        # Radius and radius_scale have no effect for an infinitesimal sheet.
+        params['geometry_thin_walled'] = True
+        if subsurface:
+            for key in ('subsurface_weight', 'subsurface_color', 'subsurface_scatter_anisotropy'):
+                params[key] = _field(value(key))
+    elif subsurface:
         _apply_subsurface(result, shader, value, scene_units_per_meter)
     else:
         _apply_transmission_volume(result, shader, value, scene_units_per_meter)
@@ -942,7 +954,6 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
         for factor in (intensity, luminance_scale, opacity):
             emission = _expression(*_BINARY['multiply'], emission, factor)
         # Adobe OpenPBR 1.1.1 openpbr_compute_emission() suppresses light
-        # leaving a bulk surface towards the interior. Thin walls, which
-        # would emit on both sides, are refused above.
-        result['emitter'] = {'type': 'area', 'twosided': False, 'radiance': _field(emission)}
+        # leaving a bulk surface towards the interior. Sheets emit on both sides.
+        result['emitter'] = {'type': 'area', 'twosided': thin, 'radiance': _field(emission)}
     return result

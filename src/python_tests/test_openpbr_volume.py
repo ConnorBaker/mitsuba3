@@ -239,3 +239,39 @@ def test_cuda_subsurface_white_furnace(variant_cuda_ad_rgb):
     })
     image = np.asarray(mi.render(scene, spp=64, seed=917))
     np.testing.assert_allclose(image[..., :3].mean((0, 1)), 1., atol=.025)
+
+
+def test_thin_sheet_uses_no_optical_interior():
+    doc, shader = _ketchup()
+    shader.setInputValue('geometry_thin_walled', True)
+    shader.setInputValue('geometry_opacity', .75)
+    shader.setInputValue('subsurface_weight', .4)
+    shader.setInputValue('subsurface_scatter_anisotropy', -.5)
+    shader.setInputValue('emission_luminance', 2.)
+    result = load_materialx(doc, luminance_scale=.1)
+    assert 'interior' not in result
+    assert result['emitter']['twosided'] is True
+    bsdf = result['bsdf']
+    assert bsdf['geometry_thin_walled'] is True
+    assert bsdf['subsurface_weight'] == pytest.approx(.4)
+    assert bsdf['subsurface_scatter_anisotropy'] == pytest.approx(-.5)
+    assert bsdf['subsurface_color']['value'] == pytest.approx([.164, .006, .002])
+    assert 'subsurface_radius_scale' not in bsdf
+    assert 'subsurface_radius' not in bsdf
+    shader.setInputValue('transmission_weight', .3)
+    with pytest.raises(MaterialXError, match='geometry_thin_walled'):
+        load_materialx(doc, luminance_scale=.1)
+
+
+def test_spatial_sheet():
+    doc, shader = _ketchup()
+    shader.setInputValue('geometry_thin_walled', True)
+    shader.removeInput('subsurface_weight')
+    uv = doc.addNode('texcoord', 'UV', 'vector2')
+    u = doc.addNode('extract', 'U', 'float')
+    u.setConnectedNode('in', uv)
+    u.setInputValue('index', 0, 'integer')
+    shader.setConnectedNode('subsurface_weight', u)
+    result = load_materialx(doc)
+    assert result['bsdf']['subsurface_weight']['type'] == 'math'
+    assert 'interior' not in result
