@@ -35,10 +35,13 @@ Schlick layer budget still use an isotropic estimate.
 
 Choose `layer_model="openpbr_coat"` for the [OpenPBR 1.1 coat
 approximation](https://academysoftwarefoundation.github.io/OpenPBR/#model/coat).
-It supports opaque bases without fuzz, constant coat IOR ≥ 1, anisotropic
+It supports opaque bases, constant coat IOR ≥ 1, anisotropic
 GGX, darkening, two-way tint and substrate roughening. The albedo estimate
 uses Mitsuba's diffuse Fresnel fit and the paired single-scattering GGX
-tables. Choose `layer_model="cycles"` for Cycles coat and fuzz attenuation.
+tables. [Fuzz](https://academysoftwarefoundation.github.io/OpenPBR/#model/fuzz)
+uses the shared volume LTC fit. Only coverage and angular reflectance dim
+the substrate. Combining coat and fuzz requires a shared unmodified normal.
+Choose `layer_model="cycles"` for Cycles coat and fuzz attenuation.
 Active layers require an explicit choice.
 
 ## Load a MaterialX document

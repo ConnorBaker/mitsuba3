@@ -4,7 +4,7 @@ This implementation covers surface reflection and zero-depth transmission.
 The model uses the paired renderer's microfacet sampling, energy tables and
 shading-frame corrections. It does not claim equivalence to a particular
 reference renderer. Choose the published albedo-scaling approximation for
-opaque coats or the explicit Cycles model for coat and fuzz.
+opaque coat and fuzz or the explicit Cycles model.
 See https://academysoftwarefoundation.github.io/OpenPBR/ for the equations.
 """
 
@@ -61,14 +61,17 @@ def _validate(props):
     layers = props.get('layer_model', 'openpbr')
     if layers not in ('openpbr', 'openpbr_coat', 'cycles'):
         raise ValueError("layer_model must be 'openpbr', 'openpbr_coat' or 'cycles'.")
-    for key in ('coat_weight', 'fuzz_weight'):
-        if key == 'coat_weight' and layers == 'openpbr_coat':
-            continue
-        if is_active(props, key) and layers != 'cycles':
+    coat, fuzz = is_active(props, 'coat_weight'), is_active(props, 'fuzz_weight')
+    if layers == 'openpbr':
+        for key in ('coat_weight', 'fuzz_weight'):
+            if not is_active(props, key):
+                continue
             raise ValueError(f"Active '{key}' requires an explicit layer model.")
     if layers == 'openpbr_coat':
-        if is_active(props, 'coat_weight') and is_active(props, 'transmission_weight'):
+        if (coat or fuzz) and is_active(props, 'transmission_weight'):
             raise ValueError("openpbr_coat requires an opaque substrate.")
+        if coat and fuzz and any(key in props for key in _MAPS):
+            raise ValueError("Fuzz over a coat with separate shading normals is unsupported.")
         if not props.get('cycles_tables', True):
             raise ValueError("openpbr_coat requires the paired GGX tables.")
         ior = props.get('coat_ior', 1.6)
@@ -193,6 +196,7 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
         self.transmission_color = props.get_texture('transmission_color', 1.0)
         if layers == 'openpbr_coat':
             self.openpbr_coat = self.has_clearcoat
+            self.openpbr_fuzz = self.has_sheen
             self.coat_darkening = props.get_texture('coat_darkening', 1.)
             self.clearcoat_anisotropic = props.get_texture('coat_roughness_anisotropy', 0.)
             self.has_clearcoat_anisotropic = is_active(props, 'coat_roughness_anisotropy')
@@ -242,6 +246,9 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
         # The shared shader has already evaluated the index at this hit.
         # Both reflection and refraction use the same modulated contrast.
         ior = a.eta if self.has_eta_field else self.eta
+        if self.openpbr_fuzz:
+            a.sheen = dr.clip(a.sheen, 0., 1.)
+            a.sheen_tint = dr.clip(a.sheen_tint, 0., 1.)
         if self.openpbr_coat:
             a.clearcoat = dr.clip(a.clearcoat, 0., 1.)
             a.clearcoat_tint = dr.clip(a.clearcoat_tint, 0., 1.)
@@ -299,6 +306,7 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
         aliases['coat_roughness_anisotropy'] = 'clearcoat_anisotropic'
         super().parameters_changed([aliases.get(k, k) for k in keys])
         self.openpbr_coat = self.layer_model == 'openpbr_coat' and self.has_clearcoat
+        self.openpbr_fuzz = self.layer_model == 'openpbr_coat' and self.has_sheen
         self._prepare_ggx()
 
     def to_string(self):

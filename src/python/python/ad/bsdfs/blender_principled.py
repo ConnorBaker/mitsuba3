@@ -65,6 +65,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
     supports_ior_fields = True
     supports_bump_reference = True
     openpbr_coat = False
+    openpbr_fuzz = False
     has_clearcoat_anisotropic = False
 
     def __init__(self, props):
@@ -104,7 +105,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         self.transmission = props.get_texture("transmission", 0.0)
         self.has_sheen = is_active(props, "sheen")
         self.sheen = props.get_texture("sheen", 0.0)
-        self.has_sheen_tint = is_active(props, "sheen_tint")
+        # Explicit black is a valid tint, including literal scalar zero.
+        self.has_sheen_tint = "sheen_tint" in props
         # HSR: Blender's `Sheen Tint` default is WHITE, and the neutral value of a TINT is 1,
         # not 0. Defaulting it to 0 makes an absent property delete the lobe the caller just
         # asked for by setting `sheen` -- a silent fallback, and the same trap `spec_tint`
@@ -543,9 +545,15 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Sheen lobe
         if self.has_sheen:
-            albedos.sheen = mi.UnpolarizedSpectrum(
-                microfiber.lookup(sh_wi.z, attr.sheen_roughness)[2])
-            attenuation = layering(albedos.sheen, weights.sheen, attenuation)
+            energy = microfiber.lookup(sh_wi.z, attr.sheen_roughness,
+                                       openpbr=self.openpbr_fuzz)[2]
+            albedos.sheen = mi.UnpolarizedSpectrum(energy)
+            if self.openpbr_fuzz:
+                # OpenPBR 1.1, Fuzz. Tint colors the reflected lobe only.
+                # Even completely black fuzz reduces substrate illumination.
+                attenuation = 1. - attr.sheen * energy
+            else:
+                attenuation = layering(albedos.sheen, weights.sheen, attenuation)
 
         # Clearcoat lobe
         if self.has_clearcoat:
@@ -1181,7 +1189,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Sheen evaluation
         if self.has_sheen:
-            sheen_value, sheen_pdf = microfiber.eval_pdf(wi, wo, attr.sheen_roughness)
+            sheen_value, sheen_pdf = microfiber.eval_pdf(
+                wi, wo, attr.sheen_roughness, openpbr=self.openpbr_fuzz)
             pdf[masks.sheen] += sampling_weights.sheen * sheen_pdf
             value[masks.sheen] += (mi.Spectrum(weights.sheen)
                                    * mi.Spectrum(sheen_value)
@@ -1454,7 +1463,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Cycles classifies microfiber as a diffuse reflection.
         if self.has_sheen:
             b = dr.zeros(mi.BSDFSample3f)
-            b.wo = frame.to_world(microfiber.sample(wi, attr.sheen_roughness, sample2))
+            b.wo = frame.to_world(microfiber.sample(
+                wi, attr.sheen_roughness, sample2, openpbr=self.openpbr_fuzz))
             b.sampled_component = self.components_mapping.diffuse
             b.sampled_type = +mi.BSDFFlags.DiffuseReflection
             b.eta = 1.0

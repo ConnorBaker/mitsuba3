@@ -809,7 +809,7 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     """Return shape properties for a MaterialX document or file.
 
     The default accepts the paired OpenPBR RGB surface subset. Select
-    ``layer_model='openpbr_coat'`` for albedo-scaled opaque coats, or
+    ``layer_model='openpbr_coat'`` for albedo-scaled opaque coat and fuzz, or
     ``layer_model='cycles'`` for Cycles coat/fuzz attenuation. The optional
     Standard Surface translation uses MaterialX's own approximate translation
     graph and is never automatic. Emissive graphs require an explicit scene
@@ -856,14 +856,16 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
             raise MaterialXError(f"Unsupported OpenPBR direction input {key!r}.")
     coat, fuzz = value('coat_weight'), value('fuzz_weight')
     layered = coat or fuzz
-    if fuzz and layer_model != 'cycles':
-        raise MaterialXError("Fuzz requires explicit layer_model='cycles'.")
-    if coat and layer_model == 'openpbr':
-        raise MaterialXError("Coat requires layer_model='openpbr_coat' or 'cycles'.")
-    params = {'type': 'open_pbr_surface'}
-    if coat and layer_model == 'openpbr_coat':
+    if layered and layer_model == 'openpbr':
+        layer = 'Fuzz' if fuzz else 'Coat'
+        raise MaterialXError(f"{layer} requires layer_model='openpbr_coat' or 'cycles'.")
+    if layered and layer_model == 'openpbr_coat':
         if value('transmission_weight'):
             raise MaterialXError("openpbr_coat requires an opaque substrate.")
+        if coat and fuzz and any(k in names for k in ('geometry_normal', 'geometry_coat_normal')):
+            raise MaterialXError("Fuzz over a coat with separate shading normals is unsupported.")
+    params = {'type': 'open_pbr_surface'}
+    if coat and layer_model == 'openpbr_coat':
         coat_ior = value('coat_ior')
         if not isinstance(coat_ior, (int, float)) or not math.isfinite(coat_ior) or coat_ior < 1.:
             raise MaterialXError("openpbr_coat requires a constant coat_ior >= 1.")

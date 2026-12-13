@@ -1,4 +1,4 @@
-"""MaterialX 1.39.4 opaque coat controls on OpenPBR and translated Standard Surface."""
+"""MaterialX coat and fuzz controls on OpenPBR and translated Standard Surface."""
 
 import pytest
 
@@ -44,7 +44,6 @@ def test_opaque_coat_mapping(standard):
 
 @pytest.mark.parametrize('key,value,message', [
     ('transmission_weight', .1, 'opaque'),
-    ('fuzz_weight', .3, 'Fuzz'),
     ('coat_ior', .75, 'coat_ior'),
     ('emission_luminance', 1., 'attenuation of emission'),
 ])
@@ -52,4 +51,39 @@ def test_unsupported_layer_combinations(key, value, message):
     doc, shader = _paint()
     shader.setInputValue(key, value)
     with pytest.raises(MaterialXError, match=message):
+        load_materialx(doc, layer_model='openpbr_coat')
+
+
+def test_velvet_and_coated_fuzz():
+    doc, shader = _paint()
+    shader.setInputValue('fuzz_weight', .75)
+    shader.setInputValue('fuzz_roughness', .35)
+    shader.setInputValue('fuzz_color', mx.Color3(.15, .6, .5))
+    for coat in (0., .7):
+        shader.setInputValue('coat_weight', coat)
+        with pytest.raises(MaterialXError, match='Fuzz.*layer_model'):
+            load_materialx(doc)
+        bsdf = load_materialx(doc, layer_model='openpbr_coat')['bsdf']
+        assert bsdf['layer_model'] == 'openpbr_coat'
+        assert bsdf['coat_weight'] == pytest.approx(coat)
+        assert bsdf['fuzz_weight'] == pytest.approx(.75)
+        assert bsdf['fuzz_roughness'] == pytest.approx(.35)
+        assert bsdf['fuzz_color']['value'] == pytest.approx([.15, .6, .5])
+    shader.setInputValue('coat_weight', 0.)
+    shader.setInputValue('transmission_weight', .2)
+    with pytest.raises(MaterialXError, match='opaque'):
+        load_materialx(doc, layer_model='openpbr_coat')
+
+
+def test_spatial_fuzz():
+    doc, shader = _paint()
+    uv = doc.addNode('texcoord', 'UV', 'vector2')
+    u = doc.addNode('extract', 'U', 'float')
+    u.setConnectedNode('in', uv)
+    u.setInputValue('index', 0, 'integer')
+    shader.setConnectedNode('fuzz_weight', u)
+    bsdf = load_materialx(doc, layer_model='openpbr_coat')['bsdf']
+    assert bsdf['fuzz_weight']['type'] == 'math'
+    shader.setInputValue('geometry_coat_normal', mx.Vector3(0., 0., 1.))
+    with pytest.raises(MaterialXError, match='separate shading normals'):
         load_materialx(doc, layer_model='openpbr_coat')

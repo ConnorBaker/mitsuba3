@@ -121,7 +121,8 @@ def test_mixed_coat_sampling(variant_cuda_ad_rgb):
 
 @pytest.mark.parametrize('options,error', [
     ({'transmission_weight': .4}, 'opaque'),
-    ({'fuzz_weight': .1}, 'fuzz_weight'),
+    ({'coat_weight': 0., 'fuzz_weight': .1, 'transmission_weight': .2}, 'opaque'),
+    ({'fuzz_weight': .1, 'geometry_coat_normalmap': .5}, 'separate shading normals'),
     ({'coat_ior': .9}, 'coat_ior'),
     ({'cycles_tables': False}, 'GGX tables'),
     ({'layer_model': 'cycles', 'coat_darkening': .1}, 'coat_darkening'),
@@ -130,3 +131,63 @@ def test_mixed_coat_sampling(variant_cuda_ad_rgb):
 def test_coat_limits(variant_cuda_ad_rgb, options, error):
     with pytest.raises((RuntimeError, ValueError), match=error):
         _opaque(**options)
+
+
+# Independent bilinear samples of the volume fit in openpbr_ltc_data.h
+# (Adobe openpbr-bsdf c91aad1d). μ is the cosine toward the camera.
+@pytest.mark.parametrize('mu,roughness,a,b,energy', [
+    (1., .5, .567760, .000085, .018645),
+    (.5, .5, .472705, -.048285, .1538725),
+    (.1, .5, .3229585, -.150540, .552059),
+    (.1, .8, .6195586, -.1051678, .6421526),
+])
+def test_fuzz_over_diffuse(variant_cuda_ad_rgb, mu, roughness, a, b, energy):
+    si, ctx = _interaction(mu), mi.BSDFContext()
+    coverage, tint = .7, (0., .2, .7)
+    wo = mi.Vector3f(.48, .64, .6)
+    length2 = (.48 * a + .6 * b)**2 + (.64 * a)**2 + .6**2
+    ltc = .6 / math.pi * (a / length2)**2
+    for model in ('openpbr_coat', 'cycles'):
+        bsdf = _opaque(layer_model=model, coat_weight=0., base_color=1.,
+                       fuzz_weight=coverage, fuzz_color=_color(*tint),
+                       fuzz_roughness=roughness)
+        # In the ASWF model, color scales the reflected lobe only. Cycles
+        # uses the maximum reflected color channel for its layering budget.
+        scale = max(tint) if model == 'cycles' else 1.
+        substrate = .6 / math.pi * (1. - scale * coverage * energy)
+        target = [substrate + coverage * t * energy * ltc for t in tint]
+        dr.assert_allclose(bsdf.eval(ctx, si, wo), target, rtol=2.e-5, atol=1.e-6)
+
+
+def test_black_fuzz_over_coat(variant_cuda_ad_rgb):
+    si, ctx = _interaction(.1), mi.BSDFContext()
+    wo = mi.Vector3f(0., 0., 1.)
+    for model, attenuation in [('openpbr_coat', 1. - .552059), ('cycles', 1.)]:
+        clear = _opaque(layer_model=model)
+        black = _opaque(layer_model=model, fuzz_weight=1., fuzz_color=0.)
+        base = clear.eval(ctx, si, wo)
+        assert dr.all(dr.min(base) > 0.)
+        dr.assert_allclose(black.eval(ctx, si, wo), attenuation * base, rtol=2.e-5)
+        # The same attenuation applies to the coat's discrete reflection.
+        delta = mi.BSDFContext()
+        delta.type_mask = +mi.BSDFFlags.DeltaReflection
+        _, plain = clear.sample(delta, si, .5, [.4, .7], True)
+        bs, weight = black.sample(delta, si, .5, [.4, .7], True)
+        assert dr.all(bs.is_delta() & (bs.pdf == 1.))
+        dr.assert_allclose(weight, attenuation * plain, rtol=2.e-5)
+
+
+@pytest.mark.parametrize('mu,roughness,energy', [(.1, .5, .552059), (1./62., 0., .000005)])
+def test_isolated_fuzz_sampling(variant_cuda_ad_rgb, mu, roughness, energy):
+    # At zero roughness the tabulated fit still reflects at grazing.
+    si, ctx = _interaction(mu), mi.BSDFContext()
+    bsdf = _opaque(coat_weight=0., base_color=0., fuzz_weight=1.,
+                   fuzz_color=_color(.35, .65, .95), fuzz_roughness=roughness)
+    rng = mi.PCG32(size=128)
+    bs, weight = bsdf.sample(ctx, si, rng.next_float32(),
+                             mi.Point2f(rng.next_float32(), rng.next_float32()), True)
+    assert dr.all((bs.pdf > 0.) & ~bs.is_delta())
+    value, pdf = bsdf.eval_pdf(ctx, si, bs.wo)
+    dr.assert_allclose(weight, energy * mi.Color3f(.35, .65, .95), rtol=2.e-5, atol=1.e-10)
+    dr.assert_allclose(value, weight * bs.pdf, rtol=2.e-5, atol=1.e-10)
+    dr.assert_allclose(pdf, bs.pdf, rtol=2.e-5)
