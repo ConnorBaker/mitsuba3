@@ -45,15 +45,15 @@ The Principled BSDF (:monosp:`principled`)
    - |exposed|, |differentiable|, |discontinuous|
 
  * - eta
-   - |float|
-   - Interior IOR/Exterior IOR
+   - |float| or |texture|
+   - Interior IOR/Exterior IOR. Texture values are bounded below by 1e-5.
    - |exposed|, |differentiable|, |discontinuous|
 
  * - specular
-   - |float|
-   - Controls the Fresnel reflection coefficient. This parameter has one to one
-     correspondence with `eta`, so both of them can not be specified in xml.
-     (Default:0.5)
+   - |float| or |texture|
+   - Controls the Fresnel reflection coefficient. Choose either this parameter
+     or `eta`. For a texture, 0.08 times the value gives the normal-incidence
+     reflectance, clamped to [0, 0.999999]. (Default: 0.5)
    - |exposed|, |differentiable|, |discontinuous|
 
  * - spec_tint
@@ -210,32 +210,28 @@ public:
         props.mark_queried("clearcoat_sampling_rate");
         props.mark_queried("diffuse_reflectance_sampling_rate");
 
-        // Eta and specular has one to one correspondence, both of them can
-        // not be specified.
-        if (props.has_property("eta") && props.has_property("specular")) {
-            Throw("Specified an invalid index of refraction property  "
-                  "\"%s\", either use \"eta\" or \"specular\" !");
-        } else if (props.has_property("eta")) {
-            m_eta_specular = true;
+        m_eta_specular = props.has_property("eta");
+        if (m_eta_specular && props.has_property("specular"))
+            Throw("Specify either \"eta\" or \"specular\".");
+        const char *key = m_eta_specular ? "eta" : "specular";
+        if (props.has_property(key) && props.type(key) == Properties::Type::Object)
+            m_ior_field = props.get_surface_field<Field>(key);
+        else if (m_eta_specular)
             m_eta = props.get<float>("eta");
-        } else {
-            m_eta_specular = false;
+        else
             m_specular = props.get<float>("specular", 0.5f);
-        }
 
         update_eta();
         initialize_lobes();
         update_distributions();
-
-        dr::make_opaque(m_eta, m_inv_eta, m_r0);
-        if (!m_eta_specular)
-            dr::make_opaque(m_specular);
     }
 
     // Refraction through an interface with eta == 1 is degenerate (the half
     // vector of wi and the refracted direction vanishes), so nudge eta away
     // from 1 whenever the transmission lobe is enabled.
     void update_eta() {
+        if (m_ior_field)
+            return;
         if (!m_eta_specular) {
             if (m_has_spec_trans)
                 dr::masked(m_specular, m_specular == 0.f) = 1e-3f;
@@ -247,6 +243,9 @@ public:
 
         // Schlick reflectance at normal incidence, symmetric in eta -> 1/eta
         m_r0 = schlick_R0_eta(m_eta);
+        dr::make_opaque(m_eta, m_inv_eta, m_r0);
+        if (!m_eta_specular)
+            dr::make_opaque(m_specular);
     }
 
     /// Distribution of the main specular lobe
@@ -328,7 +327,10 @@ public:
         cb->put("clearcoat_gloss", m_clearcoat_gloss, ParamFlags::Differentiable);
         cb->put("metallic",        m_metallic,        ParamFlags::Differentiable);
 
-        if (m_eta_specular) //Only one of them traversed! (based on xml file)
+        if (m_ior_field)
+            cb->put(m_eta_specular ? "eta" : "specular", m_ior_field,
+                    ParamFlags::Differentiable | ParamFlags::Discontinuous);
+        else if (m_eta_specular)
             cb->put("eta",      m_eta,      ParamFlags::Differentiable | ParamFlags::Discontinuous);
         else
             cb->put("specular", m_specular, ParamFlags::Differentiable | ParamFlags::Discontinuous);
@@ -364,10 +366,6 @@ public:
         update_eta();
         initialize_lobes();
         update_distributions();
-
-        dr::make_opaque(m_eta, m_inv_eta, m_r0);
-        if (!m_eta_specular)
-            dr::make_opaque(m_specular);
     }
 
     std::pair<BSDFSample3f, Spectrum>
@@ -461,9 +459,9 @@ public:
         Float cos_theta_i = Frame3f::cos_theta(si.wi);
         Mask front_side = cos_theta_i > 0.f;
         auto [F_dielectric, cos_theta_t, eta_it, eta_ti] =
-            fresnel(cos_theta_i, m_eta, m_inv_eta);
+            fresnel(cos_theta_i, p.eta, p.inv_eta);
         UnpolarizedSpectrum F = principled_fresnel(
-            F_dielectric, cos_theta_i, dr::abs(cos_theta_t), eta_it, m_r0,
+            F_dielectric, cos_theta_i, dr::abs(cos_theta_t), eta_it, p.r0,
             p.metallic, p.spec_tint, p.base_color, p.c_tint, front_side,
             p.bsdf, m_has_metallic, m_has_spec_tint);
 
@@ -497,7 +495,10 @@ public:
             << "sheen: " << m_sheen << "," << std::endl
             << "sheen_tint: " << m_sheen_tint << "," << std::endl
             << "flatness: " << m_flatness << "," << std::endl;
-        if (m_eta_specular)
+        if (m_ior_field)
+            oss << (m_eta_specular ? "eta: " : "specular: ") << m_ior_field
+                << "," << std::endl;
+        else if (m_eta_specular)
             oss << "eta: " << m_eta << "," << std::endl;
         else
             oss << "specular: " << m_specular << "," << std::endl;
@@ -512,6 +513,7 @@ public:
 private:
     /// Material parameters at a surface position, fetched once per query
     struct Params {
+        Float eta, inv_eta, r0;
         Float roughness, anisotropic, metallic, spec_trans, clearcoat,
               clearcoat_gloss, sheen, sheen_tint, spec_tint, flatness;
         UnpolarizedSpectrum base_color;
@@ -542,6 +544,27 @@ private:
 
     Params eval_params(const SurfaceInteraction3f &si, Mask active) const {
         Params p;
+        // All lobe probabilities, sampling, evaluation and denoising features
+        // share the same local IOR. Scalar scenes retain the precomputed path.
+        if (m_ior_field) {
+            Float value = m_ior_field->eval_1(si, active);
+            if (m_eta_specular) {
+                p.eta = dr::maximum(value, 1e-5f);
+                if (m_has_spec_trans)
+                    dr::masked(p.eta, p.eta == 1.f) = 1.001f;
+            } else {
+                Float r0 = dr::clip(value * .08f, 0.f, .999999f);
+                if (m_has_spec_trans)
+                    dr::masked(r0, r0 == 0.f) = .08f * 1e-3f;
+                p.eta = 2.f * dr::rcp(1.f - dr::sqrt(r0)) - 1.f;
+            }
+            p.inv_eta = dr::rcp(p.eta);
+            p.r0 = schlick_R0_eta(p.eta);
+        } else {
+            p.eta = m_eta;
+            p.inv_eta = m_inv_eta;
+            p.r0 = m_r0;
+        }
 
         p.roughness       = m_roughness->eval_1(si, active);
         p.anisotropic     = m_has_anisotropic ? m_anisotropic->eval_1(si, active) : 0.0f;
@@ -584,10 +607,10 @@ private:
         // the macrosurface normal as an estimate of their reflected energy.
         Float cos_theta_i = Frame3f::cos_theta(si.wi);
         auto [F_dielectric, cos_theta_t, eta_it, eta_ti] =
-            fresnel(cos_theta_i, m_eta, m_inv_eta);
+            fresnel(cos_theta_i, p.eta, p.inv_eta);
 
         UnpolarizedSpectrum F = principled_fresnel(
-            F_dielectric, cos_theta_i, dr::abs(cos_theta_t), eta_it, m_r0,
+            F_dielectric, cos_theta_i, dr::abs(cos_theta_t), eta_it, p.r0,
             p.metallic, p.spec_tint, p.base_color, p.c_tint, Mask(true),
             p.bsdf, m_has_metallic, m_has_spec_tint);
 
@@ -661,8 +684,8 @@ private:
              refract    = cos_theta_io < 0.0f;
 
         // Relative index of refraction along the light path
-        Float eta_path     = dr::select(front_side, m_eta, m_inv_eta),
-              inv_eta_path = dr::select(front_side, m_inv_eta, m_eta);
+        Float eta_path     = dr::select(front_side, p.eta, p.inv_eta),
+              inv_eta_path = dr::select(front_side, p.inv_eta, p.eta);
 
         // Half vector, oriented towards the exterior of the object
         Vector3f wh = dr::normalize(
@@ -673,7 +696,7 @@ private:
               dot_wo_h = dr::dot(wo, wh);
 
         auto [F_dielectric, cos_theta_t, eta_it, eta_ti] =
-            fresnel(dot_wi_h, m_eta, m_inv_eta);
+            fresnel(dot_wi_h, p.eta, p.inv_eta);
 
         // Main specular lobe
         const MicrofacetDistribution &spec_distr = p.spec_distr;
@@ -702,7 +725,7 @@ private:
               weight_spec = G1_o * pdf_spec;
 
         UnpolarizedSpectrum F = principled_fresnel(
-            F_dielectric, dot_wi_h, dr::abs(cos_theta_t), eta_it, m_r0,
+            F_dielectric, dot_wi_h, dr::abs(cos_theta_t), eta_it, p.r0,
             p.metallic, p.spec_tint, p.base_color, p.c_tint, front_side,
             p.bsdf, m_has_metallic, m_has_spec_tint);
 
@@ -828,10 +851,10 @@ private:
 
         Float dot_wi_m = dr::dot(si.wi, m_spec);
         auto [F_dielectric, cos_theta_t, eta_it, eta_ti] =
-            fresnel(dot_wi_m, m_eta, m_inv_eta);
+            fresnel(dot_wi_m, p.eta, p.inv_eta);
 
         UnpolarizedSpectrum F = principled_fresnel(
-            F_dielectric, dot_wi_m, dr::abs(cos_theta_t), eta_it, m_r0,
+            F_dielectric, dot_wi_m, dr::abs(cos_theta_t), eta_it, p.r0,
             p.metallic, p.spec_tint, p.base_color, p.c_tint, front_side,
             p.bsdf, m_has_metallic, m_has_spec_tint);
 
@@ -932,8 +955,8 @@ private:
     ref<Field> m_clearcoat;
     ref<Field> m_clearcoat_gloss;
     ref<Field> m_metallic;
-    Float m_eta, m_inv_eta, m_r0;
-    Float m_specular;
+    ref<Field> m_ior_field;
+    Float m_eta{}, m_inv_eta{}, m_r0{}, m_specular{};
     bool m_eta_specular;
 
     /// Precomputed distributions, valid when the roughness parameters are
@@ -960,7 +983,7 @@ private:
 
     MI_TRAVERSE_CB(Base, m_base_color, m_roughness, m_anisotropic, m_sheen,
                    m_sheen_tint, m_spec_trans, m_flatness, m_spec_tint,
-                   m_clearcoat, m_clearcoat_gloss, m_metallic, m_eta,
+                   m_clearcoat, m_clearcoat_gloss, m_metallic, m_ior_field, m_eta,
                    m_inv_eta, m_r0, m_specular, m_spec_distr, m_cc_distr)
 };
 
