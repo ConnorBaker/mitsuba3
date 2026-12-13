@@ -11,7 +11,7 @@ Comparing against the flipped-normal reference exercises all three at once.
 
 Why this exists at all: Cycles' emission is two-sided. `intern/cycles/kernel/closure/emissive.h`
 computes `cosNI = fabsf(dot(Ng, wi))` and emits wherever `cosNI > 0`, so a mesh lamp emits
-from whichever face a ray arrives on. Mitsuba's area light masks on `cos_theta(si.wi) > 0`.
+from whichever face a ray arrives on. The single-sided emitter tests the geometric normal.
 A Blender scene whose lamp normals point away therefore lights the room in one renderer and
 not the other, with nothing logged in either.
 """
@@ -113,11 +113,17 @@ def test05_eval_is_relaxed_on_the_back_face(variants_all_rgb):
                                  'twosided': two_sided}},
         })
         emitter = scene.shapes()[0].emitter()
-        si = dr.zeros(mi.SurfaceInteraction3f)
-        si.wi = mi.Vector3f(0, 0, 1)      # front
-        assert dr.allclose(mi.luminance(emitter.eval(si)), 1.0)
-        si.wi = mi.Vector3f(0, 0, -1)     # back
-        assert dr.allclose(mi.luminance(emitter.eval(si)), expect_back), two_sided
+        for side, expected in ((1., 1.), (-1., expect_back)):
+            ray = mi.Ray3f(mi.Point3f(0, 0, side), mi.Vector3f(0, 0, -side))
+            si = scene.ray_intersect(ray)
+            assert dr.all(si.is_valid())
+            assert dr.allclose(mi.luminance(emitter.eval(si)), expected)
+            # A bumped frame can put wi in the opposite shading hemisphere.
+            # Re-express the same world direction in that local frame.
+            si.sh_frame = mi.Frame3f(-si.n)
+            si.wi = si.to_local(-ray.d)
+            assert dr.allclose(si.wi.z, -side)
+            assert dr.allclose(mi.luminance(emitter.eval(si)), expected)
 
 
 def test06_sampled_power_doubles(variants_all_rgb):
