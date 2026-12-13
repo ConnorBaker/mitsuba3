@@ -21,21 +21,12 @@ paint = mi.load_dict({
 })
 ```
 
-The implementation maps an [OpenPBR 1.1](https://academysoftwarefoundation.github.io/OpenPBR/)
-surface subset onto this renderer's rough diffuse, GGX and F82 lobes. It
-uses the OpenPBR dielectric IOR contrast and anisotropy parameterizations.
-Base weight, base color, diffuse roughness, metalness, specular weight and
-color, transmission weight and color, and opacity may vary over the mesh.
-Use a positive constant specular IOR. Refractive transmission requires
-a non-unit IOR, a positive constant specular weight and zero volume depth.
-Base and coat can each use an encoded tangent-space normal map.
-
-Set `layer_model="cycles"` explicitly to use Cycles' coat and fuzz
-attenuation. Custom coat darkening, coat anisotropy, custom tangent inputs,
-subsurface transport, dispersion, thin film and OpenPBR thin-walled geometry
-are outside this implementation. Check the [input mapping and validation
-code](src/python/python/ad/bsdfs/openpbr.py) when extending a material.
-These choices can give different radiance from another OpenPBR renderer.
+The [OpenPBR 1.1 subset](src/python/python/ad/bsdfs/openpbr.py) covers RGB
+base, rough diffuse, GGX, F82, opacity, tangent normal maps and zero-depth
+transmission. Use constant IOR. Refractive transmission needs non-unit IOR
+and positive constant specular weight. Choose `layer_model="cycles"` for
+Cycles coat and fuzz attenuation. Subsurface, dispersion, interference,
+custom tangents and OpenPBR thin walls are unsupported.
 
 ## Load a MaterialX document
 
@@ -52,63 +43,28 @@ shape.update(load_materialx("paint.mtlx", material="Paint"))
 scene = mi.load_dict({"type": "scene", "object": shape})
 ```
 
-The [converter](src/python/python/materialx.py) accepts a filename or an
-`mx.Document`. It validates a private copy with the native library and
-returns a BSDF dictionary plus an area emitter for an emissive material.
-Choose a material by name when several are present. Files resolve relative
-to the document or to an explicit `directory`. Keep those files accessible
-when loading the returned dictionary.
+The [converter](src/python/python/materialx.py) validates a private copy
+and resolves images relative to the source or an explicit `directory`.
+Primary UVs allow standard affine placement and tiling. Choose
+`uv_origin="upper_left"` if the loader already flips V. Enable the official
+approximate translator with `translate_standard_surface=True`. Emission
+requires a positive `luminance_scale` in radiance per nit. Layered emission,
+displacement and media need separate handling.
 
-* **Translation** uses the official approximate Standard Surface translator
-  only with `translate_standard_surface=True`. Check the translated material.
-  Unsupported active ports raise a conversion error.
-* **Emission** requires a positive scene-specific `luminance_scale` in units
-  of radiance per nit. Opacity scales emission. Coat and fuzz attenuation of
-  emission, displacement and participating media need separate handling.
-* **Images** use primary UVs. The library expands standard `place2d` and
-  `tiledimage` graphs. The converter supports affine placement, equal
-  addressing on both axes (periodic, mirror or clamp), closest or linear
-  filtering, linear data and selected sRGB encodings. Choose
-  `uv_origin="upper_left"` only when the mesh loader already flips V.
-  The default follows the MaterialX lower-left convention.
-* **Normals** use `normalmap` with a scalar or constant two-axis scale.
-  Use raw vector data and the geometry's default tangent frame. Degenerate
-  tangent directions use an orthogonal basis.
-* **Math** includes arithmetic, mix, clamp, invert, selected conversions,
-  channel extraction, dot products and comparisons. Arbitrary custom
-  implementations and multi-output connections require additional mappings.
+## Blender closures and tests
 
-## Blender closures
+`blender_principled` keeps the older GGX tables by default. Set
+`cycles_tables=True` for Blender 5.3.1 data and side-aware glass.
+`open_pbr_surface` enables this by default. Paired Glossy, Metallic, Glass
+and Refraction use separate `blender_*` closures. `blender_thin_glass`
+models an uncoated sheet with oblique absorption and internal reflections.
+Polished indirect crossings require the paired path integrator's ray masks.
 
-| Plugin | Behavior |
-| --- | --- |
-| `blender_principled` | Set `cycles_tables=True` for Blender 5.3.1 GGX energy data, side-aware glass lookup and colored Specular Tint. The default preserves the earlier table path. `open_pbr_surface` enables the new tables by default. |
-| `blender_glossy` | Constant-color reflectance with signed anisotropy and rotation in turns. |
-| `blender_metallic` | F82 base color and edge tint, or `fresnel="conductor"` with unbounded RGB IOR and extinction. |
-| `blender_glass` | Side-aware Fresnel splitting with the Blender transmission convention, color on both events and optional multiscatter energy compensation. |
-| `blender_refraction` | Transmission-only GGX or Beckmann interface. An index-matched interface still spends a transmission bounce. |
-| `blender_thin_glass` | Uncoated Principled sheet. Oblique absorption and internal reflections set the two event weights. Smooth camera transmission has unit relative IOR. Tagged indirect rays use a null crossing for polished transmission. |
+Run the [Python tests](src/python_tests) for `materialx_*`, `openpbr_surface`,
+`mapped_frames`, `cycles_ggx`, `blender_*` and `principled_rough_glass` with
+CUDA. Confirm that the optional MaterialX tests ran.
 
-Thin-wall behavior depends on the ray masks supplied by the paired path
-integrators. The Blender exporter handles mixed metal, opaque and cutout
-weights around this closure and guards against unsupported layers.
-Strongly perturbed grazing normals, restricted caustics and spectral effects
-can differ from Cycles.
-
-## Verification and sources
-
-With the paired Python environment and CUDA available, run the focused
-tests from the repository root. Confirm that the MaterialX tests ran when
-validating document conversion.
-
-```bash
-python3 -m pytest src/python_tests/test_{openpbr_surface,materialx_surface,materialx_examples,materialx_uv,materialx_normal,mapped_frames}.py
-python3 -m pytest src/python_tests/test_{cycles_ggx,blender_reflection,blender_glass,blender_thin_glass,blender_refraction,principled_rough_glass}.py
-```
-
-These tests include sampling-density consistency, internal reflection
-series, both interface directions, energy-table addressing and rejection of
-unsupported inputs. The [table notices](src/python/python/ad/bsdfs/tables/NOTICE-cycles-ggx.txt)
+The [table notices](src/python/python/ad/bsdfs/tables/NOTICE-cycles-ggx.txt)
 distinguish Apache-2.0 lookup data from BSD-3-Clause closure routines. The
 [extractor](src/python/python/ad/bsdfs/tables/convert_cycles_ggx.py) checks
 the original [Blender 5.3.1](https://download.blender.org/source/blender-5.3.1.tar.xz)
