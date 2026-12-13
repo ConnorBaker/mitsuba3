@@ -73,6 +73,14 @@ and Refraction use separate `blender_*` closures. `blender_thin_glass`
 models an uncoated sheet with oblique absorption and internal reflections.
 Polished indirect crossings require the paired path integrator's ray masks.
 
+Pass a [bump Field](src/python/python/plugins/textures/bump.py) as
+`bump_reference` to reproduce **Bump Only** on `blender_principled`. Set
+`displacement_space` to `object` with `to_world`, or `world`. The
+three taps evaluate `height`, `midlevel`, `displacement_scale` and an
+optional tangent map (`displacement_normal`) or unnormalized scene vector
+(`displacement_vector`). [CUDA checks](src/python_tests/test_displacement_bump.py)
+cover placement, direction and independent closure normals.
+
 Run the [Python tests](src/python_tests) for `materialx_*`, `openpbr_*`,
 `mapped_frames`, `cycles_ggx`, `blender_*` and `principled_*` with
 CUDA. Confirm that the optional MaterialX tests ran.
