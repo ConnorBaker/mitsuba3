@@ -87,8 +87,8 @@ def test_coat_ior_and_roughening(variant_cuda_ad_rgb, ior, coat_ior):
     dr.assert_allclose(rough, .4 * r + coverage * (r**4 + 2 * rc**4)**.25)
 
 
-def test_coat_anisotropic_axes(variant_cuda_ad_rgb):
-    r, a = .4, .65
+@pytest.mark.parametrize('r,a', [(.4, .65), (1., .8), (.91, .99)])
+def test_coat_anisotropic_axes(variant_cuda_ad_rgb, r, a):
     bsdf = _opaque(base_color=0., coat_roughness=r, coat_roughness_anisotropy=a)
     si, ctx = _interaction(), mi.BSDFContext()
     assert mi.has_flag(bsdf.flags(), mi.BSDFFlags.Anisotropic)

@@ -294,6 +294,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Zero on any interaction the integrator did not touch, which makes every lobe
         # below identical to what it was.
         attr.min_alpha = si.min_alpha
+        attr.specular_axes = attr.coat_axes = None
         attr.diffuse_roughness = self.diffuse_roughness.eval_1(si, active)
         attr.diffuse = 1.0
         attr.base_color = self.base_color.eval(si, active)
@@ -403,13 +404,13 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # The finite GGX evaluation floor (1e-4) would erase every singular
         # event. The energy table, in contrast, sees the unfiltered widths.
         u, v = microfacet_compute_alphas(attr.roughness, attr.anisotropic,
-                                          numerical_floor=0.)
+                                          numerical_floor=0., axes=attr.specular_axes)
         attr.table_roughness = dr.safe_sqrt(dr.safe_sqrt(u * v))
         attr.alpha_squared = dr.maximum(u, attr.min_alpha) * dr.maximum(v, attr.min_alpha)
         attr.sharp = attr.alpha_squared <= 2e-10
         u, v = microfacet_compute_alphas(attr.clearcoat_roughness,
                                           attr.clearcoat_anisotropic,
-                                          numerical_floor=0.)
+                                          numerical_floor=0., axes=attr.coat_axes)
         attr.coat_table_roughness = dr.safe_sqrt(dr.safe_sqrt(u * v))
         attr.coat_alpha_squared = dr.maximum(u, attr.min_alpha) * dr.maximum(v, attr.min_alpha)
         attr.sharp_coat = attr.coat_alpha_squared <= 2e-10
@@ -435,6 +436,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 eta = r0_to_eta(r0)
                 eta = dr.select(attr.eta < 1.0, 1.0 / eta, eta)
         return r0 * attr.spec_tint, eta
+
+    def _reflection_compensation(self, attr, wi, fresnel_avg):
+        return cycles_ggx.reflection(attr.table_roughness, wi.z, fresnel_avg)
 
     def _lobe_weights(
         self,
@@ -563,7 +567,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             if self.openpbr_coat:
                 # OpenPBR's coating acts on the fully assembled base.
                 # The outgoing angle is not known at lobe selection time.
-                attr.coat_albedo = self._coat_albedo(attr, cc_wi.z, albedos.clearcoat)
+                attr.coat_albedo = self._coat_albedo(attr, cc_wi, albedos.clearcoat)
                 albedos.clearcoat = attr.coat_albedo
             else:
                 attenuation = layering(albedos.clearcoat, weights.clearcoat, attenuation)
@@ -589,7 +593,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 if attr.metal_tint is not None:
                     average = fresnel_f82_average(attr.metal_color, attr.metal_tint)
                 if self.cycles_tables:
-                    scale, _ = cycles_ggx.reflection(r, mu, attr.metal_scale * average)
+                    scale, _ = self._reflection_compensation(
+                        attr, wi_g, attr.metal_scale * average)
                     weights.metallic *= scale
                 else:
                     weights.metallic *= ggx_energy_compensation(
@@ -707,7 +712,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 # passing Cycles' own `Fss` as `r0` reproduces it rather than approximating.
                 fss = generalized_schlick_Fss(spec_r0, spec_eta)
                 if self.cycles_tables:
-                    _S, energy = cycles_ggx.reflection(r, mu, fss)
+                    _S, energy = self._reflection_compensation(attr, wi_g, fss)
                 else:
                     _S = ggx_energy_compensation(
                         microfacet_table_roughness(attr.roughness, attr.anisotropic),
@@ -1190,6 +1195,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 reflection=True,
                 roughness=attr.clearcoat_roughness,
                 min_alpha=attr.min_alpha,
+                axes=attr.coat_axes,
                 fresnel_mode=MicrofacetFresnel.DIELECTRIC,
                 eta=attr.clearcoat_ior,
                 anisotropic=attr.clearcoat_anisotropic,
@@ -1209,6 +1215,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 reflection=True,
                 roughness=attr.roughness,
                 min_alpha=attr.min_alpha,
+                axes=attr.specular_axes,
                 anisotropic=attr.anisotropic,
                 fresnel_mode=MicrofacetFresnel.APPROXIMATED_SCHLICK,
                 r0=attr.metal_color,
@@ -1235,6 +1242,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 reflection=True,
                 roughness=attr.roughness,
                 min_alpha=attr.min_alpha,
+                axes=attr.specular_axes,
                 anisotropic=attr.anisotropic,
                 fresnel_mode=MicrofacetFresnel.GENERALIZED_SCHLICK,
                 eta=half_eta,
@@ -1252,6 +1260,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 reflection=False,
                 roughness=attr.roughness,
                 min_alpha=attr.min_alpha,
+                axes=attr.specular_axes,
                 anisotropic=attr.anisotropic,
                 fresnel_mode=MicrofacetFresnel.GENERALIZED_SCHLICK,
                 eta=half_eta,
@@ -1275,6 +1284,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 reflection=True,
                 roughness=attr.roughness,
                 min_alpha=attr.min_alpha,
+                axes=attr.specular_axes,
                 anisotropic=attr.anisotropic,
                 fresnel_mode=MicrofacetFresnel.GENERALIZED_SCHLICK,
                 r0=spec_r0,
@@ -1390,10 +1400,12 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # frame, from the uncorrected `wi`) feeds `_lobe_weights` exactly as eval's
         # half-vector `wh` does; `wh_g` builds the actual sampled directions.
         wh = MicrofacetLobe.sample_wh(
-            wi, sample2, attr.roughness, attr.anisotropic, min_alpha=attr.min_alpha
+            wi, sample2, attr.roughness, attr.anisotropic, min_alpha=attr.min_alpha,
+            axes=attr.specular_axes
         )
         wh_g = MicrofacetLobe.sample_wh(
-            wi_g, sample2, attr.roughness, attr.anisotropic, min_alpha=attr.min_alpha
+            wi_g, sample2, attr.roughness, attr.anisotropic, min_alpha=attr.min_alpha,
+            axes=attr.specular_axes
         )
 
         # Apply normalmap for clearcoat lobe -- corrected exactly as in eval; sample and
@@ -1452,26 +1464,31 @@ class BlenderPrincipledBSDF(mi.BSDF):
         if self.has_clearcoat:
             cc_wh = MicrofacetLobe.sample_wh(
                 cc_wi, sample2, attr.clearcoat_roughness, attr.clearcoat_anisotropic,
-                min_alpha=attr.min_alpha
+                min_alpha=attr.min_alpha, axes=attr.coat_axes
             )
             if self.cycles_tables:
                 cc_wh = dr.select(attr.sharp_coat, mi.Vector3f(0, 0, 1), cc_wh)
             b = dr.zeros(mi.BSDFSample3f)
             b.wo = cc_frame.to_world(microfacet_reflect(cc_wi, cc_wh))
             b.sampled_component = self.components_mapping.clearcoat
-            cc_alpha, _ = microfacet_compute_alphas(
-                attr.clearcoat_roughness, 0.0, attr.min_alpha)
-            b.sampled_roughness_squared = (
-                attr.coat_alpha_squared if self.cycles_tables else dr.square(cc_alpha))
+            if self.cycles_tables:
+                b.sampled_roughness_squared = attr.coat_alpha_squared
+            else:
+                cc_alpha, _ = microfacet_compute_alphas(
+                    attr.clearcoat_roughness, 0.0, attr.min_alpha)
+                b.sampled_roughness_squared = dr.square(cc_alpha)
             b.sampled_type = +mi.BSDFFlags.GlossyReflection
             b.eta = 1.0
             bs[masks.clearcoat & is_reflection(si.wi, b.wo)] = b
 
         # A zero roughness sentinel asks the ray differential code to
         # assume a fully rough lobe. Match the native microfacet plugins.
-        alpha_u, alpha_v = microfacet_compute_alphas(
-            attr.roughness, attr.anisotropic, attr.min_alpha)
-        alpha_squared = attr.alpha_squared if self.cycles_tables else alpha_u * alpha_v
+        if self.cycles_tables:
+            alpha_squared = attr.alpha_squared
+        else:
+            alpha_u, alpha_v = microfacet_compute_alphas(
+                attr.roughness, attr.anisotropic, attr.min_alpha)
+            alpha_squared = alpha_u * alpha_v
 
         # Reflection
         if self.has_specular:

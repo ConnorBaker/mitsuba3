@@ -23,9 +23,15 @@ paint = mi.load_dict({
 
 The [OpenPBR 1.1 subset](src/python/python/ad/bsdfs/openpbr.py) covers RGB
 base, rough diffuse, GGX, F82, opacity, tangent normal maps and zero-depth
-transmission. Use constant IOR. Refractive transmission needs non-unit IOR
-and positive constant specular weight. Subsurface, dispersion, interference,
+transmission. Map `specular_ior` and `specular_weight` independently.
+Both reflection and refraction use the adjusted IOR. Unit IOR and zero
+weight allow straight-through transmission. Subsurface, dispersion, interference,
 custom tangents and OpenPBR thin walls are unsupported.
+
+Anisotropic base and coat GGX use the OpenPBR widths and [directional
+reflection tables](src/python/python/ad/bsdfs/tables/precompute_openpbr.py).
+Run that file with NumPy to regenerate them. Glass compensation and the
+Schlick layer budget still use an isotropic estimate.
 
 Choose `layer_model="openpbr_coat"` for the [OpenPBR 1.1 coat
 approximation](https://academysoftwarefoundation.github.io/OpenPBR/#model/coat).
@@ -52,8 +58,11 @@ scene = mi.load_dict({"type": "scene", "object": shape})
 
 The [converter](src/python/python/materialx.py) validates a private copy
 and resolves images relative to the source or an explicit `directory`. Use
-`geometry="/Body/Trim", look="Day"` in place of `material="Paint"` for
-a unique MaterialX material assignment. This selects the surface only.
+`geometry="/Body/Trim", look="Day"` in place of `material="Paint"`.
+Named looks apply inherited assignments first and the last matching
+assignment wins. Groups use the active or default look. Geometry also
+selects filename tokens and uniform filename properties. Only the surface
+is imported. Variants and nonexclusive stacks require separate handling.
 Primary UVs support affine image placement and procedural fields. The
 native library expands checkerboard, circle, ramp4, range, HSV and color
 adjustment graphs. Secondary UVs and non-affine image maps fail. Choose

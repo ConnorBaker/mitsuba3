@@ -172,7 +172,7 @@ def microfacet_fresnel(
 
 def microfacet_compute_alphas(
     roughness: mi.Float, anisotropic: mi.Float, min_alpha: mi.Float = 0.0,
-    *, numerical_floor=1e-4
+    *, numerical_floor=1e-4, axes=None
 ) -> Tuple[mi.Float, mi.Float]:
     """
     Calculates the microfacet distribution parameters based on Disney Course Notes
@@ -184,6 +184,11 @@ def microfacet_compute_alphas(
     `alpha_y`, i.e. AFTER the anisotropic aspect split. Clamping `roughness` instead
     would leave the two axes floored at different values. Zero is the identity.
     """
+    floor = dr.maximum(numerical_floor, min_alpha)
+    if axes is not None:
+        # A caller with its own NDF parameterization supplies physical
+        # widths. The glossy filter still applies after the axis split.
+        return dr.maximum(floor, axes[0]), dr.maximum(floor, axes[1])
     roughness_2 = dr.square(roughness)
     aspect = dr.sqrt(1.0 - 0.9 * anisotropic)
     # Cycles SATURATES both alphas in every microfacet setup (`bsdf_microfacet.h`,
@@ -193,7 +198,6 @@ def microfacet_compute_alphas(
     # DIFFERENT distributions exactly where the energy tables are least forgiving --
     # measured as the whole of `Steel Coated`'s furnace deficit (0.6014 at the
     # roughness-1 corner, parity at 0.1793 where no axis clamps).
-    floor = dr.maximum(numerical_floor, min_alpha)
     ax = dr.minimum(dr.maximum(floor, roughness_2 / aspect), 1.0)
     ay = dr.minimum(dr.maximum(floor, roughness_2 * aspect), 1.0)
     return ax, ay
@@ -753,9 +757,10 @@ class MicrofacetLobe:
         retardance: mi.Float = None,
         min_alpha: mi.Float = 0.0,
         f82_tint=None,
+        axes=None,
     ) -> Tuple[mi.Spectrum, mi.Float]:
         # Compute microfacet parameters and instantiate microfacet model
-        ax, ay = microfacet_compute_alphas(roughness, anisotropic, min_alpha)
+        ax, ay = microfacet_compute_alphas(roughness, anisotropic, min_alpha, axes=axes)
         distr = mi.MicrofacetDistribution(m_type, ax, ay)
 
         # Eta w.r.t. path
@@ -823,11 +828,12 @@ class MicrofacetLobe:
         anisotropic: mi.Float = 0.0,
         m_type=mi.MicrofacetType.GGX,
         min_alpha: mi.Float = 0.0,
+        axes=None,
     ) -> mi.Vector3f:
         """
         Sample half-vector direction from microfacet model
         """
-        ax, ay = microfacet_compute_alphas(roughness, anisotropic, min_alpha)
+        ax, ay = microfacet_compute_alphas(roughness, anisotropic, min_alpha, axes=axes)
         distr = mi.MicrofacetDistribution(m_type, ax, ay)
         return distr.sample(dr.mulsign(wi, mi.Frame3f.cos_theta(wi)), sample2)[0]
 

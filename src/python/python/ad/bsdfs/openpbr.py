@@ -13,7 +13,7 @@ import math
 import drjit as dr
 import mitsuba as mi
 
-from . import cycles_ggx
+from . import cycles_ggx, openpbr_ggx
 from .blender_principled import BlenderPrincipledBSDF
 from .common import is_active
 from .lobes import eta_to_r0, fresnel_dielectric
@@ -80,12 +80,17 @@ def _validate(props):
         if 'coat_darkening' in props and props['coat_darkening'] != 1.0:
             raise ValueError("Custom coat_darkening requires layer_model='openpbr_coat'.")
     eta = props.get('specular_ior', 1.5)
-    if not isinstance(eta, (int, float)) or not math.isfinite(eta) or eta <= 0:
-        raise ValueError("specular_ior must be a finite positive constant.")
-    if is_active(props, 'transmission_weight'):
+    paired = props.get('cycles_tables', True)
+    if isinstance(eta, (int, float)):
+        if not math.isfinite(eta) or eta <= 0.:
+            raise ValueError("specular_ior must be finite and positive.")
+        eta = float(eta)
+    elif not paired or not isinstance(eta, mi.Field):
+        raise ValueError("A spatial specular_ior requires a Field and cycles_tables=True.")
+    if not paired and is_active(props, 'transmission_weight'):
         weight = props.get('specular_weight', 1.0)
         if eta == 1.0 or not isinstance(weight, (int, float)) or weight <= 0:
-            raise ValueError("Refractive transmission requires non-unit IOR "
+            raise ValueError("With cycles_tables=False transmission requires non-unit IOR "
                              "and positive constant specular_weight.")
     return layers, eta
 
@@ -98,7 +103,7 @@ def modulated_ior(ior, weight):
 
 
 def anisotropic_parameters(roughness, anisotropy):
-    """Reparameterize the existing GGX sampler for OpenPBR's two NDF axes.
+    """Compatibility mapping for the original cycles_tables=False sampler.
 
     The shared lobe applies its numerical floor and saturation to each axis.
     Clamping the ratio avoids an indeterminate 0/0 at maximum anisotropy.
@@ -106,6 +111,20 @@ def anisotropic_parameters(roughness, anisotropy):
     ratio = dr.maximum(1 - anisotropy, 1e-5)
     alpha = dr.square(roughness) * dr.sqrt(2 / (1 + dr.square(ratio)))
     return dr.sqrt(alpha * dr.sqrt(ratio)), (1 - ratio) / 0.9
+
+
+def anisotropic_axes(roughness, anisotropy):
+    """OpenPBR 1.1 microfacet widths along the tangent and bitangent.
+
+    The tangent width may exceed one. Keep the narrow axis at the
+    distribution's numerical floor when the other axis is broad, so a
+    line highlight at full anisotropy cannot collapse to a delta mirror.
+    Both widths still vanish on a perfectly smooth surface.
+    """
+    ratio = 1. - anisotropy
+    tangent = dr.square(roughness) * dr.sqrt(2. / (1. + dr.square(ratio)))
+    bitangent = dr.maximum(ratio * tangent, dr.minimum(tangent, 1e-4))
+    return tangent, bitangent
 
 
 def coated_base_parameters(ior, roughness, coat_ior, coat_roughness, coverage):
@@ -150,6 +169,8 @@ def coat_scaling(a, cos_i, cos_o):
 class OpenPBRSurface(BlenderPrincipledBSDF):
     """RGB surface subset with independent diffuse, metallic and glass colors."""
 
+    supports_spatial_indices = True
+
     def __init__(self, props):
         layers, eta = _validate(props)
         mapped = mi.Properties('open_pbr_surface')
@@ -164,7 +185,7 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
         mapped['cycles_tables'] = props.get('cycles_tables', True)
         if 'geometry_opacity' in props:
             mapped['alpha'] = props['geometry_opacity']
-        mapped['eta'] = float(eta)
+        mapped['eta'] = eta
         mapped['two_sided'] = not is_active(mapped, 'transmission')
         super().__init__(mapped)
         self.layer_model = layers
@@ -177,11 +198,24 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
             self.has_clearcoat_anisotropic = is_active(props, 'coat_roughness_anisotropy')
             if self.has_clearcoat_anisotropic:
                 self._initialize_lobes()
+        self._prepare_ggx()
+
+    def _prepare_ggx(self):
+        if self.cycles_tables and (self.has_anisotropic or self.has_clearcoat_anisotropic):
+            openpbr_ggx.prepare()
+
+    def _reflection_compensation(self, attr, wi, fresnel_avg):
+        if attr.specular_axes is not None:
+            return openpbr_ggx.reflection(attr.specular_axes, wi, fresnel_avg)
+        return super()._reflection_compensation(attr, wi, fresnel_avg)
 
     @staticmethod
-    def _coat_albedo(a, cosine, fresnel):
+    def _coat_albedo(a, wi, fresnel):
         # The paired clearcoat closure uses single-scattering GGX.
-        energy = cycles_ggx.reflection_energy(a.coat_table_roughness, cosine)
+        if a.coat_axes is not None:
+            energy = openpbr_ggx.reflection_energy(a.coat_axes, wi)
+        else:
+            energy = cycles_ggx.reflection_energy(a.coat_table_roughness, wi.z)
         return dr.select(a.clearcoat_ior == 1., 0., dr.clip(energy * fresnel, 0., 1.))
 
     @staticmethod
@@ -202,10 +236,12 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
         a.metallic = dr.clip(a.metallic, 0.0, 1.0)
         weight = dr.maximum(a.spec_ior_level, 0.0)
         a.metal_scale = dr.minimum(weight, 1.0)
-        a.metal_tint = a.spec_tint
         a.dielectric_color = dr.clip(a.spec_tint, 0.0, 1.0)
+        a.metal_tint = a.dielectric_color
         a.spec_tint = mi.UnpolarizedSpectrum(1.0)
-        ior = self.eta
+        # The shared shader has already evaluated the index at this hit.
+        # Both reflection and refraction use the same modulated contrast.
+        ior = a.eta if self.has_eta_field else self.eta
         if self.openpbr_coat:
             a.clearcoat = dr.clip(a.clearcoat, 0., 1.)
             a.clearcoat_tint = dr.clip(a.clearcoat_tint, 0., 1.)
@@ -214,8 +250,7 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
                 ior, a.roughness, a.clearcoat_ior, a.clearcoat_roughness, a.clearcoat)
             if self.has_clearcoat_anisotropic:
                 angle = dr.clip(self.clearcoat_anisotropic.eval_1(si, active), 0., 1.)
-                a.clearcoat_roughness, a.clearcoat_anisotropic = anisotropic_parameters(
-                    a.clearcoat_roughness, angle)
+                a.coat_axes = anisotropic_axes(a.clearcoat_roughness, angle)
         a.spec_eta = a.eta = modulated_ior(ior, weight)
         a.spec_ior_level = mi.Float(0.5)
         if self.openpbr_coat:
@@ -232,7 +267,9 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
             # here still has its original sign, before two-sided evaluation.
             a.glass_reflection_color = dr.select(
                 si.wi.z >= 0., a.dielectric_color, mi.UnpolarizedSpectrum(1.))
-        if self.has_anisotropic:
+        if self.has_anisotropic and self.cycles_tables:
+            a.specular_axes = anisotropic_axes(a.roughness, a.anisotropic)
+        elif self.has_anisotropic:
             a.roughness, a.anisotropic = anisotropic_parameters(
                 dr.clip(a.roughness, 0.0, 1.0), dr.clip(a.anisotropic, 0.0, 1.0))
         return a
@@ -262,6 +299,7 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
         aliases['coat_roughness_anisotropy'] = 'clearcoat_anisotropic'
         super().parameters_changed([aliases.get(k, k) for k in keys])
         self.openpbr_coat = self.layer_model == 'openpbr_coat' and self.has_clearcoat
+        self._prepare_ggx()
 
     def to_string(self):
         return (f"OpenPBRSurface[layer_model={self.layer_model}, "
