@@ -1,6 +1,8 @@
 set(MI_PLUGIN_PREFIX "phasefunctions")
 
 add_plugin(hg hg.cpp)
+add_plugin(draine draine.cpp)
+add_plugin(fournier_forand fournier_forand.cpp)
 add_plugin(isotropic isotropic.cpp)
 add_plugin(blendphase blendphase.cpp)
 add_plugin(rayleigh rayleigh.cpp)

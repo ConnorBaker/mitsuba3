@@ -35,7 +35,7 @@ NAMESPACE_BEGIN(mitsuba)
 template <typename Float, typename Spectrum>
 class RayleighPhaseFunction final : public PhaseFunction<Float, Spectrum> {
 public:
-    MI_IMPORT_BASE(PhaseFunction, m_flags)
+    MI_IMPORT_BASE(PhaseFunction, m_flags, m_components)
     MI_IMPORT_TYPES(PhaseFunctionContext)
 
     RayleighPhaseFunction(const Properties &props) : Base(props) {
@@ -45,6 +45,7 @@ public:
                 "falling back to scalar version");
 
         m_flags = +PhaseFunctionFlags::Anisotropic;
+        m_components.push_back(m_flags);
     }
 
     MI_INLINE Float eval_rayleigh(Float cos_theta) const {
