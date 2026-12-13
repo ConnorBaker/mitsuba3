@@ -89,6 +89,9 @@ class Bump(TextureBase):
         it from the height texture's resolution".
     '''
 
+    # Exporters can retain an older UV-only plugin for older renderers.
+    supports_position_offsets = True
+
     def __init__(self, props):
         TextureBase.__init__(self, props)
         # HSR: `get_texture` builds an SRGBReflectanceSpectrum from an `rgb` constant, which
