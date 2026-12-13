@@ -14,7 +14,7 @@ import drjit as dr
 import mitsuba as mi
 
 from .common import *
-from . import microfiber
+from . import cycles_ggx, microfiber
 from .lobes import *
 
 
@@ -52,7 +52,11 @@ class BlenderPrincipledBSDF(mi.BSDF):
         - clearcoat_normalmap (Texture): Clearcoat normalmap texture (default: null)
         - normalmap (Texture): Base layer normal map (default: null)
         - alpha (Texture): Opacity texture (default: 1.0)
+        - cycles_tables (bool): Use the Blender 5.3.1 GGX energy and albedo
+          tables, correlated masking and closure-first glass sampling.
     """
+
+    supports_cycles_tables = True
 
     def __init__(self, props):
         mi.BSDF.__init__(self, props)
@@ -75,6 +79,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Default True because Cycles' own default is MULTI_GGX: `PrincipledBsdfNode`'s
         # constructor sets `distribution = CLOSURE_BSDF_MICROFACET_MULTI_GGX_GLASS_ID`.
         self.multiscatter = props.get("multiscatter", True)
+        self.cycles_tables = bool(props.get("cycles_tables", False))
         self.base_color = props.get_texture("base_color", 0.5)
         self.diffuse_roughness = props.get_texture("diffuse_roughness", 0.0)
         self.roughness = props.get_texture("roughness", 0.5)
@@ -95,8 +100,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # through Blender is affected; what is affected is a hand-written dict.
         self.sheen_tint = props.get_texture("sheen_tint", 1.0)
         self.sheen_roughness = props.get_texture("sheen_roughness", 0.5)
-        self.has_spec_tint = is_active(props, "spec_tint")
-        self.spec_tint = props.get_texture("spec_tint", 0.0)
+        self.has_spec_tint = self.cycles_tables or is_active(props, "spec_tint")
+        self.spec_tint = props.get_texture("spec_tint", 1.0 if self.cycles_tables else 0.0)
         self.has_metallic = is_active(props, "metallic")
         self.metallic = props.get_texture("metallic", 0.0)
 
@@ -136,7 +141,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
         self._initialize_lobes()
 
         # Ensure pre-computed tables are fetched outside of rendering kernel
-        if self.has_clearcoat or self.has_specular or self.has_sheen:
+        if self.cycles_tables:
+            cycles_ggx.prepare(glass=self.has_transmission, schlick=True)
+        elif self.has_clearcoat or self.has_specular or self.has_sheen:
             fetch_table("ggx_gen_schlick_ior_s")
         if self.has_sheen:
             microfiber.prepare()
@@ -332,6 +339,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         wh: mi.Vector3f,
         cc_wi: mi.Vector3f,
         glass_eta: mi.Float,
+        wi_g: mi.Vector3f,
+        wh_g: mi.Vector3f,
     ) -> Tuple[dotdict, dotdict, dotdict]:
         """
         Calculate lobe weights, sampling weights and masks.
@@ -380,8 +389,14 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # the side-corrected `bsdf->ior`. In the mirrored space `dot(sh_wi, wh)` is
         # positive on interior hits, so `mi.fresnel`'s own negative-cosine flip can no
         # longer stand in for it.
-        F_spec_dielectric = mi.fresnel(dr.dot(sh_wi, wh), glass_eta)[0]
-        masks.specular &= F_spec_dielectric > 0.0
+        if self.cycles_tables:
+            # For the current profile only the glass closure's conditional
+            # reflection probability depends on the sampled microfacet.
+            mu = mi.Frame3f.cos_theta(wi_g)
+            r = microfacet_table_roughness(attr.roughness, attr.anisotropic)
+        else:
+            F_spec_dielectric = mi.fresnel(dr.dot(sh_wi, wh), glass_eta)[0]
+            masks.specular &= F_spec_dielectric > 0.0
 
         # Masks lobes based on flags enabled in the BSDF context
         masks.diffuse &= ctx.is_enabled(+mi.BSDFFlags.DiffuseReflection)
@@ -431,6 +446,11 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 reflection=True,
                 transmission=False,
             )
+            if self.cycles_tables:
+                coat = cycles_ggx.schlick(
+                    attr.clearcoat_roughness, cc_wi.z, attr.clearcoat_ior,
+                    mi.Spectrum(eta_to_r0(attr.clearcoat_ior)))
+                albedos.clearcoat = dr.select(attr.clearcoat_ior > 1., coat, albedos.clearcoat)
             attenuation = layering(albedos.clearcoat, weights.clearcoat, attenuation)
 
             # Clearcoat tint models absorption in the layer
@@ -458,15 +478,22 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 average = attr.metal_color
                 if attr.metal_tint is not None:
                     average = fresnel_f82_average(attr.metal_color, attr.metal_tint)
-                weights.metallic *= ggx_energy_compensation(
-                    microfacet_table_roughness(attr.roughness, attr.anisotropic),
-                    mi.Frame3f.cos_theta(sh_wi), r0=attr.metal_scale * average
-                )
+                if self.cycles_tables:
+                    scale, _ = cycles_ggx.reflection(r, mu, attr.metal_scale * average)
+                    weights.metallic *= scale
+                else:
+                    weights.metallic *= ggx_energy_compensation(
+                        microfacet_table_roughness(attr.roughness, attr.anisotropic),
+                        mi.Frame3f.cos_theta(sh_wi), r0=attr.metal_scale * average
+                    )
 
         # Transmission lobe
         if self.has_transmission:
             weights.trans_reflect *= attenuation * attr.dielectric_color
             weights.trans_refract *= attenuation
+            if self.cycles_tables:
+                glass_f0 = eta_to_r0(attr.eta) * attr.spec_tint
+                F_spec_dielectric = cycles_ggx.schlick(r, mu, glass_eta, glass_f0)
             albedos.trans_reflect = mi.UnpolarizedSpectrum(F_spec_dielectric)
             albedos.trans_refract = mi.UnpolarizedSpectrum(
                 (1.0 - F_spec_dielectric) * attr.glass_tint
@@ -487,9 +514,18 @@ class BlenderPrincipledBSDF(mi.BSDF):
             # refracted albedo together -- they are one lobe as far as the energy is
             # concerned, and splitting the scale between them would be arbitrary.
             if self.multiscatter:
-                _ms_glass = ggx_energy_compensation(
-                    attr.roughness, mi.Frame3f.cos_theta(sh_wi), eta=attr.eta, glass=True
-                )
+                if self.cycles_tables:
+                    # Cycles uses the transmission color for colored glass.
+                    # A black transmission tint leaves a reflective closure.
+                    fss = dr.select(
+                        dr.max(attr.glass_tint) > 0., attr.glass_tint,
+                        attr.dielectric_color * generalized_schlick_Fss(glass_f0, glass_eta),
+                    )
+                    _ms_glass = cycles_ggx.transmission(r, mu, glass_eta, fss)
+                else:
+                    _ms_glass = ggx_energy_compensation(
+                        attr.roughness, mi.Frame3f.cos_theta(sh_wi), eta=attr.eta, glass=True
+                    )
                 weights.trans_reflect *= _ms_glass
                 weights.trans_refract *= _ms_glass
 
@@ -505,15 +541,18 @@ class BlenderPrincipledBSDF(mi.BSDF):
             weights.specular *= attenuation * attr.dielectric_color
             weights.specular[spec_eta == 1.0] = mi.UnpolarizedSpectrum(0.0)
 
-            albedos.specular = microfacet_estimate_albedo(
-                MicrofacetFresnel.GENERALIZED_SCHLICK,
-                sh_wi,
-                attr.roughness,
-                r0=spec_r0,
-                eta=spec_eta,
-                reflection=True,
-                transmission=False,
-            )
+            if self.cycles_tables:
+                albedos.specular = cycles_ggx.schlick(r, mu, spec_eta, spec_r0)
+            else:
+                albedos.specular = microfacet_estimate_albedo(
+                    MicrofacetFresnel.GENERALIZED_SCHLICK,
+                    sh_wi,
+                    attr.roughness,
+                    r0=spec_r0,
+                    eta=spec_eta,
+                    reflection=True,
+                    transmission=False,
+                )
             albedos.specular[attr.spec_ior_level == 0.0] = 0.0
             # HSR: THE SPECULAR LOBE'S SINGLE-SCATTERING LOSS, SPENT THE WAY CYCLES SPENDS IT.
             #
@@ -560,11 +599,16 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 # `Fms = Fss * E_avg / (1 - Fss * (1 - E_avg))`. `ggx_energy_compensation` is
                 # the identical Kulla-Conty expression with `F_avg` in place of `Fss`, so
                 # passing Cycles' own `Fss` as `r0` reproduces it rather than approximating.
-                _S = ggx_energy_compensation(
-                    microfacet_table_roughness(attr.roughness, attr.anisotropic),
-                    mi.Frame3f.cos_theta(sh_wi),
-                    r0=generalized_schlick_Fss(spec_r0, spec_eta),
-                )
+                fss = generalized_schlick_Fss(spec_r0, spec_eta)
+                if self.cycles_tables:
+                    _S, energy = cycles_ggx.reflection(r, mu, fss)
+                else:
+                    _S = ggx_energy_compensation(
+                        microfacet_table_roughness(attr.roughness, attr.anisotropic),
+                        mi.Frame3f.cos_theta(sh_wi), r0=fss)
+                    energy = ggx_directional_albedo(
+                        microfacet_table_roughness(attr.roughness, attr.anisotropic),
+                        mi.Frame3f.cos_theta(sh_wi))
                 # THE SPLIT MATTERS, AND GETTING IT WRONG COSTS THE WHOLE EFFECT.
                 #
                 # Cycles spends `S` in two places that are NOT interchangeable. It scales the
@@ -581,9 +625,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 # while the BLACK-base control showed the full +2.48% at roughness 0.8, because
                 # with `base_color` 0 there is no substrate for the boost to be stolen back by.
                 # A control that only works on one of the two arms is the tell.
-                albedos.specular *= _S * ggx_directional_albedo(
-                    microfacet_table_roughness(attr.roughness, attr.anisotropic), mi.Frame3f.cos_theta(sh_wi)
-                )
+                albedos.specular *= _S * energy
                 attenuation = layering(albedos.specular, weights.specular, attenuation)
                 weights.specular *= _S
             else:
@@ -608,6 +650,24 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Account for lobe albedos in sampling weights
         for k, v in albedos.items():
             sampling_weights[k] *= dr.mean(albedos[k])
+
+        if self.cycles_tables and self.has_transmission:
+            # Choose a closure with a direction-independent probability,
+            # then split the glass interval using this microfacet's Fresnel
+            # coefficients. Renormalizing all lobes *after* a tinted split
+            # would couple the diffuse sampling density to an unrelated GGX
+            # half-vector computed from the same 2D variate.
+            glass = sampling_weights.trans_reflect + sampling_weights.trans_refract
+            fresnel = fresnel_generalized_schlick(dr.dot(wi_g, wh_g), glass_f0, glass_eta)
+            reflection = dr.select(masks.trans_reflect,
+                                   dr.mean(fresnel * attr.dielectric_color), 0.)
+            refraction = dr.select(masks.trans_refract,
+                                   dr.mean((1. - fresnel) * attr.glass_tint), 0.)
+            total = reflection + refraction
+            p = dr.select(total > 0., reflection / dr.select(total > 0., total, 1.),
+                          dr.select(masks.trans_reflect, 1., 0.))
+            sampling_weights.trans_reflect = glass * p
+            sampling_weights.trans_refract = glass * (1. - p)
 
         # Normalize and detach the sampling weights
         # A black diffuse surface with specular disabled absorbs all
@@ -696,11 +756,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         if use_rot and attr.anisotropic_rot is not None:
             dp_du = mi.Transform4f().rotate(si.n, attr.anisotropic_rot * 360.0) @ dp_du
         dp_du = si.to_local(dp_du)
-        g_frame = mi.Frame3f()
-        g_frame.n = n_out
-        g_frame.s = dr.normalize(-n_out * dr.dot(n_out, dp_du) + dp_du)
-        g_frame.t = dr.cross(g_frame.n, g_frame.s)
-        return g_frame
+        return tangent_frame(n_out, dp_du)
 
     def _bump_shadowing(self, si, frame, wo, is_eval):
         """Cycles' `bump_shadowing_term` (`kernel/closure/bsdf.h`).
@@ -851,7 +907,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Compute lobe weights and sample weights
         weights, sampling_weights, masks = self._lobe_weights(
-            attr, ctx, wi, wh, cc_wi, glass_eta
+            attr, ctx, wi, wh, cc_wi, glass_eta, wi_g, wh_g
         )
 
         # Shading and geometric horizon validity flags
@@ -916,6 +972,12 @@ class BlenderPrincipledBSDF(mi.BSDF):
         masks.specular &= reflect_geom & reflect_shading_g & incoming_above_shading_g
         masks.trans_reflect &= reflect_geom & reflect_shading_g & incoming_above_shading_g
         masks.trans_refract &= refract_geom & refract_shading_g & incoming_above_shading_g
+        if self.has_transmission:
+            # The correlated Smith implementation deliberately bypasses the
+            # VNDF orientation test. A transmission half-vector must see the
+            # incident and outgoing directions on its front and back sides,
+            # respectively. Otherwise no sampled microfacet can produce wo.
+            masks.trans_refract &= (dr.dot(wi_g, wh_g) > 0.) & (dr.dot(wo_g, wh_g) < 0.)
 
         # Cycles' bump-map correction. `bump_keep` rejects light leaking through the
         # smoothed geometry; `bump_soft` is the GGX shadowing factor, which Cycles applies
@@ -979,7 +1041,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 r0=attr.metal_color,
                 eta=attr.eta,
                 f82_tint=attr.metal_tint,
-                correlated_shadow_masking=False,
+                correlated_shadow_masking=self.cycles_tables,
             )
 
             value[masks.metallic] += mi.Spectrum(weights.metallic) * mi.Spectrum(
@@ -1122,7 +1184,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Compute lobe weights and sample weights
         weights, sampling_weights, _ = self._lobe_weights(
-            attr, ctx, wi, wh, cc_wi, glass_eta
+            attr, ctx, wi, wh, cc_wi, glass_eta, wi_g, wh_g
         )
 
         # Pick lobe based on weights
@@ -1198,24 +1260,31 @@ class BlenderPrincipledBSDF(mi.BSDF):
         if self.has_transmission:
             # Reflection
             b = dr.zeros(mi.BSDFSample3f)
-            b.wo = g_frame.to_world(microfacet_reflect(wi_g, wh_g))
+            wo_g = microfacet_reflect(wi_g, wh_g)
+            b.wo = g_frame.to_world(wo_g)
             b.sampled_component = self.components_mapping.trans_reflect
             b.sampled_roughness_squared = alpha_squared
             b.sampled_type = +mi.BSDFFlags.GlossyReflection
             b.eta = 1.0
-            bs[masks.trans_reflect] = b
+            # Reject the sampled event before evaluating the mixture. If a
+            # reflection crosses the horizon, the opposite lobe could assign it
+            # a positive transmission density and a spurious transport weight.
+            valid = is_reflection(si.wi, b.wo) & is_reflection(wi_g, wo_g)
+            bs[masks.trans_reflect & valid] = b
 
             # Refraction
             b = dr.zeros(mi.BSDFSample3f)
             # `glass_eta`, not a side test on `wi_g`: in the mirrored space `wi_g` is
             # ALWAYS on the front side, so a test on it can never flip -- the true
             # geometric side lives in `null_wi.z`, which `glass_eta` was built from.
-            b.wo = g_frame.to_world(microfacet_refract(wi_g, wh_g, glass_eta))
+            wo_g = microfacet_refract(wi_g, wh_g, glass_eta)
+            b.wo = g_frame.to_world(wo_g)
             b.sampled_component = self.components_mapping.trans_refract
             b.sampled_roughness_squared = alpha_squared
             b.sampled_type = +mi.BSDFFlags.GlossyTransmission
             b.eta = mi.Float(glass_eta)
-            bs[masks.trans_refract & is_refraction(si.wi, b.wo)] = b
+            valid = is_refraction(si.wi, b.wo) & is_refraction(wi_g, wo_g)
+            bs[masks.trans_refract & valid] = b
 
         if self.has_alpha:
             b = dr.zeros(mi.BSDFSample3f)

@@ -10,7 +10,7 @@ and still spends a bounce, as distinct from a Transparent BSDF.
 import drjit as dr
 import mitsuba as mi
 
-from .lobes import microfacet_shadow_masking
+from .lobes import visible_transmission
 
 
 class RefractionBSDF(mi.BSDF):
@@ -48,18 +48,6 @@ class RefractionBSDF(mi.BSDF):
         distribution = mi.MicrofacetDistribution(self.distribution, dr.maximum(alpha, 1e-4))
         return wi, eta, distribution, specular, delta
 
-    def _rough(self, distribution, wi, wo, m, eta):
-        # Visible-normal density transformed from m to wo. The factor
-        # 1 / (1 + lambda_i) cancels in eval / pdf, leaving G / G_i.
-        cos_i, cos_o = dr.dot(wi, m), dr.dot(wo, m)
-        denom = dr.square(cos_i + eta * cos_o)
-        valid = (wi.z > 0) & (wo.z < 0) & (cos_i > 0) & (cos_o < 0) & (denom > 0)
-        jacobian = dr.square(eta) * dr.abs(cos_o) / dr.select(valid, denom, 1.)
-        pdf = distribution.pdf(wi, m) * jacobian
-        g, gi = microfacet_shadow_masking(distribution, wi, wo, m, self.cycles)
-        valid &= (gi > 0) & (pdf > 0)
-        return dr.select(valid, pdf, 0.), dr.select(valid, g / dr.select(valid, gi, 1.), 0.)
-
     def _weight(self, ctx, si, eta, factor, live):
         if not self.cycles and ctx.mode == mi.TransportMode.Radiance:
             factor /= dr.square(eta)
@@ -73,7 +61,7 @@ class RefractionBSDF(mi.BSDF):
         dot = dr.dot(wi, m)
         fresnel, cos_t, _, inv_eta = mi.fresnel(dot, eta)
         wo = mi.refract(wi, m, cos_t, inv_eta)
-        pdf, factor = self._rough(distribution, wi, wo, m, eta)
+        pdf, factor = visible_transmission(distribution, wi, wo, m, eta, self.cycles)
         enabled = dr.select(delta,
             mi.Bool(ctx.is_enabled(+mi.BSDFFlags.DeltaTransmission)),
             mi.Bool(ctx.is_enabled(+mi.BSDFFlags.GlossyTransmission)))
@@ -100,7 +88,7 @@ class RefractionBSDF(mi.BSDF):
         h = wi + eta * wo
         h2 = dr.squared_norm(h)
         m = dr.mulsign(h * dr.rsqrt(dr.select(h2 > 0, h2, 1.)), h.z)
-        pdf, factor = self._rough(distribution, wi, wo, m, eta)
+        pdf, factor = visible_transmission(distribution, wi, wo, m, eta, self.cycles)
         fresnel = mi.fresnel(dr.dot(wi, m), eta)[0]
         live = (~delta & active & (pdf > 0) & (fresnel < 1.) &
                 ctx.is_enabled(+mi.BSDFFlags.GlossyTransmission))

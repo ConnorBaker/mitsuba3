@@ -26,20 +26,20 @@ import numpy as np
 __tables = {}
 
 
-def fetch_table(name: str) -> mi.TensorXf:
+def fetch_table(name: str, *, use_accel=True):
     """
     Load a precomputed table by name from disk (or cached) as a Dr.Jit texture
     """
     # A texture is bound to a specific Dr.Jit array type. The Python module
     # survives variant switches, including CUDA -> LLVM -> scalar in Blender.
-    key = (mi.variant(), name)
+    key = (mi.variant(), name, use_accel)
     if key not in __tables:
         mi.Log(mi.LogLevel.Debug, f"Load precomputed table: {name}")
         filename = join(dirname(__file__), f"{name}.npy")
         data = mi.TensorXf(np.load(filename))[..., None]
         dr.eval(data)
         texture_type = [mi.Texture1f, mi.Texture2f, mi.Texture3f][len(data.shape) - 2]
-        __tables[key] = texture_type(data)
+        __tables[key] = texture_type(data, use_accel=use_accel)
     return __tables[key]
 
 

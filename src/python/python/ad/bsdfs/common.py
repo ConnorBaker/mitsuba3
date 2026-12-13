@@ -121,6 +121,23 @@ def compute_bump_frame(
     return result
 
 
+def tangent_frame(normal, dp_du):
+    """Build an orthonormal local frame, including degenerate UVs."""
+    n = mi.Vector3f(normal)
+    n2 = dr.squared_norm(n)
+    n = dr.select(n2 > 1e-20, n * dr.rsqrt(dr.maximum(n2, 1e-20)),
+                  mi.Vector3f(0, 0, 1))
+    tangent = dp_du - n * dr.dot(n, dp_du)
+    t2 = dr.squared_norm(tangent)
+    # A mapped normal parallel to dp_du leaves no projected tangent.
+    # Use Mitsuba's orthonormal basis for those lanes only.
+    s = dr.select(t2 > 1e-20, tangent * dr.rsqrt(dr.maximum(t2, 1e-20)),
+                  mi.coordinate_system(n)[0])
+    frame = mi.Frame3f()
+    frame.n, frame.s, frame.t = n, s, dr.cross(n, s)
+    return frame
+
+
 def compute_normalmap_frame(
     si: mi.SurfaceInteraction3f, normal: mi.Normal3f, rot: mi.Float = None
 ) -> mi.Frame3f:
@@ -132,11 +149,7 @@ def compute_normalmap_frame(
         if rot is not None:
             dp_du = mi.Transform4f().rotate(si.n, rot * 360.0) @ dp_du
         dp_du = si.to_local(dp_du)
-        frame = mi.Frame3f()
-        frame.n = dr.normalize(2.0 * normal - 1.0)
-        frame.s = dr.normalize(-frame.n * dr.dot(frame.n, dp_du) + dp_du)
-        frame.t = dr.cross(frame.n, frame.s)
-        return frame
+        return tangent_frame(2.0 * normal - 1.0, dp_du)
     else:
         return mi.Frame3f([0, 0, 1])
 

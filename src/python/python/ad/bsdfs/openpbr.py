@@ -35,6 +35,11 @@ _FIELDS = {
     'fuzz_roughness': ('sheen_roughness', 0.5),
 }
 
+_MAPS = {
+    'geometry_normalmap': 'normalmap',
+    'geometry_coat_normalmap': 'clearcoat_normalmap',
+}
+
 # These parameters activate lobes outside the surface model. A field could
 # vary over the mesh, so only a literal zero is a provably inactive input.
 _UNSUPPORTED = ('subsurface_weight', 'transmission_depth',
@@ -97,6 +102,12 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
         for name, (key, default) in _FIELDS.items():
             value = props.get(name, default)
             mapped[key] = float(value) if isinstance(value, int) else value
+        for name, key in _MAPS.items():
+            if name in props:
+                mapped[key] = props[name]
+        # OpenPBR uses the current paired GGX data. Keep the old estimator
+        # available explicitly for comparisons against earlier scenes.
+        mapped['cycles_tables'] = props.get('cycles_tables', True)
         if 'geometry_opacity' in props:
             mapped['alpha'] = props['geometry_opacity']
         mapped['eta'] = float(eta)
@@ -140,9 +151,13 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
         cb.put('specular_ior', self.eta, differentiable | mi.ParamFlags.Discontinuous)
         cb.put('geometry_opacity', self.alpha, differentiable)
         cb.put('transmission_color', self.transmission_color, differentiable)
+        for name, key in _MAPS.items():
+            if getattr(self, 'has_' + key):
+                cb.put(name, getattr(self, key), differentiable)
 
     def parameters_changed(self, keys):
         aliases = {name: key for name, (key, _) in _FIELDS.items()}
+        aliases.update(_MAPS)
         aliases.update(geometry_opacity='alpha', specular_ior='eta')
         super().parameters_changed([aliases.get(k, k) for k in keys])
 
