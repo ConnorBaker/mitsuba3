@@ -136,3 +136,19 @@ def test04_missing_or_mismatched_reads_zero(variant_scalar_rgb):
             "type": "mesh_attribute",
             "name": "foo_vertex_color",
         })
+
+
+def test_sample_spectrum_preserves_position(variant_cuda_ad_spectral):
+    mesh = create_rectangle()
+    texture = mi.load_dict({"type": "mesh_attribute", "name": "vertex_color"})
+    si = mesh.eval_parameterization(mi.Point2f(.8, .9))
+    assert dr.all(si.prim_index == 1)
+    sample = mi.Spectrum(.05, .3, .55, .8)
+    wavelength, value = texture.sample_spectrum(si, sample)
+    si.wavelengths = wavelength
+    pdf = texture.pdf_spectrum(si)
+    assert dr.all(pdf > 0.)
+    dr.assert_allclose(pdf * value, texture.eval(si))
+    si.wavelengths = mi.Spectrum(100., 500., 600., 1700.)
+    outside = texture.pdf_spectrum(si)
+    assert dr.all(outside[0] == 0.) and dr.all(outside[3] == 0.)

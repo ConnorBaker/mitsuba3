@@ -120,6 +120,35 @@ public:
         return si.shape->eval_attribute_3(m_name, si, active) * m_scale;
     }
 
+    std::pair<Wavelength, UnpolarizedSpectrum>
+    sample_spectrum(const SurfaceInteraction3f &si, const Wavelength &sample,
+                    Mask active) const override {
+        MI_MASKED_FUNCTION(ProfilerPhase::TextureSample, active);
+        if (dr::none_or<false>(active))
+            return { dr::zeros<Wavelength>(), dr::zeros<UnpolarizedSpectrum>() };
+        if constexpr (is_spectral_v<Spectrum>) {
+            // Keep the sampled triangle and barycentrics. The vertex field
+            // has no precomputed wavelength proposal at this position.
+            SurfaceInteraction3f query(si);
+            query.wavelengths = MI_CIE_MIN + (MI_CIE_MAX - MI_CIE_MIN) * sample;
+            return { query.wavelengths,
+                     (eval(query, active) * (MI_CIE_MAX - MI_CIE_MIN)) & active };
+        } else {
+            DRJIT_MARK_USED(sample);
+            return { dr::empty<Wavelength>(), eval(si, active) & active };
+        }
+    }
+
+    Wavelength pdf_spectrum(const SurfaceInteraction3f &si, Mask active) const override {
+        if constexpr (is_spectral_v<Spectrum>) {
+            auto inside = (si.wavelengths >= MI_CIE_MIN) && (si.wavelengths <= MI_CIE_MAX);
+            return dr::select(inside, Wavelength(1.f / (MI_CIE_MAX - MI_CIE_MIN)), 0.f) & active;
+        } else {
+            DRJIT_MARK_USED(si);
+            NotImplementedError("pdf_spectrum");
+        }
+    }
+
     std::string to_string() const override {
         std::ostringstream oss;
         oss << "MeshAttribute[" << std::endl
