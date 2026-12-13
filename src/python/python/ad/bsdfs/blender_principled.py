@@ -437,6 +437,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 eta = dr.select(attr.eta < 1.0, 1.0 / eta, eta)
         return r0 * attr.spec_tint, eta
 
+    def _reflection_compensation(self, attr, wi, fresnel_avg):
+        return cycles_ggx.reflection(attr.table_roughness, wi.z, fresnel_avg)
+
     def _lobe_weights(
         self,
         attr: dotdict,
@@ -564,7 +567,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             if self.openpbr_coat:
                 # OpenPBR's coating acts on the fully assembled base.
                 # The outgoing angle is not known at lobe selection time.
-                attr.coat_albedo = self._coat_albedo(attr, cc_wi.z, albedos.clearcoat)
+                attr.coat_albedo = self._coat_albedo(attr, cc_wi, albedos.clearcoat)
                 albedos.clearcoat = attr.coat_albedo
             else:
                 attenuation = layering(albedos.clearcoat, weights.clearcoat, attenuation)
@@ -590,7 +593,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 if attr.metal_tint is not None:
                     average = fresnel_f82_average(attr.metal_color, attr.metal_tint)
                 if self.cycles_tables:
-                    scale, _ = cycles_ggx.reflection(r, mu, attr.metal_scale * average)
+                    scale, _ = self._reflection_compensation(
+                        attr, wi_g, attr.metal_scale * average)
                     weights.metallic *= scale
                 else:
                     weights.metallic *= ggx_energy_compensation(
@@ -708,7 +712,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 # passing Cycles' own `Fss` as `r0` reproduces it rather than approximating.
                 fss = generalized_schlick_Fss(spec_r0, spec_eta)
                 if self.cycles_tables:
-                    _S, energy = cycles_ggx.reflection(r, mu, fss)
+                    _S, energy = self._reflection_compensation(attr, wi_g, fss)
                 else:
                     _S = ggx_energy_compensation(
                         microfacet_table_roughness(attr.roughness, attr.anisotropic),

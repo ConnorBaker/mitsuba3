@@ -13,7 +13,7 @@ import math
 import drjit as dr
 import mitsuba as mi
 
-from . import cycles_ggx
+from . import cycles_ggx, openpbr_ggx
 from .blender_principled import BlenderPrincipledBSDF
 from .common import is_active
 from .lobes import eta_to_r0, fresnel_dielectric
@@ -198,11 +198,24 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
             self.has_clearcoat_anisotropic = is_active(props, 'coat_roughness_anisotropy')
             if self.has_clearcoat_anisotropic:
                 self._initialize_lobes()
+        self._prepare_ggx()
+
+    def _prepare_ggx(self):
+        if self.cycles_tables and (self.has_anisotropic or self.has_clearcoat_anisotropic):
+            openpbr_ggx.prepare()
+
+    def _reflection_compensation(self, attr, wi, fresnel_avg):
+        if attr.specular_axes is not None:
+            return openpbr_ggx.reflection(attr.specular_axes, wi, fresnel_avg)
+        return super()._reflection_compensation(attr, wi, fresnel_avg)
 
     @staticmethod
-    def _coat_albedo(a, cosine, fresnel):
+    def _coat_albedo(a, wi, fresnel):
         # The paired clearcoat closure uses single-scattering GGX.
-        energy = cycles_ggx.reflection_energy(a.coat_table_roughness, cosine)
+        if a.coat_axes is not None:
+            energy = openpbr_ggx.reflection_energy(a.coat_axes, wi)
+        else:
+            energy = cycles_ggx.reflection_energy(a.coat_table_roughness, wi.z)
         return dr.select(a.clearcoat_ior == 1., 0., dr.clip(energy * fresnel, 0., 1.))
 
     @staticmethod
@@ -286,6 +299,7 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
         aliases['coat_roughness_anisotropy'] = 'clearcoat_anisotropic'
         super().parameters_changed([aliases.get(k, k) for k in keys])
         self.openpbr_coat = self.layer_model == 'openpbr_coat' and self.has_clearcoat
+        self._prepare_ggx()
 
     def to_string(self):
         return (f"OpenPBRSurface[layer_model={self.layer_model}, "

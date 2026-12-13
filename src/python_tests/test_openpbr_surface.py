@@ -156,6 +156,53 @@ def test_base_anisotropic_axes(variant_cuda_ad_rgb, r, a):
                        ax * ay, rtol=2e-5)
 
 
+def _view(mu, phi):
+    s = math.sqrt(1. - mu**2)
+    return mi.Vector3f(s * math.cos(phi), s * math.sin(phi), mu)
+
+
+def test_anisotropic_ggx_albedo(variant_cuda_ad_rgb):
+    from mitsuba.python.ad.bsdfs import openpbr_ggx
+    from mitsuba.python.ad.bsdfs.openpbr import anisotropic_axes
+
+    # Reference values use a 640 x 640 integration of G2/G1 after
+    # reflecting in the unstretched world frame. The first point is
+    # also analytic for alpha_t = alpha_b = 1.
+    for r, a, mu, phi, expected in [
+        (1., 0., 1., 0., 1. - math.log(2.)),
+        (1., .8, 1., 0., .36592493),
+        (1., .8, .35, 0., .59970240),
+        (.9, .95, .6, math.pi / 2., .46832941),
+        (.91, .99, .6, .7, .53030695),
+        (.6, .4, .85, .5, .80976182),
+        (.9, .6, .1, 1.4, .69053503),
+    ]:
+        axes = anisotropic_axes(mi.Float(r), mi.Float(a))
+        scale, e = openpbr_ggx.reflection(axes, _view(mu, phi), 1.)
+        dr.assert_allclose(e, expected, atol=.001)
+        dr.assert_allclose(e * scale, 1., atol=1e-6)
+
+
+@pytest.mark.parametrize('r,a,mu,phi', [
+    (1., .8, 1., 0.), (1., .8, .35, 0.), (.9, .95, .6, math.pi / 2.),
+])
+def test_anisotropic_white_metal(variant_cuda_ad_rgb, r, a, mu, phi):
+    b = mi.load_dict({'type': 'open_pbr_surface', 'base_color': 1.,
+                      'base_metalness': 1., 'specular_roughness': r,
+                      'specular_roughness_anisotropy': a})
+    si = _interaction()
+    si.wi = _view(mu, phi)
+    n = 128
+    i = dr.arange(mi.UInt32, n * n)
+    u = mi.Point2f(mi.Float(i % n) + .5, mi.Float(i // n) + .5) / n
+    sample, weight = b.sample(mi.BSDFContext(), si, .5, u, True)
+    assert dr.all(dr.isfinite(weight), axis=None)
+    # Count rejected reflections as zero. Normalizing by accepted rays
+    # alone hides a large fraction of the loss in a very rough conductor.
+    energy = dr.mean(dr.select(sample.pdf > 0., weight, 0.), axis=1)
+    dr.assert_allclose(energy, 1., atol=.012)
+
+
 def test_no_implicit_spectral_profile(variant_cuda_ad_spectral):
     with pytest.raises((ValueError, RuntimeError), match='RGB'):
         mi.load_dict({'type': 'open_pbr_surface'})

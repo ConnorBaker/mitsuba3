@@ -28,6 +28,11 @@ Both reflection and refraction use the adjusted IOR. Unit IOR and zero
 weight allow straight-through transmission. Subsurface, dispersion, interference,
 custom tangents and OpenPBR thin walls are unsupported.
 
+Anisotropic base and coat GGX use the OpenPBR widths and [directional
+reflection tables](src/python/python/ad/bsdfs/tables/precompute_openpbr.py).
+Run that file with NumPy to regenerate them. Glass compensation and the
+Schlick layer budget still use an isotropic estimate.
+
 Choose `layer_model="openpbr_coat"` for the [OpenPBR 1.1 coat
 approximation](https://academysoftwarefoundation.github.io/OpenPBR/#model/coat).
 It supports opaque bases without fuzz, constant coat IOR ≥ 1, anisotropic
