@@ -253,6 +253,19 @@ def microfacet_shadow_masking(
     return G, Gi
 
 
+def visible_transmission(distribution, wi, wo, m, eta, correlated):
+    # Visible-normal density transformed from m to wo. The factor
+    # 1 / (1 + lambda_i) cancels in eval / pdf, leaving G / G_i.
+    cos_i, cos_o = dr.dot(wi, m), dr.dot(wo, m)
+    denom = dr.square(cos_i + eta * cos_o)
+    valid = (wi.z > 0) & (wo.z < 0) & (cos_i > 0) & (cos_o < 0) & (denom > 0)
+    jacobian = dr.square(eta) * dr.abs(cos_o) / dr.select(valid, denom, 1.)
+    pdf = distribution.pdf(wi, m) * jacobian
+    g, gi = microfacet_shadow_masking(distribution, wi, wo, m, correlated)
+    valid &= (gi > 0) & (pdf > 0)
+    return dr.select(valid, pdf, 0.), dr.select(valid, g / dr.select(valid, gi, 1.), 0.)
+
+
 def microfacet_reflect(wi: mi.Vector3f, wh: mi.Vector3f) -> mi.Vector3f:
     """
     Compute reflection direction based on incoming direction and half-vector

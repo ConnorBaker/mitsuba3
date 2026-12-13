@@ -13,7 +13,7 @@ from .lobes import fresnel_f82_average, fresnel_f82_tint, microfacet_shadow_mask
 
 
 class BlenderReflection(mi.BSDF):
-    def __init__(self, props, *, metallic):
+    def __init__(self, props, *, metallic, glass=False):
         super().__init__(props)
         if not mi.is_rgb or mi.is_polarized:
             raise ValueError('Blender reflective closures require unpolarized JIT RGB.')
@@ -25,12 +25,15 @@ class BlenderReflection(mi.BSDF):
         self.distribution = (mi.MicrofacetType.Beckmann if distribution == 'beckmann'
                              else mi.MicrofacetType.GGX)
         if self.multiscatter:
-            cycles_ggx.prepare()
+            cycles_ggx.prepare(glass=glass)
 
         self.has_anisotropy = is_active(props, 'anisotropy')
         self.inputs = {}
         defaults = {'roughness': .5, 'anisotropy': 0., 'rotation': 0.}
-        if metallic:
+        if glass:
+            self.fresnel = 'glass'
+            defaults.update(roughness=0., color=1., ior=1.5)
+        elif metallic:
             self.fresnel = str(props.get('fresnel', 'f82'))
             if self.fresnel == 'f82':
                 defaults.update(base_color=.5, edge_tint=1.)
@@ -46,6 +49,9 @@ class BlenderReflection(mi.BSDF):
 
         flags = (mi.BSDFFlags.GlossyReflection | mi.BSDFFlags.DeltaReflection |
                  mi.BSDFFlags.FrontSide | mi.BSDFFlags.BackSide)
+        if glass:
+            flags |= (mi.BSDFFlags.GlossyTransmission | mi.BSDFFlags.DeltaTransmission |
+                      mi.BSDFFlags.NonSymmetric)
         if self.has_anisotropy:
             flags |= mi.BSDFFlags.Anisotropic
         self.m_components = [flags]
@@ -54,7 +60,7 @@ class BlenderReflection(mi.BSDF):
     def traverse(self, cb):
         for name, field in self.inputs.items():
             flags = mi.ParamFlags.Differentiable
-            if name in ('roughness', 'anisotropy', 'rotation'):
+            if name in ('roughness', 'anisotropy', 'rotation', 'ior'):
                 flags |= mi.ParamFlags.Discontinuous
             cb.put(name, field, flags)
 
