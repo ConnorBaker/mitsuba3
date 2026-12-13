@@ -42,7 +42,7 @@ GGX, darkening, two-way tint and substrate roughening. The albedo estimate
 uses Mitsuba's diffuse Fresnel fit and the paired single-scattering GGX
 tables. [Fuzz](https://academysoftwarefoundation.github.io/OpenPBR/#model/fuzz)
 uses the shared volume LTC fit. Only coverage and angular reflectance dim
-the substrate. Combining coat and fuzz requires a shared unmodified normal.
+the substrate. Coat coverage blends the base and coat normals for fuzz.
 Choose `layer_model="cycles"` for Cycles coat and fuzz attenuation.
 Active layers require an explicit choice.
 

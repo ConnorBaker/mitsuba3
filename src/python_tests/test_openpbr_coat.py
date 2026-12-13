@@ -122,7 +122,7 @@ def test_mixed_coat_sampling(variant_cuda_ad_rgb):
 @pytest.mark.parametrize('options,error', [
     ({'transmission_weight': .4}, 'opaque'),
     ({'coat_weight': 0., 'fuzz_weight': .1, 'transmission_weight': .2}, 'opaque'),
-    ({'fuzz_weight': .1, 'geometry_coat_normalmap': .5}, 'separate shading normals'),
+    ({'fuzz_weight': .1, 'geometry_thin_walled': True}, 'geometry_thin_walled'),
     ({'coat_ior': .9}, 'coat_ior'),
     ({'cycles_tables': False}, 'GGX tables'),
     ({'layer_model': 'cycles', 'coat_darkening': .1}, 'coat_darkening'),

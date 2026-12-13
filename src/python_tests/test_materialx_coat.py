@@ -84,6 +84,10 @@ def test_spatial_fuzz():
     shader.setConnectedNode('fuzz_weight', u)
     bsdf = load_materialx(doc, layer_model='openpbr_coat')['bsdf']
     assert bsdf['fuzz_weight']['type'] == 'math'
-    shader.setInputValue('geometry_coat_normal', mx.Vector3(0., 0., 1.))
-    with pytest.raises(MaterialXError, match='separate shading normals'):
-        load_materialx(doc, layer_model='openpbr_coat')
+    for name, x in [('geometry_normal', .8), ('geometry_coat_normal', .2)]:
+        normal = doc.addNode('normalmap', name, 'vector3')
+        normal.setInputValue('in', mx.Vector3(x, .5, .9))
+        shader.setConnectedNode(name, normal)
+    bsdf = load_materialx(doc, layer_model='openpbr_coat')['bsdf']
+    for name, x in [('geometry_normal', .8), ('geometry_coat_normal', .2)]:
+        assert bsdf[name+'map']['value'] == pytest.approx([x, .5, .9])

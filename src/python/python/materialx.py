@@ -901,8 +901,6 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     if layered and layer_model == 'openpbr_coat':
         if value('transmission_weight'):
             raise MaterialXError("openpbr_coat requires an opaque substrate.")
-        if coat and fuzz and any(k in names for k in ('geometry_normal', 'geometry_coat_normal')):
-            raise MaterialXError("Fuzz over a coat with separate shading normals is unsupported.")
     params = {'type': 'open_pbr_surface'}
     if coat and layer_model == 'openpbr_coat':
         coat_ior = value('coat_ior')

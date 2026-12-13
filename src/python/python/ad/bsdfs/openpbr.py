@@ -78,8 +78,6 @@ def _validate(props):
     if layers == 'openpbr_coat':
         if (coat or fuzz) and is_active(props, 'transmission_weight'):
             raise ValueError("openpbr_coat requires an opaque substrate.")
-        if coat and fuzz and any(key in props for key in _MAPS):
-            raise ValueError("Fuzz over a coat with separate shading normals is unsupported.")
         if not props.get('cycles_tables', True):
             raise ValueError("openpbr_coat requires the paired GGX tables.")
         ior = props.get('coat_ior', 1.6)

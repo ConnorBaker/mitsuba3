@@ -428,6 +428,21 @@ class BlenderPrincipledBSDF(mi.BSDF):
         )
         return attr
 
+    def _sheen_frame(self, si, attr, base, coat):
+        """Blend the two closure normals before any glossy corrections.
+
+        Cycles 5.3.1 principled_bsdf_emission and OpenPBR 1.1 Fuzz use
+        the coat's coverage, independently of its reflected energy. The
+        shader graph defaults an unconnected Coat Normal to Geometry.Normal,
+        including a preceding automatic bump from displacement.
+        """
+        if not (self.cycles_tables and self.has_sheen and self.has_clearcoat and
+                (self.has_normalmap or self.has_clearcoat_normalmap)):
+            return base
+        normal = dr.lerp(mi.Vector3f(base.n), mi.Vector3f(coat.n),
+                         dr.clip(attr.clearcoat, 0., 1.))
+        return tangent_frame(normal, si.to_local(si.dp_du))
+
     @staticmethod
     def _classify_microfacets(attr):
         # Cycles kernel/closure/bsdf_microfacet.h::alpha_is_almost_specular.
@@ -481,6 +496,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         glass_eta: mi.Float,
         wi_g: mi.Vector3f,
         wh_g: mi.Vector3f,
+        sheen_wi: mi.Vector3f,
     ) -> Tuple[dotdict, dotdict, dotdict]:
         """
         Calculate lobe weights, sampling weights and masks.
@@ -582,7 +598,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Sheen lobe
         if self.has_sheen:
-            energy = microfiber.lookup(sh_wi.z, attr.sheen_roughness,
+            energy = microfiber.lookup(sheen_wi.z, attr.sheen_roughness,
                                        openpbr=self.openpbr_fuzz)[2]
             albedos.sheen = mi.UnpolarizedSpectrum(energy)
             if self.openpbr_fuzz:
@@ -1115,6 +1131,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # valid_coat_normal)`), so the corrected frame feeds everything downstream of
         # `cc_wi`. The coat is isotropic (`bsdf->T = zero_float3()`), hence use_rot=False.
         cc_frame = compute_normalmap_frame(si, normal=attr.clearcoat_normal)
+        sheen_frame = self._sheen_frame(si, attr, frame, cc_frame)
+        sheen_wi = sheen_frame.to_local(si.wi) if sheen_frame is not frame else wi
+        sheen_wo = sheen_frame.to_local(wo_) if sheen_frame is not frame else wo
         if self.bump_map_correction and self.has_clearcoat:
             cc_frame = self._valid_reflection_frame(si, cc_frame, wiz0, attr,
                                                     use_rot=False)
@@ -1122,7 +1141,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Compute lobe weights and sample weights
         weights, sampling_weights, masks = self._lobe_weights(
-            attr, ctx, wi, wh, cc_wi, glass_eta, wi_g, wh_g
+            attr, ctx, wi, wh, cc_wi, glass_eta, wi_g, wh_g, sheen_wi
         )
         if self.openpbr_coat:
             self._coat_underlayer(attr, weights, cc_wi.z, cc_frame.to_local(wo_).z)
@@ -1184,7 +1203,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         masks.diffuse &= reflect_geom & outgoing_above_shading
         if self.has_clearcoat:
             masks.clearcoat &= reflect_geom & (cc_wi.z > 0.0) & (cc_frame.to_local(wo_).z > 0)
-        masks.sheen &= reflect_geom & outgoing_above_shading
+        masks.sheen &= reflect_geom & (sheen_wo.z > 0.)
         masks.metallic &= reflect_geom & reflect_shading_g & incoming_above_shading_g
         masks.specular &= reflect_geom & reflect_shading_g & incoming_above_shading_g
         masks.trans_reflect &= reflect_geom & reflect_shading_g & incoming_above_shading_g
@@ -1209,7 +1228,12 @@ class BlenderPrincipledBSDF(mi.BSDF):
         bump_keep, bump_soft = self._bump_shadowing(si, frame, wo_, is_eval,
                                                     attr.bump_reference)
         masks.diffuse &= bump_keep
-        masks.sheen &= bump_keep
+        if sheen_frame is frame:
+            sheen_keep, sheen_soft = bump_keep, bump_soft
+        else:
+            sheen_keep, sheen_soft = self._bump_shadowing(
+                si, sheen_frame, wo_, is_eval, attr.bump_reference)
+        masks.sheen &= sheen_keep
         if self.has_thin_subsurface:
             masks.thin_reflect &= reflect_geom & outgoing_above_shading & bump_keep
             masks.thin_transmit &= refract_geom & (wo.z < 0.) & bump_keep
@@ -1220,7 +1244,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
             # which piece 3 just corrected -- so it comes from the corrected frame.
             bump_keep_g, _ = self._bump_shadowing(si, g_frame, wo_, is_eval,
                                                   attr.bump_reference)
-            if self.has_clearcoat and self.bump_reference is not None:
+            if self.has_clearcoat and (self.bump_reference is not None or
+                    (self.cycles_tables and (self.has_normalmap or self.has_clearcoat_normalmap))):
                 coat_keep, _ = self._bump_shadowing(si, cc_frame, wo_, is_eval,
                                                     attr.bump_reference)
                 masks.clearcoat &= coat_keep
@@ -1238,11 +1263,11 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Sheen evaluation
         if self.has_sheen:
             sheen_value, sheen_pdf = microfiber.eval_pdf(
-                wi, wo, attr.sheen_roughness, openpbr=self.openpbr_fuzz)
+                sheen_wi, sheen_wo, attr.sheen_roughness, openpbr=self.openpbr_fuzz)
             pdf[masks.sheen] += sampling_weights.sheen * sheen_pdf
             value[masks.sheen] += (mi.Spectrum(weights.sheen)
                                    * mi.Spectrum(sheen_value)
-                                   * mi.Spectrum(bump_soft))
+                                   * mi.Spectrum(sheen_soft))
 
         # Clearcoat lobe
         if self.has_clearcoat:
@@ -1481,6 +1506,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Apply normalmap for clearcoat lobe -- corrected exactly as in eval; sample and
         # eval must share the coat frame or the pdf stops describing the distribution.
         cc_frame = compute_normalmap_frame(si, normal=attr.clearcoat_normal)
+        sheen_frame = self._sheen_frame(si, attr, frame, cc_frame)
+        sheen_wi = sheen_frame.to_local(si.wi) if sheen_frame is not frame else wi
         if self.bump_map_correction and self.has_clearcoat:
             cc_frame = self._valid_reflection_frame(si, cc_frame, null_wi.z, attr,
                                                     use_rot=False)
@@ -1488,7 +1515,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Compute lobe weights and sample weights
         weights, sampling_weights, _ = self._lobe_weights(
-            attr, ctx, wi, wh, cc_wi, glass_eta, wi_g, wh_g
+            attr, ctx, wi, wh, cc_wi, glass_eta, wi_g, wh_g, sheen_wi
         )
         if self.cycles_tables:
             wh_g = dr.select(attr.sharp, mi.Vector3f(0, 0, 1), wh_g)
@@ -1540,8 +1567,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Cycles classifies microfiber as a diffuse reflection.
         if self.has_sheen:
             b = dr.zeros(mi.BSDFSample3f)
-            b.wo = frame.to_world(microfiber.sample(
-                wi, attr.sheen_roughness, sample2, openpbr=self.openpbr_fuzz))
+            b.wo = sheen_frame.to_world(microfiber.sample(
+                sheen_wi, attr.sheen_roughness, sample2, openpbr=self.openpbr_fuzz))
             b.sampled_component = self.components_mapping.diffuse
             b.sampled_type = +mi.BSDFFlags.DiffuseReflection
             b.eta = 1.0
