@@ -7,6 +7,7 @@ type validation, nodedefs, connectivity and optional Standard Surface
 translation are provided by the official MaterialX Python package.
 """
 
+import colorsys
 from functools import lru_cache
 import math
 import operator
@@ -117,27 +118,39 @@ def _shader(source, material, translate):
     node_def = shader.getNodeDef()
     if not node_def or node_def.getVersionString() != '1.1':
         raise MaterialXError("Expected the OpenPBR 1.1 surface definition.")
-    # Ask the standard library to expand its own tiling and placement
-    # graphs. This preserves operation order, interface values, default
-    # geometry properties, image colorspaces and units. getNodeGraphs()
-    # also lists the shared data library, which must remain read-only.
-    def standard_uv(node):
-        if node.getCategory() not in ('tiledimage', 'place2d'):
-            return False
-        definition = node.getNodeDef()
-        return definition is not None and definition.getName() in (
-            'ND_place2d_vector2', 'ND_tiledimage_float', 'ND_tiledimage_color3',
-            'ND_tiledimage_vector3')
-
+    # Expand only standard library implementations. MaterialX resolves their
+    # interfaces, units, geometry properties and nested graphs. The library
+    # is shared across calls and must remain read-only.
+    # Expand compound adjustments before their component operations. In
+    # particular separate2/3 lower their named outputs to scalar extracts.
+    stages = (
+        {'colorcorrect', 'overlay'},
+        {'tiledimage', 'place2d', 'checkerboard', 'circle', 'distance',
+         'trianglewave', 'ramp4', 'contrast', 'range', 'saturate', 'hsvadjust',
+         'safepower', 'reflect'},
+        {'separate2', 'separate3'},
+    )
     for graph in [doc, *(g for g in doc.getNodeGraphs() if g.getDocument() == doc)]:
-        if any(standard_uv(n) for n in graph.getNodes()):
-            graph.flattenSubgraphs(filter=standard_uv)
+        for stage in stages:
+            def standard_graph(node, allowed=stage):
+                if node.getCategory() not in allowed:
+                    return False
+                definition = node.getNodeDef()
+                if not definition or definition.getDocument() != library:
+                    return False
+                impl = node.getImplementation()
+                return isinstance(impl, mx.NodeGraph) and impl.getDocument() == library
+
+            if any(standard_graph(n) for n in graph.getNodes()):
+                graph.flattenSubgraphs(filter=standard_graph)
     _validate(doc)
     return doc, shader, directory
 
 
 def _literal(value):
     if isinstance(value, tuple):
+        if len(value) == 2:
+            value = (*value, 0.)
         return 'rgb(' + ','.join(map(str, value)) + ')'
     return f'({float(value)!r})'
 
@@ -145,10 +158,14 @@ def _literal(value):
 def _expression(template, op, *values):
     """Constant-fold literal inputs, otherwise emit a Mitsuba math Field."""
     if not any(isinstance(v, dict) for v in values):
-        if any(isinstance(v, tuple) for v in values):
-            return tuple(op(*(v[i] if isinstance(v, tuple) else v for v in values))
-                         for i in range(3))
-        return op(*values)
+        size = next((len(v) for v in values if isinstance(v, tuple)), None)
+        try:
+            if size is not None:
+                return tuple(op(*(v[i] if isinstance(v, tuple) else v for v in values))
+                             for i in range(size))
+            return op(*values)
+        except (ArithmeticError, ValueError) as exc:
+            raise MaterialXError(f"Invalid constant expression {template}: {exc}") from exc
     node = {'type': 'math'}
     args = []
     for v in values:
@@ -167,10 +184,61 @@ _BINARY = {
     'subtract': ('{0} - {1}', operator.sub),
     'multiply': ('{0} * {1}', operator.mul),
     'divide': ('{0} / {1}', operator.truediv),
+    # The standard library GLSL implementation uses mod, including for
+    # negative arguments. fmod() would truncate the quotient toward zero.
+    'modulo': ('{0} - {1} * floor({0} / {1})', operator.mod),
     'power': ('pow({0}, {1})', math.pow),
     'min': ('min({0}, {1})', min),
     'max': ('max({0}, {1})', max),
 }
+_UNARY = {
+    'absval': ('abs({0})', abs),
+    'floor': ('floor({0})', lambda v: float(math.floor(v))),
+    'ceil': ('ceil({0})', lambda v: float(math.ceil(v))),
+    'sign': ('({0} == 0 ? 0 : sign({0}))', lambda v: float((v > 0) - (v < 0))),
+    'sqrt': ('sqrt({0})', math.sqrt),
+}
+
+
+def _combine(*components):
+    if not any(isinstance(c, dict) for c in components):
+        return components
+    if len(components) == 2:
+        components = (*components, 0.)
+    return _expression('rgb({0}, {1}, {2})', None, *components)
+
+
+def _component(value, index):
+    if isinstance(value, tuple):
+        return value[index]
+    return _expression('{0}.' + 'rgb'[index], lambda x: x, value)
+
+
+def _dot(a, b, size):
+    product = _expression(*_BINARY['multiply'], a, b)
+    if isinstance(product, tuple):
+        return sum(product)
+    return _expression(' + '.join('{0}.' + c for c in 'rgb'[:size]),
+                       lambda x: size * x, product)
+
+
+def _hsv(value, to_rgb):
+    # MaterialX stdlib/genglsl/lib/mx_hsv.glsl treats near-gray HSV as
+    # achromatic, wraps hue, and reports zero saturation for nonpositive V.
+    if isinstance(value, dict):
+        if to_rgb:
+            return _expression('{0}.g < 0.0001 ? {0}.b : hsv_to_rgb({0})', None, value)
+        return _expression(
+            'tmp[0] = max({0}.r, max({0}.g, {0}.b)); '
+            'tmp[0] > 0 ? rgb_to_hsv({0}) : rgb(0, 0, tmp[0])', None, value)
+    if not isinstance(value, tuple):
+        value = (value,) * 3
+    if to_rgb:
+        h, s, v = value
+        return (v,) * 3 if s < .0001 else colorsys.hsv_to_rgb(h % 1, s, v)
+    return colorsys.rgb_to_hsv(*value) if max(value) > 0 else (0., 0., max(value))
+
+
 _LINEAR = ('', 'lin_rec709', 'lin_rec709_scene', 'lin_rec709_display', 'linear', 'data')
 _SRGB = ('srgb_texture', 'srgb_rec709_scene', 'srgb_rec709_display')
 
@@ -220,7 +288,7 @@ class _Graph:
             raise MaterialXError(f"Unresolved MaterialX input {port.getNamePath()}.")
         value = port.getValue()
         kind = port.getType()
-        if kind in ('color3', 'vector3'):
+        if kind in ('color3', 'vector3', 'vector2'):
             value = tuple(map(float, value))
             return _linear(value, port.getActiveColorSpace()) if kind == 'color3' else value
         if kind in ('string', 'boolean', 'integer', 'float'):
@@ -267,6 +335,10 @@ class _Graph:
             return np.eye(2, 3)
         if op in ('dot', 'constant'):
             return self._uv(node, 'value' if op == 'constant' else 'in')
+        if op == 'convert' and node.getType() == 'vector2':
+            source = node.getInput('in')
+            if source and source.getType() == 'float':
+                return self._uv(node, 'in')
         if op == 'switch':
             which = self.value(node, 'which')
             if isinstance(which, int) and 0 <= which < 10:
@@ -406,20 +478,59 @@ class _Graph:
         def read(key):
             return self.value(node, key)
 
+        def kind(key):
+            port = node.getInput(key) or node.getNodeDef().getActiveInput(key)
+            return port.getType()
+
         if op == 'image':
             return self.image(node)
+        if op == 'texcoord':
+            if node.getType() != 'vector2' or read('index') != 0:
+                raise MaterialXError(f"Expected primary UVs at {node.getNamePath()}.")
+            # texture_coordinate uses Blender UVs, including its V reversal.
+            uv = {'type': 'texture_coordinate', 'channel': 'UV'}
+            return (uv if self.uv_origin == 'upper_left' else
+                    _expression('rgb({0}.r, 1 - {0}.g, 0)', None, uv))
         if op == 'constant':
             return read('value')
         if op == 'dot':
             return read('in')
         if op == 'convert':
-            src = node.getInput('in').getType()
+            src = kind('in')
             dst = node.getType()
-            if src == dst or (src in ('color3', 'vector3', 'float')
-                              and dst in ('color3', 'vector3')):
+            if src == dst or (src in ('color3', 'vector3') and dst in ('color3', 'vector3')):
                 return read('in')
+            if src == 'float' and dst in ('color3', 'vector3', 'vector2'):
+                value = read('in')
+                if isinstance(value, dict):
+                    return (_expression('rgb({0}, {0}, 0)', None, value)
+                            if dst == 'vector2' else value)
+                return (value,) * (2 if dst == 'vector2' else 3)
+            if (src == 'vector2' and dst in ('vector3', 'color3') or
+                    dst == 'vector2' and src in ('vector3', 'color3')):
+                value = read('in')
+                if isinstance(value, dict):
+                    return _expression('rgb({0}.r, {0}.g, 0)', None, value)
+                return value[:2] if dst == 'vector2' else (*value, 0.)
+        if op in ('combine2', 'combine3'):
+            return _combine(*(read(f'in{i+1}') for i in range(int(op[-1]))))
+        if op in ('rgbtohsv', 'hsvtorgb') and node.getType() == 'color3':
+            return _hsv(read('in'), op == 'hsvtorgb')
+        if op in _UNARY:
+            return _expression(*_UNARY[op], read('in'))
         if op in _BINARY:
-            return _expression(*_BINARY[op], read('in1'), read('in2'))
+            a, b = read('in1'), read('in2')
+            if (op in ('divide', 'modulo') and kind('in2') == 'vector2'
+                    and (isinstance(a, dict) or isinstance(b, dict))):
+                # Keep the unused lane of the RGB field free of 0/0.
+                b = (_expression('rgb({0}.r, {0}.g, 1)', None, b)
+                     if isinstance(b, dict) else (*b, 1.))
+            return _expression(*_BINARY[op], a, b)
+        if op == 'remap':
+            return _expression('{3} + ({0} - {1}) * ({4} - {3}) / ({2} - {1})',
+                               lambda v, a, b, c, d: c + (v - a) * (d - c) / (b - a),
+                               read('in'), read('inlow'), read('inhigh'),
+                               read('outlow'), read('outhigh'))
         if op == 'mix':
             return _expression('lerp({0}, {1}, {2})', lambda x, y, t: x + t * (y - x),
                                read('bg'), read('fg'), read('mix'))
@@ -428,17 +539,19 @@ class _Graph:
                                read('in'), read('low'), read('high'))
         if op == 'invert':
             return _expression('{0} - {1}', operator.sub, read('amount'), read('in'))
-        if op == 'dotproduct':
-            product = _expression(*_BINARY['multiply'], read('in1'), read('in2'))
-            if isinstance(product, tuple):
-                return sum(product)
-            return _expression('3 * mean({0})', lambda x: 3 * x, product)
+        if op == 'luminance' and node.getType() == 'color3':
+            gray = _dot(read('in'), read('lumacoeffs'), 3)
+            return gray if isinstance(gray, dict) else (gray,) * 3
+        if op == 'dotproduct' and kind('in1') in ('vector2', 'vector3'):
+            return _dot(read('in1'), read('in2'), int(kind('in1')[-1]))
+        if op == 'magnitude' and kind('in') in ('vector2', 'vector3'):
+            value = read('in')
+            return _expression(*_UNARY['sqrt'], _dot(value, value, int(kind('in')[-1])))
         if op == 'extract':
-            value, index = read('in'), read('index')
-            if index in (0, 1, 2):
-                if isinstance(value, tuple):
-                    return value[index]
-                return _expression('{0}.' + 'rgb'[index], lambda x: x, value)
+            size = {'color3': 3, 'vector3': 3, 'vector2': 2}.get(kind('in'), 0)
+            index = read('index')
+            if isinstance(index, int) and 0 <= index < size:
+                return _component(read('in'), index)
         if op in ('ifgreater', 'ifgreatereq', 'ifequal'):
             a, b = read('value1'), read('value2')
             sign, test = {'ifgreater': ('>', operator.gt), 'ifgreatereq': ('>=', operator.ge),
