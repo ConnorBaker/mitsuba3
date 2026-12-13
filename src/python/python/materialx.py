@@ -740,10 +740,72 @@ _SURFACE = ('base_weight', 'base_color', 'base_diffuse_roughness', 'base_metalne
             'fuzz_weight', 'fuzz_color', 'fuzz_roughness', 'geometry_opacity')
 
 
+def _depth_in_meters(shader, depth):
+    """Resolve a uniform distance without guessing units inside expressions."""
+    if not isinstance(depth, (int, float)) or not math.isfinite(depth) or depth <= 0.:
+        raise MaterialXError('OpenPBR transmission_depth must be a positive constant.')
+    port = shader.getInput('transmission_depth')
+    unit = None
+    while port:
+        if port.hasInterfaceName():
+            port = port.getInterfaceInput()
+            continue
+        if port.getUnit():
+            if port.getUnitType() != 'distance' or (unit and unit != port.getUnit()):
+                raise MaterialXError('OpenPBR transmission_depth needs one distance unit.')
+            unit = port.getUnit()
+        node = port.getConnectedNode()
+        if not node:
+            break
+        key = {'constant': 'value', 'dot': 'in'}.get(node.getCategory())
+        if key is None:
+            raise MaterialXError('OpenPBR transmission_depth needs a literal distance '
+                                 'or a constant node with an unambiguous unit.')
+        port = node.getInput(key)
+    # OpenPBR 1.1 Parameter conventions use cm for unspecified distances.
+    # MaterialX supplies the registered conversion to SI for explicit units.
+    if not unit:
+        return depth * .01
+    mx, library = _libraries()
+    try:
+        converter = mx.LinearUnitConverter.create(library.getUnitTypeDef('distance'))
+        return converter.convert(depth, unit, 'meter')
+    except (RuntimeError, ValueError, LookupError) as exc:
+        raise MaterialXError(f'Unsupported transmission_depth unit {unit!r}.') from exc
+
+
+def _apply_transmission_volume(result, shader, value, scene_units_per_meter):
+    depth = value('transmission_depth')
+    if not depth:
+        return
+    if scene_units_per_meter is None:
+        raise MaterialXError('OpenPBR transmission_depth needs scene_units_per_meter '
+                             'and a closed boundary with volumetric transport.')
+    if not value('transmission_weight') or value('base_metalness') == 1.:
+        return
+    if value('geometry_opacity') != 1.:
+        raise MaterialXError('OpenPBR transmission_depth requires geometry_opacity=1 '
+                             'on the entire boundary.')
+    from .openpbr_volume import transmission_medium
+    depth_m = _depth_in_meters(shader, depth)
+    try:
+        medium = transmission_medium(depth_m * scene_units_per_meter,
+                                     value('transmission_color'),
+                                     value('transmission_scatter'),
+                                     value('transmission_scatter_anisotropy'))
+    except ValueError as exc:
+        raise MaterialXError(str(exc)) from exc
+    # At positive depth both interfaces transmit without an extra color
+    # factor. Absorption and scattering happen only along the interior path.
+    result['bsdf']['transmission_color'] = 1.
+    if medium:
+        result['interior'] = medium
+
+
 def load_materialx(source, material=None, *, geometry=None, look=None,
                    translate_standard_surface=False,
                    layer_model='openpbr', luminance_scale=None, directory=None,
-                   uv_origin='lower_left'):
+                   uv_origin='lower_left', scene_units_per_meter=None):
     """Return shape properties for a MaterialX document or file.
 
     The default accepts the paired OpenPBR RGB surface subset. Select
@@ -753,8 +815,11 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     graph and is never automatic. Emissive graphs require an explicit scene
     radiance per nit. Bulk surfaces emit outwards. Their presence scales
     emission by the same unit-interval opacity used by the BSDF. Relative
-    files resolve against the source document or
-    the optional directory. By default UVs follow the MaterialX lower-left
+    files resolve against the source document or the optional directory.
+    For homogeneous solid transmission set ``scene_units_per_meter`` and
+    attach the entire returned dictionary to a closed, outward-facing
+    shape in a volpath scene. Untagged OpenPBR distances are centimeters.
+    By default UVs follow the MaterialX lower-left
     convention. Select ``uv_origin='upper_left'`` for geometry loaders that
     already flip V. Select a surface by material name or by a geometry path
     in a single look. Geometry selection resolves material assignments only,
@@ -763,6 +828,10 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     The caller keeps responsibility for
     geometry, visibility and rendering properties. Documents stay unchanged.
     """
+    if scene_units_per_meter is not None and (
+            not isinstance(scene_units_per_meter, (int, float)) or
+            not math.isfinite(scene_units_per_meter) or scene_units_per_meter <= 0.):
+        raise MaterialXError('scene_units_per_meter must be finite and positive.')
     doc, shader, root = _shader(source, material, translate_standard_surface,
                                 geometry=geometry, look=look)
     infos = []
@@ -779,7 +848,7 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     if layer_model not in ('openpbr', 'openpbr_coat', 'cycles'):
         raise MaterialXError("layer_model must be 'openpbr', 'openpbr_coat' or 'cycles'.")
     for key in ('subsurface_weight', 'thin_film_weight', 'geometry_thin_walled',
-                'transmission_dispersion_scale', 'transmission_depth'):
+                'transmission_dispersion_scale'):
         if value(key):
             raise MaterialXError(f"Unsupported active OpenPBR input {key!r}.")
     for key in ('geometry_tangent', 'geometry_coat_tangent'):
@@ -822,6 +891,7 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     elif not isinstance(eta, dict) and (not math.isfinite(eta) or eta <= 0.):
         raise MaterialXError("OpenPBR specular_ior must be finite and positive.")
     result = {'bsdf': params}
+    _apply_transmission_volume(result, shader, value, scene_units_per_meter)
     intensity = _emissive('emission_luminance', value('emission_luminance'))
     if intensity:
         if layered:

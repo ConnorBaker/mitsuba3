@@ -61,8 +61,8 @@ and resolves images relative to the source or an explicit `directory`. Use
 `geometry="/Body/Trim", look="Day"` in place of `material="Paint"`.
 Named looks apply inherited assignments first and the last matching
 assignment wins. Groups use the active or default look. Geometry also
-selects filename tokens and uniform filename properties. Only the surface
-is imported. Variants and nonexclusive stacks require separate handling.
+selects filename tokens and uniform filename properties. Variants and
+nonexclusive stacks require separate handling.
 Primary UVs support affine image placement and procedural fields. The
 native library expands checkerboard, circle, ramp4, range, HSV and color
 adjustment graphs. Secondary UVs and non-affine image maps fail. Choose
@@ -70,7 +70,15 @@ adjustment graphs. Secondary UVs and non-affine image maps fail. Choose
 approximate translator with `translate_standard_surface=True`. Emission
 requires a positive `luminance_scale` in radiance per nit. Bulk surfaces
 emit outwards with clamped opacity. HDR inputs remain unbounded above.
-Layered emission, displacement and media need separate handling.
+Layered emission, displacement and explicit volume shaders require separate handling.
+
+For a solid with positive transmission depth, pass `scene_units_per_meter=1`
+for meter coordinates or `100` for centimeters. Attach the full result to
+a closed, outward-facing shape in a `volpath` scene. Untagged distances use
+centimeters. The [interior](src/python/python/openpbr_volume.py) applies
+constant RGB attenuation and scattering. Its color floor of 0.001 and
+asymmetry limit of 0.999 follow the [Adobe reference](https://github.com/adobe/openpbr-bsdf/blob/c91aad1d1ce1693e803f039d7c92c2965c4eb013/impl/openpbr_volume_utils.h).
+Zero depth keeps the tint on the surface.
 
 ## Blender closures and tests
 
