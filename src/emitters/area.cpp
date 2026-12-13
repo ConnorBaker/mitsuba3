@@ -141,6 +141,9 @@ public:
 
         // 3. Sample spectral component
         SurfaceInteraction3f si(ps, dr::zeros<Wavelength>());
+        // A position sample carries its primitive index, but the shape
+        // pointer belongs to the endpoint. Attribute fields require both.
+        si.shape = m_shape;
         /* HSR: the emitted direction, in the local shading frame, so that a radiance
            texture which DEPENDS on it sees the right one. See the note in
            `sample_direction`; the `PositionSample` constructor leaves `wi` at zero and
@@ -199,6 +202,7 @@ public:
             ds.p_err = si.p_err;
             ds.uv = uv;
             ds.time = it.time;
+            ds.prim_index = si.prim_index;
             ds.delta = false;
             ds.d = ds.p - it.p;
 
@@ -214,6 +218,7 @@ public:
                                         dist_squared / -dp, 0.f);
         }
 
+        si.shape = m_shape;
         /* HSR: `wi` -- the direction this surface point emits IN, in its own shading frame.
            Both constructions above leave it at ZERO: the `PositionSample` constructor
            initialises `wi(0)` explicitly, and `eval_parameterization` never sets it. That is
@@ -274,6 +279,7 @@ public:
         active &= dp < 0.f;
 
         SurfaceInteraction3f si(ds, it.wavelengths);
+        si.shape = m_shape;
 
         if constexpr (dr::is_diff_v<Float>) {
             // The sample is fixed. When the shape moves, evaluate the texture

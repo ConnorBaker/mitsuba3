@@ -5,3 +5,7 @@ from . import math_py
 from . import plugins
 from . import testing
 from . import tensor_io
+
+# The Blender exporter can keep per-corner Fields on mesh lights when
+# the endpoint supplies both the primitive index and the sampled shape.
+AREA_MESH_ATTRIBUTES = True
