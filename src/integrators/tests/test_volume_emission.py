@@ -165,3 +165,42 @@ def test_emission_at_volume_limit(variants_all_rgb):
     control = _render(scene, 32)[..., :3]
     assert np.all(control > direct)
     np.testing.assert_allclose(limited, control, rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize('integrator', INTEGRATORS)
+@pytest.mark.parametrize('filter_type', ('trilinear', 'tricubic'))
+def test_independent_emission_and_extinction(variant_cuda_ad_rgb, integrator, filter_type):
+    # A hot region outside the absorber exercises the emission sampling
+    # floor and the clear channel. Reverse the gradients so a wrong
+    # attenuation direction cannot cancel in an integral over the slab.
+    extinction = np.asarray([0., 0., 0., .08, .7, .8, .2, 0., 0.])
+    emission = np.asarray([0., 0., 1., .24, .04, 0., 0., 0., 0.])
+    spectrum = np.asarray([0., .5, 1.2])
+    color = np.asarray([.4, .65, 1.])
+
+    def grid(z, rgb):
+        v = np.broadcast_to(z[:, None, None, None] * rgb, (len(z), 4, 4, 3))
+        return {'type': 'gridvolume', 'grid': mi.VolumeGrid(v.astype('f4').copy()),
+                'filter_type': filter_type, 'raw': True, 'accel': False,
+                'to_world': mi.ScalarTransform4f().translate([-1, -1, -1]).scale(2.)}
+
+    medium = {'type': 'heterogeneous', 'sigma_t': grid(extinction, spectrum),
+              'albedo': 0., 'emission': grid(emission, color),
+              'emission_sampling_rate': 1.5}
+    scene = _scene(integrator, medium)
+    # Independent midpoint quadrature in increasing distance from the
+    # front of the cube (the camera is on its positive z side).
+    n = 32768
+    dx = 2. / n
+    z = (1. - (np.arange(n) + .5) / n) * len(extinction) - .5
+    r = np.abs(z[:, None] - np.arange(len(extinction)))
+    if filter_type == 'trilinear':
+        weights = np.maximum(1. - r, 0.)
+    else:
+        weights = (np.maximum(2. - r, 0.) ** 3 - 4. * np.maximum(1. - r, 0.) ** 3) / 6.
+    rho = weights @ extinction
+    tau = dx * (np.cumsum(rho) - .5 * rho)
+    expected = dx * (((weights @ emission)[:, None] * color)
+                     * np.exp(-tau[:, None] * spectrum)).sum(0)
+    observed = _render(scene, 512)[..., :3].mean((0, 1))
+    np.testing.assert_allclose(observed, expected, atol=.004)

@@ -7,6 +7,7 @@
 #include "cycles_path.h"
 #include <mitsuba/render/medium.h>
 #include <mitsuba/render/phase.h>
+#include "volume_sampling.h"
 
 
 NAMESPACE_BEGIN(mitsuba)
@@ -227,6 +228,7 @@ public:
             Mask act_null_scatter = false, act_medium_scatter = false,
                  escaped_medium = false;
 
+            Float real_scatter_prob = 1.f;
             // If the medium does not have a spectrally varying extinction,
             // we can perform a few optimizations to speed up rendering
             Mask is_spectral = active_medium;
@@ -237,11 +239,13 @@ public:
             }
 
             if (dr::any_or<true>(active_medium)) {
-                mei = medium->sample_interaction(ray, sampler->next_1d(active_medium), channel, active_medium);
+                Mask homogeneous = active_medium && medium->is_homogeneous();
+                mei = detail::sample_flight<Spectrum, false>(
+                    medium, ray, sampler->next_1d(active_medium), channel,
+                    homogeneous, active_medium);
                 Mask source = active_medium && medium->has_emission();
                 if (this->hide_emitters())
                     source &= depth > 0u;
-                Mask homogeneous = active_medium && medium->is_homogeneous();
                 // The analytic emission integral needs the full surface segment.
                 dr::masked(ray.maxt, homogeneous && !source && mei.is_valid()) = mei.t;
                 Mask intersect = needs_intersection && active_medium;
@@ -264,6 +268,7 @@ public:
                 }
                 if (dr::any_or<true>(is_spectral)) {
                     auto [tr, free_flight_pdf] = medium->transmittance_eval_pdf(mei, si, is_spectral);
+                    detail::mix_flight_pdf<Spectrum, false>(free_flight_pdf, homogeneous);
                     Float tr_pdf = index_spectrum(free_flight_pdf, channel);
                     dr::masked(throughput, is_spectral) *= dr::select(tr_pdf > 0.f, tr / tr_pdf, 0.f);
                 }
@@ -272,7 +277,8 @@ public:
                 active_medium &= mei.is_valid();
 
                 // Handle null and real scatter events
-                Float null_scatter_prob = dr::mean(mei.sigma_n / mei.combined_extinction);
+                Float null_scatter_prob = detail::null_probability(mei);
+                real_scatter_prob = 1.f - null_scatter_prob;
                 Mask null_scatter = sampler->next_1d(active_medium) < null_scatter_prob;
 
                 act_null_scatter |= null_scatter && active_medium;
@@ -304,7 +310,7 @@ public:
             if (dr::any_or<true>(act_medium_scatter)) {
                 if (dr::any_or<true>(is_spectral))
                     dr::masked(throughput, is_spectral && act_medium_scatter) *=
-                        mei.sigma_s / dr::mean(mei.sigma_t / mei.combined_extinction);
+                        mei.sigma_s / real_scatter_prob;
                 if (dr::any_or<true>(not_spectral))
                     dr::masked(throughput, not_spectral && act_medium_scatter) *= mei.sigma_s / mei.sigma_t;
 
@@ -541,8 +547,11 @@ public:
             Mask active_surface = active && !active_medium;
 
             if (dr::any_or<true>(active_medium)) {
-                auto mei = medium->sample_interaction(ray, sampler->next_1d(active_medium), channel, active_medium);
-                dr::masked(ray.maxt, active_medium && medium->is_homogeneous() && mei.is_valid()) = dr::minimum(mei.t, remaining_dist);
+                Mask homogeneous = active_medium && medium->is_homogeneous();
+                auto mei = detail::sample_flight<Spectrum, false>(
+                    medium, ray, sampler->next_1d(active_medium), channel,
+                    homogeneous, active_medium);
+                dr::masked(ray.maxt, homogeneous && mei.is_valid()) = dr::minimum(mei.t, remaining_dist);
                 Mask intersect = needs_intersection && active_medium;
                 if (dr::any_or<true>(intersect))
                     dr::masked(si, intersect) = scene->ray_intersect(
@@ -555,9 +564,9 @@ public:
                 Mask is_spectral = medium->has_spectral_extinction() && active_medium;
                 Mask not_spectral = !is_spectral && active_medium;
                 if (dr::any_or<true>(is_spectral)) {
-                    Float t      = dr::minimum(remaining_dist, dr::minimum(mei.t, si.t)) - mei.mint;
-                    UnpolarizedSpectrum tr  = dr::exp(-t * mei.combined_extinction);
-                    UnpolarizedSpectrum free_flight_pdf = dr::select(si.t < mei.t || mei.t > remaining_dist, tr, tr * mei.combined_extinction);
+                    auto [tr, free_flight_pdf] = detail::shadow_flight_pdf(
+                        mei, dr::minimum(remaining_dist, si.t));
+                    detail::mix_flight_pdf<Spectrum, false>(free_flight_pdf, homogeneous);
                     Float tr_pdf = index_spectrum(free_flight_pdf, channel);
                     dr::masked(transmittance, is_spectral) *= dr::select(tr_pdf > 0.f, tr / tr_pdf, 0.f);
                 }

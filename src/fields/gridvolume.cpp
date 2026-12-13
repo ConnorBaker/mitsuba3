@@ -57,6 +57,11 @@ Grid-based volume data source (:monosp:`gridvolume`)
 
      - ``trilinear`` (default): perform trilinear interpolation.
 
+     - ``tricubic``: evaluate the nonnegative cubic B-spline of the
+       stored voxel values. This smooths even at sample centers. Use
+       ``accel=false`` to avoid hardware texture coordinate quantization.
+       Spectrally upsampled RGB grids require trilinear or nearest filtering.
+
      - ``nearest``: disable interpolation. In this mode, the plugin
        performs nearest neighbor lookups of volume values.
 
@@ -167,14 +172,15 @@ public:
 
     GridVolume(const Properties &props) : Base(props) {
         std::string_view filter_type_str = props.get<std::string_view>("filter_type", "trilinear");
+        m_cubic = filter_type_str == "tricubic";
         dr::FilterMode filter_mode;
         if (filter_type_str == "nearest")
             filter_mode = dr::FilterMode::Nearest;
-        else if (filter_type_str == "trilinear")
+        else if (filter_type_str == "trilinear" || m_cubic)
             filter_mode = dr::FilterMode::Linear;
         else
-            Throw("Invalid filter type \"%s\", must be one of: \"nearest\" or "
-                  "\"trilinear\"!", filter_type_str);
+            Throw("Invalid filter type \"%s\", expected \"nearest\", "
+                  "\"trilinear\", or \"tricubic\".", filter_type_str);
 
         std::string_view wrap_mode_str = props.get<std::string_view>("wrap_mode", "clamp");
         dr::WrapMode wrap_mode;
@@ -238,6 +244,10 @@ public:
             // Apply spectral conversion if necessary
             if (is_spectral_v<Spectrum> && channel_count == 3 &&
                 !m_raw) {
+                // Spectral evaluation needs to filter the evaluated spectra,
+                // not their nonlinear RGB-to-spectrum model coefficients.
+                if (m_cubic)
+                    Throw("Tricubic filtering of spectrally upsampled RGB is unsupported.");
                 if (tensor)
                     Throw("Spectral conversion of tensor input is not supported "
                           "and requires a volume grid");
@@ -659,20 +669,23 @@ protected:
         }
     }
 
-    /**
-     * Evaluates the volume at the given interaction
-     *
-     * Should only be used when the volume data has exactly 1 channel.
-     */
+    // Dr.Jit's cubic B-spline has positive unit-sum weights. The existing
+    // voxel maximum thus remains a valid bound for null-collision tracking.
+    template <typename Data>
+    MI_INLINE Data lookup(const Point3f &p, Mask active) const {
+        if (m_cubic)
+            return m_texture.template eval_cubic<Data>(p, active);
+        return m_accel ? m_texture.template eval<Data>(p, active)
+                       : m_texture.template eval_nonaccel<Data>(p, active);
+    }
+
+    /// Evaluate a one-channel grid.
     MI_INLINE Float interpolate_1(const Interaction3f &it, Mask active) const {
         MI_MASK_ARGUMENT(active);
 
         Point3f p = m_to_local * it.p;
         using Data1 = dr::Array<Float, 1>;
-        Data1 result = m_accel ? m_texture.template eval<Data1>(p, active)
-                               : m_texture.template eval_nonaccel<Data1>(p, active);
-
-        return result.x();
+        return lookup<Data1>(p, active).x();
     }
 
     /**
@@ -685,8 +698,7 @@ protected:
         MI_MASK_ARGUMENT(active);
 
         Point3f p = m_to_local * it.p;
-        return m_accel ? m_texture.template eval<Color3f>(p, active)
-                       : m_texture.template eval_nonaccel<Color3f>(p, active);
+        return lookup<Color3f>(p, active);
     }
 
     /**
@@ -700,8 +712,7 @@ protected:
 
         Point3f p = m_to_local * it.p;
         using Data6 = dr::Array<Float, 6>;
-        return m_accel ? m_texture.template eval<Data6>(p, active)
-                       : m_texture.template eval_nonaccel<Data6>(p, active);
+        return lookup<Data6>(p, active);
     }
 
 
@@ -716,8 +727,7 @@ protected:
 
         Point3f p = m_to_local * it.p;
         using DataX = dr::DynamicArray<Float>;
-        DataX result = m_accel ? m_texture.template eval<DataX>(p, active)
-                               : m_texture.template eval_nonaccel<DataX>(p, active);
+        DataX result = lookup<DataX>(p, active);
         for (size_t i = 0; i < result.size(); ++i)
             out[i] = result.entry(i);
     }
@@ -767,6 +777,7 @@ protected:
 
 protected:
     Texture3f m_texture;
+    bool m_cubic;
     bool m_accel;
     bool m_raw;
     bool m_fixed_max = false;
