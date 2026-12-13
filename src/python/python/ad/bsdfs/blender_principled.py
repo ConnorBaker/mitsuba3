@@ -916,6 +916,12 @@ class BlenderPrincipledBSDF(mi.BSDF):
         masks.specular &= reflect_geom & reflect_shading_g & incoming_above_shading_g
         masks.trans_reflect &= reflect_geom & reflect_shading_g & incoming_above_shading_g
         masks.trans_refract &= refract_geom & refract_shading_g & incoming_above_shading_g
+        if self.has_transmission:
+            # The correlated Smith implementation deliberately bypasses the
+            # VNDF orientation test. A transmission half-vector must see the
+            # incident and outgoing directions on its front and back sides,
+            # respectively. Otherwise no sampled microfacet can produce wo.
+            masks.trans_refract &= (dr.dot(wi_g, wh_g) > 0.) & (dr.dot(wo_g, wh_g) < 0.)
 
         # Cycles' bump-map correction. `bump_keep` rejects light leaking through the
         # smoothed geometry; `bump_soft` is the GGX shadowing factor, which Cycles applies
@@ -1198,24 +1204,31 @@ class BlenderPrincipledBSDF(mi.BSDF):
         if self.has_transmission:
             # Reflection
             b = dr.zeros(mi.BSDFSample3f)
-            b.wo = g_frame.to_world(microfacet_reflect(wi_g, wh_g))
+            wo_g = microfacet_reflect(wi_g, wh_g)
+            b.wo = g_frame.to_world(wo_g)
             b.sampled_component = self.components_mapping.trans_reflect
             b.sampled_roughness_squared = alpha_squared
             b.sampled_type = +mi.BSDFFlags.GlossyReflection
             b.eta = 1.0
-            bs[masks.trans_reflect] = b
+            # Reject the sampled event before evaluating the mixture. If a
+            # reflection crosses the horizon, the opposite lobe could assign it
+            # a positive transmission density and a spurious transport weight.
+            valid = is_reflection(si.wi, b.wo) & is_reflection(wi_g, wo_g)
+            bs[masks.trans_reflect & valid] = b
 
             # Refraction
             b = dr.zeros(mi.BSDFSample3f)
             # `glass_eta`, not a side test on `wi_g`: in the mirrored space `wi_g` is
             # ALWAYS on the front side, so a test on it can never flip -- the true
             # geometric side lives in `null_wi.z`, which `glass_eta` was built from.
-            b.wo = g_frame.to_world(microfacet_refract(wi_g, wh_g, glass_eta))
+            wo_g = microfacet_refract(wi_g, wh_g, glass_eta)
+            b.wo = g_frame.to_world(wo_g)
             b.sampled_component = self.components_mapping.trans_refract
             b.sampled_roughness_squared = alpha_squared
             b.sampled_type = +mi.BSDFFlags.GlossyTransmission
             b.eta = mi.Float(glass_eta)
-            bs[masks.trans_refract & is_refraction(si.wi, b.wo)] = b
+            valid = is_refraction(si.wi, b.wo) & is_refraction(wi_g, wo_g)
+            bs[masks.trans_refract & valid] = b
 
         if self.has_alpha:
             b = dr.zeros(mi.BSDFSample3f)
