@@ -39,6 +39,7 @@ class FlatSensor(mi.Sensor):
         self.source_film_height = film_size[1]
         self.pixels_per_batch = pixels_per_batch
         self.pixel_idx = dr.zeros(mi.UInt32, pixels_per_batch)
+        draw_time = self.shutter_open_time() > 0
 
         def make_sample_ray_target(sensor: mi.Sensor):
             def sample_ray(
@@ -48,6 +49,16 @@ class FlatSensor(mi.Sensor):
                 sample3: mi.Point2f,
                 active: mi.Bool = True,
             ) -> Tuple[mi.Ray3f, mi.Spectrum]:
+                # The flat film samples a shared unit interval. Map that
+                # variate to this camera's absolute interval before its own
+                # rolling scan or shutter profile uses the remapped pixel.
+                duration = sensor.shutter_open_time()
+                if duration > 0 and not draw_time:
+                    raise RuntimeError(
+                        "A source shutter was opened after construction. "
+                        "Rebuild RayDataLoader to enable time sampling."
+                    )
+                time = sensor.shutter_open() + time * duration
                 return sensor.sample_ray(
                     time, sample1, sample2, sample3, active
                 )
@@ -135,6 +146,12 @@ class RayDataLoader:
     (``tiles_per_row``, ``tiles_per_col``, ``tiles_per_sensor``). The member
     ``pixel_batch_multiplier`` is equal to ``total_pixels / pixels_per_batch``
     and can be used to scale minibatch losses to full-image magnitude.
+
+    Each source keeps its own shutter interval. A flat film uses a uniform
+    time in [0, 1] if any camera has a nonzero interval. Static collections
+    consume no time dimension. Recreate the loader if a static collection
+    gains a camera with a finite exposure. Aperture and wavelength samples
+    are passed directly to the selected source camera.
     """
 
     def __init__(
@@ -291,6 +308,7 @@ class RayDataLoader:
 
         self.flat_sensor = mi.load_dict({
             'type': 'flat_sensor',
+            'shutter_close': float(any(s.shutter_open_time() > 0 for s in sensors)),
             'flat_film': {
                 'type': 'hdrfilm',
                 'width': pixels_per_batch,
