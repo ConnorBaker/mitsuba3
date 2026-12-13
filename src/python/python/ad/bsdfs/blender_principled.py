@@ -14,7 +14,7 @@ import drjit as dr
 import mitsuba as mi
 
 from .common import *
-from . import cycles_ggx, cycles_layers, microfiber
+from . import cycles_ggx, cycles_layers, cycles_thin_film, microfiber
 from .lobes import *
 
 
@@ -45,6 +45,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
         - sheen_roughness (Texture): The sheen roughness texture
         - thin_subsurface (Texture): Thin-wall diffuse scattering weight
         - thin_subsurface_anisotropy (Texture): Forward/backward scattering bias
+        - thin_film_thickness (Texture): Cycles dielectric film thickness in nm
+        - thin_film_ior (Texture): Absolute film index of refraction
+        - thin_film_xyz_to_rgb (str): Nine comma-separated XYZ D65 matrix entries, row major
         - spec_ior_level (Texture): The specular IOR level texture to adjust specularity. 0.0 removes all reflections, 1.0 doubles the reflections.
         - spec_tint (Texture): The specular tint texture
         - metallic (Texture): The metallic texture
@@ -67,6 +70,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
     supports_ior_fields = True
     supports_bump_reference = True
     supports_thin_subsurface = True
+    supports_dielectric_film = True
     openpbr_coat = False
     openpbr_fuzz = False
     has_clearcoat_anisotropic = False
@@ -130,6 +134,14 @@ class BlenderPrincipledBSDF(mi.BSDF):
         self.spec_tint = color("spec_tint", 1.0 if self.cycles_tables else 0.0)
         self.has_metallic = is_active(props, "metallic")
         self.metallic = props.get_texture("metallic", 0.0)
+        self.has_thin_film = "thin_film_thickness" in props
+        if self.has_thin_film:
+            if (not self.cycles_tables or not mi.is_rgb or mi.is_polarized or
+                    self.has_metallic or self.has_transmission or self.has_thin_subsurface):
+                raise ValueError('Thin film requires a Cycles RGB opaque dielectric.')
+            self.film_thickness = props.get_unbounded_texture('thin_film_thickness')
+            self.film_ior = props.get_unbounded_texture('thin_film_ior', 1.33)
+            self.film_table = cycles_thin_film.prepare(props)
 
         self.has_clearcoat = is_active(props, "clearcoat")
         self.clearcoat = props.get_texture("clearcoat", 0.0)
@@ -199,6 +211,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
         cb.put("sheen_tint", self.sheen_tint, F.Differentiable)
         cb.put("sheen_roughness", self.sheen_roughness, F.Differentiable)
         cb.put("transmission", self.transmission, F.Differentiable)
+        if self.has_thin_film:
+            cb.put('thin_film_thickness', self.film_thickness, F.Differentiable)
+            cb.put('thin_film_ior', self.film_ior, F.Differentiable)
         if self.has_thin_subsurface:
             cb.put('thin_subsurface', self.thin_subsurface, F.Differentiable)
             cb.put('thin_subsurface_anisotropy', self.thin_subsurface_anisotropy,
@@ -212,6 +227,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         cb.put("alpha", self.alpha, F.Differentiable)
 
     def parameters_changed(self, keys):
+        if self.has_thin_film and any(k in keys for k in ('metallic', 'transmission')):
+            raise ValueError('Thin film requires a Cycles RGB opaque dielectric.')
         # Update the self.has_* attributes based on keys
         for k in keys:
             name = f"has_{k}"
@@ -318,6 +335,10 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # below identical to what it was.
         attr.min_alpha = si.min_alpha
         attr.specular_axes = attr.coat_axes = None
+        attr.thin_film = None
+        if self.has_thin_film:
+            attr.thin_film = (self.film_thickness.eval_1(si, active),
+                              self.film_ior.eval_1(si, active), self.film_table)
         attr.diffuse_roughness = self.diffuse_roughness.eval_1(si, active)
         attr.diffuse = 1.0
         attr.base_color = self.base_color.eval(si, active)
@@ -718,7 +739,11 @@ class BlenderPrincipledBSDF(mi.BSDF):
             spec_r0, spec_eta = self._specular_parameters(attr)
 
             weights.specular *= attenuation
-            weights.specular[spec_eta == 1.0] = mi.UnpolarizedSpectrum(0.0)
+            no_interface = spec_eta == 1.
+            if self.has_thin_film:
+                # Even an index-matched substrate can carry a reflective film.
+                no_interface &= attr.thin_film[0] <= cycles_thin_film.CUTOFF
+            weights.specular[no_interface] = mi.UnpolarizedSpectrum(0.0)
 
             if self.cycles_tables:
                 albedos.specular = cycles_ggx.schlick(r, mu, spec_eta, spec_r0)
@@ -733,6 +758,11 @@ class BlenderPrincipledBSDF(mi.BSDF):
                     transmission=False,
                 )
             albedos.specular[attr.spec_ior_level == 0.0] = 0.0
+            if self.has_thin_film:
+                # Cycles uses the smooth directional response for layering
+                # when there is no roughness-aware thin-film lookup.
+                albedos.specular = cycles_thin_film.dielectric(
+                    mu, spec_eta, spec_r0, attr.thin_film, albedos.specular)
             # HSR: THE SPECULAR LOBE'S SINGLE-SCATTERING LOSS, SPENT THE WAY CYCLES SPENDS IT.
             #
             # `microfacet_estimate_albedo` returns the roughness-aware FRESNEL reflectance,
@@ -1370,6 +1400,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 fresnel_mode=MicrofacetFresnel.GENERALIZED_SCHLICK,
                 r0=spec_r0,
                 eta=spec_eta,
+                film=attr.thin_film,
             )
 
             value[masks.specular] += mi.Spectrum(weights.specular) * mi.Spectrum(
@@ -1423,7 +1454,10 @@ class BlenderPrincipledBSDF(mi.BSDF):
         sharp = reflected | transmitted
         f0, eta = self._specular_parameters(attr)
         mu = dr.maximum(wi.z, 0.)
-        mass = weights.specular * fresnel_generalized_schlick(mu, f0, eta)
+        specular = fresnel_generalized_schlick(mu, f0, eta)
+        if self.has_thin_film:
+            specular = cycles_thin_film.dielectric(mu, eta, f0, attr.thin_film, specular)
+        mass = weights.specular * specular
         probability = probabilities.specular
         if self.has_metallic:
             mass += weights.metallic * fresnel_f82_tint(mu, attr.metal_color, attr.metal_tint)

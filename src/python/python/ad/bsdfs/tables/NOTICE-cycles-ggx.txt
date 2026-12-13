@@ -17,6 +17,16 @@ compensation code in cycles_ggx.py adapts the equations and coordinate
 conventions from Blender 5.3.1 intern/cycles/kernel/closure/bsdf_microfacet.h
 and intern/cycles/kernel/util/lookup_table.h for Dr.Jit.
 
+cycles53_thin_film_cmf.npy stores the 512 by 6 precomputed Fourier table
+from the same Apache-2.0 shader.tables file, converted to little-endian
+float32 by the same extractor. Blender generated this table from CIE 1931
+2-degree color matching functions with intern/cycles/doc/precompute/
+thin_film_table.py (copyright 2011-2025 Blender Foundation, Apache-2.0).
+cycles_thin_film.py adapts intern/cycles/scene/shader.cpp, util/colorspace.cpp
+and kernel/closure/{bsdf_util,bsdf_microfacet}.h to RGB Dr.Jit evaluation
+of dielectric interfaces. The model is based on Belcour and Barla, 2017,
+https://belcour.github.io/blog/research/publication/2017/05/01/brdf-thin-film.html.
+
 blender_thin_glass.py adapts the same source file's slab Fresnel,
 oblique absorption, transmission width and mirrored GGX construction to
 Mitsuba's sampling interface. It uses the Blender 5.3.1 Principled thin

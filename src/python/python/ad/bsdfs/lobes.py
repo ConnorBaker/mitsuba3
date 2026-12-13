@@ -758,6 +758,7 @@ class MicrofacetLobe:
         min_alpha: mi.Float = 0.0,
         f82_tint=None,
         axes=None,
+        film=None,
     ) -> Tuple[mi.Spectrum, mi.Float]:
         # Compute microfacet parameters and instantiate microfacet model
         ax, ay = microfacet_compute_alphas(roughness, anisotropic, min_alpha, axes=axes)
@@ -789,6 +790,9 @@ class MicrofacetLobe:
                 F = fresnel_f82_tint(dr.dot(wi, wh), r0, f82_tint)
             else:
                 F = microfacet_fresnel(fresnel_mode, dr.dot(wi, wh), r0, eta_path)
+            if film is not None:
+                from .cycles_thin_film import dielectric
+                F = dielectric(dr.dot(wi, wh), eta_path, r0, film, F)
 
             common = D * dr.rcp(4.0 * dr.abs(mi.Frame3f.cos_theta(wi)))
             value = mi.Spectrum(common) * F * G
