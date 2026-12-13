@@ -49,3 +49,20 @@ def test_transformed_attributes(variant_cuda_ad_rgb, moving, mode):
     si.uv += mi.Vector2f(.02, .01) if mode == 'skewed' else mi.Vector2f(.02, 0.)
     si.p += si.dp_du * .02 + si.dp_dv * (.01 if mode == 'skewed' else 0.)
     dr.assert_allclose(field.eval_3(si, True), [.27, .375, 0], atol=1e-5)
+
+
+def test_position_driven_bump(variant_cuda_ad_rgb):
+    # Height = position.x has unit slope independently of the UV scale.
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.p = mi.Point3f(.25, .35, 0)
+    si.n = mi.Normal3f(0, 0, 1)
+    si.sh_frame = mi.Frame3f(si.n)
+    si.dp_du = mi.Vector3f(2, 0, 0)
+    si.dp_dv = mi.Vector3f(0, .5, 0)
+    texture = mi.load_dict({
+        'type': 'bump', 'distance': .5, 'filter_width': .2, 'uv_step': .02,
+        'height': {'type': 'math', 'expr': 'in[0].r',
+                   'in0': {'type': 'blender_geometry', 'channel': 'Position'}},
+    })
+    normal = 2 * texture.eval_3(si, True) - 1
+    dr.assert_allclose(normal, si.to_local(dr.normalize(mi.Vector3f(-.5, 0, 1))), atol=1e-4)
