@@ -20,7 +20,16 @@
 # so the base class must be rebuilt against the newly active variant exactly
 # like the plugin classes themselves.
 
+import drjit as dr
 import mitsuba as mi
+
+
+def shading_normal(si, reference, active):
+    """Cycles' sd->N, including the material's optional automatic bump."""
+    if reference is None:
+        return mi.Vector3f(si.sh_frame.n)
+    local = mi.Vector3f(reference.eval_3(si, active) * 2. - 1.)
+    return dr.normalize(si.to_world(local))
 
 
 class TextureBase(mi.Field):

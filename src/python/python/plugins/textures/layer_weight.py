@@ -48,13 +48,18 @@ class LayerWeight(TextureBase):
             raise RuntimeError("layer_weight: output '%s' is not supported; %s are."
                                % (self.weight_type, ', '.join(WEIGHT_TYPES)))
         self.blend = props.get_unbounded_texture('blend', 0.5)
+        self.bump_reference = (props.get_texture('bump_reference')
+                               if 'bump_reference' in props else None)
 
     def _eval_f(self, si, active):
         blend = self.blend.eval_1(si, active)
         cosi = si.wi.z
+        if self.bump_reference is not None:
+            normal = mi.Vector3f(self.bump_reference.eval_3(si, active) * 2. - 1.)
+            cosi = dr.dot(dr.normalize(normal), si.wi)
         if self.weight_type == 'FRESNEL':
             eta = dr.maximum(1.0 - blend, 1e-5)
-            eta = dr.select(cosi < 0.0, eta, dr.rcp(eta))
+            eta = dr.select(si.wi.z < 0.0, eta, dr.rcp(eta))
             return _fresnel_dielectric_cos(cosi, eta)
         f = dr.abs(cosi)
         b = dr.clip(blend, 0.0, 1.0 - 1e-5)

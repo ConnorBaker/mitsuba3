@@ -5,7 +5,7 @@ import weakref
 
 import drjit as dr
 import mitsuba as mi
-from ._base import TextureBase
+from ._base import TextureBase, shading_normal
 
 from .blender_hash import hash_float4_to_float
 
@@ -116,6 +116,8 @@ class AmbientOcclusion(TextureBase):
             raise RuntimeError("ambient_occlusion: 'only_local' has no Mitsuba counterpart.")
         self.distance = props.get_unbounded_texture('distance', 1.0)
         self.color = props.get_texture('color', 1.0)
+        self.bump_reference = (props.get_texture('bump_reference')
+                               if 'bump_reference' in props else None)
         self._owner = None
         self._bound = False
         _INSTANCES[id(self)] = self
@@ -137,7 +139,7 @@ class AmbientOcclusion(TextureBase):
                 'after loading the scene.')
 
         max_dist = self.distance.eval_1(si, active)
-        n = si.sh_frame.n
+        n = shading_normal(si, self.bump_reference, active)
         if self.inside:
             n = -n
         frame = mi.Frame3f(dr.normalize(n))

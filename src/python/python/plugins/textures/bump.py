@@ -5,6 +5,83 @@ import mitsuba as mi
 from ._base import TextureBase
 
 
+def _linear(props, key):
+    """Read the linear part of an affine placement once, outside JIT tracing."""
+    import numpy as np
+    if key not in props:
+        return np.eye(3).tolist()
+    m = np.asarray(props.get(key).matrix, dtype=np.float64)
+    if (m.shape != (4, 4) or not np.all(np.isfinite(m)) or
+            not np.array_equal(m[3], [0., 0., 0., 1.]) or
+            np.linalg.det(m[:3, :3]) == 0.):
+        raise ValueError(f'bump: {key} must be an invertible affine transform')
+    return m[:3, :3].tolist()
+
+
+def _direction(rows, v):
+    return mi.Vector3f(*(r[0] * v.x + r[1] * v.y + r[2] * v.z for r in rows))
+
+
+def _unit(v):
+    length = dr.norm(v)
+    return v / dr.select(length > 0., length, 1.)
+
+
+class _Displacement:
+    """Convert a scalar Displacement node into one Cycles auto-bump height.
+
+    shader_graph.cpp::bump_from_displacement copies the *whole* graph
+    three times. Each copy evaluates svm_node_displacement, then projects
+    the resulting world-space offset onto the unshifted shading normal.
+    Scale, midlevel and the displacement direction can all vary per tap.
+    """
+
+    def __init__(self, props):
+        space = str(props.get('displacement_space'))
+        if space not in ('object', 'world'):
+            raise ValueError('bump: displacement_space must be object or world')
+        self.scale = props.get_unbounded_texture('displacement_scale', 1.)
+        self.mid = props.get_unbounded_texture('midlevel', .5)
+        self.matrix = _linear(props, 'to_world') if space == 'object' else None
+        self.normal = self.vector = None
+        if 'displacement_normal' in props and 'displacement_vector' in props:
+            raise ValueError('bump: choose one displacement direction')
+        if 'displacement_normal' in props:
+            self.normal = props.get_unbounded_texture('displacement_normal')
+        if 'displacement_vector' in props:
+            self.vector = props.get_unbounded_texture('displacement_vector')
+            self.from_blender = _linear(props, 'from_blender')
+
+    def traverse(self, cb):
+        for key, field in (('displacement_scale', self.scale), ('midlevel', self.mid),
+                           ('displacement_normal', self.normal),
+                           ('displacement_vector', self.vector)):
+            if field is not None:
+                cb.put(key, field, mi.ParamFlags.Differentiable)
+
+    def project(self, si, height, active):
+        # A tangent normal map already encodes a unit direction relative
+        # to the mesh. A raw Blender vector is in scene coordinates and
+        # retains its magnitude for a world-space Displacement node.
+        n = mi.Vector3f(si.sh_frame.n)
+        if self.normal is not None:
+            local = mi.Vector3f(2. * self.normal.eval_3(si, active) - 1.)
+            direction = _unit(si.to_world(local))
+        elif self.vector is not None:
+            direction = _direction(self.from_blender, self.vector.eval_3(si, active))
+        else:
+            direction = n
+        distance = (height - self.mid.eval_1(si, active)) * self.scale.eval_1(si, active)
+        if self.matrix is not None:
+            # object_inverse_normal_transform normalizes M^T N. Transform
+            # the scaled offset back as a *direction* (M, no translation).
+            local = _unit(_direction(zip(*self.matrix), direction))
+            offset = _direction(self.matrix, local * distance)
+        else:
+            offset = direction * distance
+        return dr.dot(n, offset)
+
+
 class Bump(TextureBase):
     '''
     Bump Blender shader node: a height field perturbing the shading normal.
@@ -91,6 +168,7 @@ class Bump(TextureBase):
 
     # Exporters can retain an older UV-only plugin for older renderers.
     supports_position_offsets = True
+    supports_scalar_displacement = True
 
     def __init__(self, props):
         TextureBase.__init__(self, props)
@@ -108,6 +186,8 @@ class Bump(TextureBase):
         self.invert   = props.get('invert', False)
         self.has_normal = 'normal' in props.keys()
         self.normal = props.get_texture('normal', 0.0) if self.has_normal else None
+        self.displacement = (_Displacement(props)
+                             if 'displacement_space' in props else None)
 
         step = float(props.get('uv_step', 0.0))
         if step <= 0.0:
@@ -131,18 +211,23 @@ class Bump(TextureBase):
         cb.put('filter_width', self.filter_width, mi.ParamFlags.Differentiable)
         if self.has_normal:
             cb.put('normal', self.normal, mi.ParamFlags.Differentiable)
+        if self.displacement is not None:
+            self.displacement.traverse(cb)
 
     def parameters_changed(self, keys):
         pass
 
-    def _height_at(self, si, du, dv, active):
+    def _height_at(self, si, du, dv, active, dp=None):
         s = mi.SurfaceInteraction3f(si)
         s.uv = mi.Point2f(si.uv.x + du, si.uv.y + dv)
         # UV-driven images and position-driven fields must see the same
         # shifted point. Mesh attributes also use this position to recover
         # the shifted barycentrics on a non-instanced shape.
-        s.p = si.p + si.dp_du * du + si.dp_dv * dv
-        return self.height.eval_1(s, active)
+        s.p = si.p + (si.dp_du * du + si.dp_dv * dv if dp is None else dp)
+        height = self.height.eval_1(s, active)
+        if self.displacement is None:
+            return height
+        return self.displacement.project(s, height, active)
 
     def _orthonormals(self, n):
         """Cycles' `make_orthonormals` (`util/math_float3.h`), branch and all.
@@ -214,8 +299,9 @@ class Bump(TextureBase):
 
         # FORWARD differences at the offset points -- `h_x - h_c`, not a central difference.
         h_c = self._height_at(si, 0.0, 0.0, active)
-        h_x = self._height_at(si, duv_dx.x, duv_dx.y, active)
-        h_y = self._height_at(si, duv_dy.x, duv_dy.y, active)
+        # Position fields still have a well-defined footprint at a UV pole.
+        h_x = self._height_at(si, duv_dx.x, duv_dx.y, active, dp_dx * fw)
+        h_y = self._height_at(si, duv_dy.x, duv_dy.y, active, dp_dy * fw)
 
         # `dp_dx` / `dp_dy` enter here UNSCALED by `fw`: Cycles applies the filter width to
         # the texture-coordinate offset (`tex_coord.h`) and, separately, to the first term
