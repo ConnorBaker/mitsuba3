@@ -89,7 +89,7 @@ def test_rough_diffuse_joint_grazing_limit(variant_cuda_ad_rgb):
     color = np.array([.25, .55, .9])
     c = 1.e-8
     wi = mi.Vector3f(1., 0., c)
-    value, pdf = OrenNayarLobe.eval_pdf(wi, wi, mi.Color3f(*color), mi.Float(.4))
+    value, pdf = OrenNayarLobe.eval_pdf(wi, wi, mi.Color3f(*color.tolist()), mi.Float(.4))
     expected = _oren_nayar(c, c, 1., color, .4)
     dr.assert_allclose(value, expected.tolist(), atol=1e-6, rtol=1e-5)
     dr.assert_allclose(pdf, c / math.pi, atol=1e-13, rtol=1e-5)
