@@ -22,6 +22,7 @@ if mi.variant() is not None and not mi.variant().startswith('scalar'):
         'blender_light_path',
         'blender_tangent',
         'blender_absolute_normal',
+        'blender_surface_coordinate',
         'blender_transform',
         'clamp',
         'color_ramp',
