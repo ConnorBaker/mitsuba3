@@ -1,138 +1,130 @@
-import mitsuba as mi
+"""Transmission-only microfacet interfaces, with no Fresnel attenuation.
+
+The existing `refraction` plugin accepts Beckmann alpha and applies Mitsuba's
+radiance scale. `blender_refraction` accepts the Blender roughness socket,
+uses correlated Smith masking, and omits the radiance scale. Both reject
+total internal reflection. A matched interface is a transmission event
+and still spends a bounce, as distinct from a Transparent BSDF.
+"""
+
 import drjit as dr
-from .common import *
+import mitsuba as mi
+
+from .lobes import microfacet_shadow_masking
+
 
 class RefractionBSDF(mi.BSDF):
-    """
-    Refraction BSDF (glossy refraction based on microfacet distribution) that matches Blender Cycles 4.5 Refraction shader node.
+    def __init__(self, props, *, cycles=False):
+        super().__init__(props)
+        self.cycles = cycles
+        if cycles and (not mi.is_rgb or mi.is_polarized):
+            raise ValueError('blender_refraction requires an unpolarized JIT RGB variant.')
+        name = str(props.get('distribution', 'ggx' if cycles else 'beckmann'))
+        distributions = {'ggx': mi.MicrofacetType.GGX, 'beckmann': mi.MicrofacetType.Beckmann}
+        if name not in distributions:
+            raise ValueError(f'Unsupported refraction distribution {name!r}.')
+        self.distribution = distributions[name]
+        self.color = props.get_unbounded_texture('color', 1.)
+        self.roughness = props.get_unbounded_texture('roughness', 0.)
+        self.ior = props.get_unbounded_texture('ior', 1.45)
 
-    Attributes
-    ----------
-    color : mi.Texture or mi.Color3f
-        Underlying texture or color of the BSDF, default is white (mi.Color3f(1)).
-    
-    roughness : mi.Texture or mi.Float
-        Specifies the roughness of the unresolved surface micro-geometry along the tangent and bitangent directions. Default value is 0.0.
-    
-    ior : mi.Texture or mi.Float
-        Index of refraction of the material. Default value is 0.0. 
-
-    TODO Support for normal maps
-    TODO Support for GGX microfacet distribution
-    """
-    def __init__(self, props):
-        mi.BSDF.__init__(self, props)
-
-        self.color = props.get_texture('color', 1.0)
-        self.roughness = props.get_texture('roughness', 0.0)
-        self.ior = props.get_texture('ior', 0.0)
-
-        self.m_flags = mi.BSDFFlags.GlossyTransmission | mi.BSDFFlags.FrontSide | mi.BSDFFlags.BackSide
+        # One field may contain both polished and rough regions.
+        self.m_flags = (mi.BSDFFlags.GlossyTransmission | mi.BSDFFlags.DeltaTransmission |
+                        mi.BSDFFlags.FrontSide | mi.BSDFFlags.BackSide)
         self.m_components = [self.m_flags]
 
-    def sample(self, ctx, si, sample1, sample2, active = True):        
-        a = self.roughness.eval_1(si, active)
-        distr = mi.MicrofacetDistribution(mi.MicrofacetType.Beckmann, a)
-        eta = self.ior.eval_1(si, active)
-        cos_theta_i = mi.Frame3f.cos_theta(si.wi)
+    def _interface(self, si, active):
+        # Mirror the incident side to +z and orient the relative IOR once.
+        wi = dr.mulsign(si.wi, si.wi.z)
+        ior = dr.maximum(self.ior.eval_1(si, active), 1e-5)
+        eta = dr.select(si.wi.z > 0., ior, dr.rcp(ior))
+        alpha = self.roughness.eval_1(si, active)
+        if self.cycles:
+            alpha = dr.maximum(dr.minimum(dr.square(alpha), 1.), si.min_alpha)
+        specular = dr.square(alpha) <= 2e-10 if self.cycles else alpha <= 0.
+        delta = specular | (dr.abs(eta - 1.) < (1e-4 if self.cycles else 1e-6))
+        # The native VNDF sampler uses a 1e-4 floor. Polished samples take
+        # the exact plane normal and do not use the continuous density.
+        distribution = mi.MicrofacetDistribution(self.distribution, dr.maximum(alpha, 1e-4))
+        return wi, eta, distribution, specular, delta
+
+    def _rough(self, distribution, wi, wo, m, eta):
+        # Visible-normal density transformed from m to wo. The factor
+        # 1 / (1 + lambda_i) cancels in eval / pdf, leaving G / G_i.
+        cos_i, cos_o = dr.dot(wi, m), dr.dot(wo, m)
+        denom = dr.square(cos_i + eta * cos_o)
+        valid = (wi.z > 0) & (wo.z < 0) & (cos_i > 0) & (cos_o < 0) & (denom > 0)
+        jacobian = dr.square(eta) * dr.abs(cos_o) / dr.select(valid, denom, 1.)
+        pdf = distribution.pdf(wi, m) * jacobian
+        g, gi = microfacet_shadow_masking(distribution, wi, wo, m, self.cycles)
+        valid &= (gi > 0) & (pdf > 0)
+        return dr.select(valid, pdf, 0.), dr.select(valid, g / dr.select(valid, gi, 1.), 0.)
+
+    def _weight(self, ctx, si, eta, factor, live):
+        if not self.cycles and ctx.mode == mi.TransportMode.Radiance:
+            factor /= dr.square(eta)
+        value = dr.select(live, self.color.eval(si, live) * factor, mi.UnpolarizedSpectrum(0.))
+        return mi.mueller.depolarizer(value) if mi.is_polarized else value
+
+    def sample(self, ctx, si, sample1, sample2, active=True):
+        wi, eta, distribution, specular, delta = self._interface(si, active)
+        m, _ = distribution.sample(wi, sample2)
+        m = dr.select(specular, mi.Vector3f(0, 0, 1), m)
+        dot = dr.dot(wi, m)
+        fresnel, cos_t, _, inv_eta = mi.fresnel(dot, eta)
+        wo = mi.refract(wi, m, cos_t, inv_eta)
+        pdf, factor = self._rough(distribution, wi, wo, m, eta)
+        enabled = dr.select(delta,
+            mi.Bool(ctx.is_enabled(+mi.BSDFFlags.DeltaTransmission)),
+            mi.Bool(ctx.is_enabled(+mi.BSDFFlags.GlossyTransmission)))
+        live = (enabled & active & (wi.z > 0) & (dot > 0) &
+                (fresnel < 1.) & (wo.z < 0) & (delta | (pdf > 0)))
         bs = mi.BSDFSample3f()
+        bs.wo = dr.mulsign(wo, si.wi.z)
+        if self.cycles:
+            # Cycles tests the geometric horizon only while sampling.
+            # Synthetic interactions can omit a geometric normal.
+            geometric = dr.dot(si.n, si.to_world(bs.wo)) * si.wi.z
+            live &= (dr.squared_norm(si.n) == 0.) | (geometric < 0.)
+        bs.eta = eta
+        bs.pdf = dr.select(live, dr.select(delta, 1., pdf), 0.)
+        bs.sampled_component = mi.UInt32(0)
+        bs.sampled_type = dr.select(delta, mi.UInt32(+mi.BSDFFlags.DeltaTransmission),
+                                    mi.UInt32(+mi.BSDFFlags.GlossyTransmission))
+        bs.sampled_roughness_squared = dr.select(delta, 0., dr.square(distribution.alpha_u()))
+        return bs, self._weight(ctx, si, eta, dr.select(delta, 1., factor), live)
 
-        # Ignore perfectly grazing configuration
-        active &= cos_theta_i != mi.Float(0.0)
+    def _density(self, ctx, si, wo, active):
+        wi, eta, distribution, _, delta = self._interface(si, active)
+        wo = dr.mulsign(mi.Vector3f(wo), si.wi.z)
+        h = wi + eta * wo
+        h2 = dr.squared_norm(h)
+        m = dr.mulsign(h * dr.rsqrt(dr.select(h2 > 0, h2, 1.)), h.z)
+        pdf, factor = self._rough(distribution, wi, wo, m, eta)
+        fresnel = mi.fresnel(dr.dot(wi, m), eta)[0]
+        live = (~delta & active & (pdf > 0) & (fresnel < 1.) &
+                ctx.is_enabled(+mi.BSDFFlags.GlossyTransmission))
+        return dr.select(live, pdf, 0.), factor, eta, live
 
-        # Sample half vector
-        m, b_pdf = distr.sample(dr.mulsign(si.wi, cos_theta_i), sample2)
-        cos_theta_mi = dr.dot(m, si.wi)
+    def eval_pdf(self, ctx, si, wo, active=True):
+        pdf, factor, eta, live = self._density(ctx, si, wo, active)
+        return self._weight(ctx, si, eta, factor * pdf, live), pdf
 
-        # Compute fresnel coefficients
-        _, cos_theta_t, eta_it, eta_ti = mi.fresnel(cos_theta_mi, eta)
+    def eval(self, ctx, si, wo, active=True):
+        return self.eval_pdf(ctx, si, wo, active)[0]
 
-        bs.eta = eta_it
-        bs.sampled_component = self.m_components [0]
-        bs.sampled_type = +mi.BSDFFlags.GlossyTransmission
-
-        # Transmission sampling
-        bs.wo = mi.refract(si.wi, m, cos_theta_t, eta_ti)
-        cos_theta_mo = dr.dot(bs.wo, m)
-        weight = dr.select(ctx.mode == mi.TransportMode.Radiance, dr.square(eta_ti), mi.Float(1.0))
-        weight *= self.color.eval(si, active)
-        dwh_dwo = (dr.square(bs.eta) * cos_theta_mo) / dr.square(cos_theta_mi + bs.eta * cos_theta_mo)
-        G = distr.G(si.wi, bs.wo, m)
-        weight *= G * cos_theta_mi / (cos_theta_i * mi.Frame3f.cos_theta(m))
-
-        bs.pdf = b_pdf * dr.abs(dwh_dwo)
-
-        # `mi.UnpolarizedSpectrum`, NOT `mi.Color3f` -- see `translucent.py`'s note. This
-        # site fails at a DIFFERENT call from the `dr.select` in `eval` below, and the
-        # difference was measured rather than reasoned: the guess was that two `Color3f`
-        # branches would agree with each other and silently TRUNCATE the width-4 weight,
-        # returning a well-formed wrong answer. They do not. The constructor refuses
-        # first -- `mitsuba.Color3f.__init__(): Input has the wrong size (expected 3
-        # elements, got 4)` -- so this is a loud failure like the other two, and no
-        # silently-wrong render was ever possible here.
-        return bs, dr.select(active, mi.UnpolarizedSpectrum(weight), mi.UnpolarizedSpectrum(0.0))
-
-    def eval(self, ctx, si, wo, active):
-        a = self.roughness.eval_1(si, active)
-        cos_i = mi.Frame3f.cos_theta(si.wi)
-
-        # Ignore perfectly grazing configuration
-        active &= cos_i != mi.Float(0)
-
-        # Get index of refraction
-        eta = self.ior.eval_1(si, active)
-        eta = dr.select(cos_i > mi.Float(0), eta, safe_divide(mi.Float(1), eta))
-        inv_eta = mi.Float(1) / eta
-
-        # Get half vector
-        m = dr.normalize(si.wi + wo * eta)
-        m = dr.mulsign(m, mi.Frame3f.cos_theta(m))
-        cos_mi = dr.dot(si.wi, m)
-
-        # Get value from microfacet distribution and fresnel factors
-        distr = mi.MicrofacetDistribution(mi.MicrofacetType.Beckmann, a)
-        D = distr.eval(m)
-        G = distr.G(si.wi, wo, m)
-
-        scale = dr.select(ctx.mode == mi.TransportMode.Radiance, dr.square(inv_eta), mi.Float(1.0))
-        value = dr.abs(
-            (scale * D * G * eta * eta * cos_mi * dr.dot(wo, m)) / 
-            (cos_i * dr.square(cos_mi + eta * dr.dot(wo, m)))) 
-        value *= self.color.eval(si, active)
-
-        # `mi.UnpolarizedSpectrum`, NOT `mi.Color3f` -- the raising form, as in
-        # `translucent.py`: `value` is a width-4 spectrum under a spectral variant.
-        return dr.select(active, value, mi.UnpolarizedSpectrum(0.0))
-
-    def pdf(self, ctx, si, wo, active):
-        cos_i = mi.Frame3f.cos_theta(si.wi)
-        cos_o = mi.Frame3f.cos_theta(wo)
-        
-        active &= cos_i != mi.Float(0)
-
-        eta = self.ior.eval_1(si, active)
-        eta = dr.select(cos_i > mi.Float(0), eta, mi.Float(0.0) / eta)
-
-        m = dr.normalize(si.wi + wo * eta)
-        m = dr.mulsign(m, mi.Frame3f.cos_theta(m))
-
-        cos_mi = dr.dot(si.wi, m)
-        cos_mo = dr.dot(wo, m)
-        active &= (cos_mi * cos_i > mi.Float(0)) & (cos_mo * cos_o > mi.Float(0))
-
-        dwh_dwo = (eta * eta * cos_mo) / dr.square(cos_mi + eta * cos_mo)
-
-        distr = mi.MicrofacetDistribution(mi.MicrofacetType.Beckmann, self.roughness.eval_1(si, active))
-        p = distr.pdf(dr.mulsign(si.wi, cos_i), m)
-
-        return dr.select(active, p * dr.abs(dwh_dwo), mi.Float(0.0))
+    def pdf(self, ctx, si, wo, active=True):
+        return self._density(ctx, si, wo, active)[0]
 
     def traverse(self, cb):
         cb.put('color', self.color, mi.ParamFlags.Differentiable)
-        cb.put('roughness', self.alpha_x, mi.ParamFlags.Differentiable)
-        cb.put('ior', self.ior, mi.ParamFlags.Differentiable)
+        cb.put('roughness', self.roughness, mi.ParamFlags.Differentiable)
+        cb.put('ior', self.ior, mi.ParamFlags.Differentiable | mi.ParamFlags.Discontinuous)
 
-    def parameters_changed(self, keys):
-        pass
+    def to_string(self):
+        return (f'RefractionBSDF[cycles={self.cycles}, distribution={self.distribution}, '
+                f'ior={self.ior}, roughness={self.roughness}, color={self.color}]')
 
-mi.register_bsdf("refraction", lambda props: RefractionBSDF(props))
+
+mi.register_bsdf('refraction', RefractionBSDF)
+mi.register_bsdf('blender_refraction', lambda props: RefractionBSDF(props, cycles=True))
