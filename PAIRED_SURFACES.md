@@ -45,7 +45,9 @@ scene = mi.load_dict({"type": "scene", "object": shape})
 
 The [converter](src/python/python/materialx.py) validates a private copy
 and resolves images relative to the source or an explicit `directory`.
-Primary UVs allow standard affine placement and tiling. Choose
+Primary UVs support affine image placement and procedural fields. The
+native library expands checkerboard, circle, ramp4, range, HSV and color
+adjustment graphs. Secondary UVs and non-affine image maps fail. Choose
 `uv_origin="upper_left"` if the loader already flips V. Enable the official
 approximate translator with `translate_standard_surface=True`. Emission
 requires a positive `luminance_scale` in radiance per nit. Layered emission,
