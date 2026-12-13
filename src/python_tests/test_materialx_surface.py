@@ -20,6 +20,41 @@ def _write(doc, path):
     return path
 
 
+def test_metal_edge_tint(variant_cuda_ad_rgb):
+    """OpenPBR 1.1.1 removed specular_weight from metal color82."""
+    import mitsuba as mi
+    import drjit as dr
+    ctx = mi.BSDFContext()
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.n = mi.Normal3f(0., 0., 1.)
+    si.sh_frame = mi.Frame3f(si.n)
+    si.dp_du = mi.Vector3f(1., 0., 0.)
+    si.wi = dr.normalize(mi.Vector3f(1., 0., .14))
+    wo = mi.reflect(si.wi)
+
+    def response(weight, tint):
+        doc, shader = _material()
+        shader.setInputValue('base_metalness', 1.)
+        shader.setInputValue('specular_weight', weight)
+        shader.setInputValue('specular_color', mx.Color3(*tint), 'color3')
+        props = load_materialx(doc, 'Paint')
+        value = mi.load_dict(props['bsdf']).eval(ctx, si, wo)
+        return np.asarray(value, dtype=float)
+
+    tinted = response(1., (.25, 1., .8))
+    np.testing.assert_allclose(response(.2, (.25, 1., .8)), tinted, rtol=1.e-5)
+    assert np.isfinite(tinted).all() and np.all(tinted > 0.)
+    assert not np.allclose(response(1., (1., 1., 1.)), tinted)
+
+
+def test_thin_wall_is_not_a_solid(variant_cuda_ad_rgb):
+    doc, shader = _material()
+    shader.setInputValue('transmission_weight', 1.)
+    shader.setInputValue('geometry_thin_walled', True)
+    with pytest.raises(MaterialXError, match='geometry_thin_walled'):
+        load_materialx(doc, 'Paint')
+
+
 def test_validated_graph(variant_cuda_ad_rgb, tmp_path):
     import mitsuba as mi
     doc, shader = _material()
