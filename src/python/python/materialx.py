@@ -613,6 +613,7 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     """Return shape properties for a MaterialX document or file.
 
     The default accepts the paired OpenPBR RGB surface subset. Select
+    ``layer_model='openpbr_coat'`` for albedo-scaled opaque coats, or
     ``layer_model='cycles'`` for Cycles coat/fuzz attenuation. The optional
     Standard Surface translation uses MaterialX's own approximate translation
     graph and is never automatic. Emissive graphs require an explicit scene
@@ -633,22 +634,36 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     def value(key):
         return graph.value(shader, key)
 
-    if layer_model not in ('openpbr', 'cycles'):
-        raise MaterialXError("layer_model must be 'openpbr' or 'cycles'.")
+    if layer_model not in ('openpbr', 'openpbr_coat', 'cycles'):
+        raise MaterialXError("layer_model must be 'openpbr', 'openpbr_coat' or 'cycles'.")
     for key in ('subsurface_weight', 'thin_film_weight', 'geometry_thin_walled',
-                'transmission_dispersion_scale', 'transmission_depth',
-                'coat_roughness_anisotropy'):
+                'transmission_dispersion_scale', 'transmission_depth'):
         if value(key):
             raise MaterialXError(f"Unsupported active OpenPBR input {key!r}.")
     for key in ('geometry_tangent', 'geometry_coat_tangent'):
         if key in names:
             raise MaterialXError(f"Unsupported OpenPBR direction input {key!r}.")
-    if value('coat_weight') and value('coat_darkening') != 1:
-        raise MaterialXError("Custom coat_darkening is unsupported.")
-    layered = value('coat_weight') or value('fuzz_weight')
-    if layered and layer_model != 'cycles':
-        raise MaterialXError("Coat and fuzz require explicit layer_model='cycles'.")
+    coat, fuzz = value('coat_weight'), value('fuzz_weight')
+    layered = coat or fuzz
+    if fuzz and layer_model != 'cycles':
+        raise MaterialXError("Fuzz requires explicit layer_model='cycles'.")
+    if coat and layer_model == 'openpbr':
+        raise MaterialXError("Coat requires layer_model='openpbr_coat' or 'cycles'.")
     params = {'type': 'open_pbr_surface'}
+    if coat and layer_model == 'openpbr_coat':
+        if value('transmission_weight'):
+            raise MaterialXError("openpbr_coat requires an opaque substrate.")
+        coat_ior = value('coat_ior')
+        if not isinstance(coat_ior, (int, float)) or not math.isfinite(coat_ior) or coat_ior < 1.:
+            raise MaterialXError("openpbr_coat requires a constant coat_ior >= 1.")
+        for name in ('coat_roughness_anisotropy', 'coat_darkening'):
+            if name in names:
+                params[name] = _field(value(name))
+    elif coat:
+        if value('coat_roughness_anisotropy'):
+            raise MaterialXError("coat_roughness_anisotropy requires layer_model='openpbr_coat'.")
+        if value('coat_darkening') != 1:
+            raise MaterialXError("Custom coat_darkening requires layer_model='openpbr_coat'.")
     for key in ('geometry_normal', 'geometry_coat_normal'):
         if key in names:
             params[key + 'map'] = graph.normalmap(shader.getInput(key))

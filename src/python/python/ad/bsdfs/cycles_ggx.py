@@ -48,9 +48,14 @@ def _scale(energy, energy_avg, fresnel_avg):
     return 1. + k * ((1. - energy) / energy)
 
 
+def reflection_energy(roughness, cosine):
+    """Directional albedo of a single-scattering GGX lobe with unit Fresnel."""
+    return _read('E', roughness, dr.safe_sqrt(cosine))
+
+
 def reflection(roughness, cosine, fresnel_avg):
     """Return the energy multiplier and directional albedo of an untinted lobe."""
-    e = _read('E', roughness, dr.safe_sqrt(cosine))
+    e = reflection_energy(roughness, cosine)
     avg = _read('Eavg', roughness)
     return _scale(e, avg, fresnel_avg), e
 

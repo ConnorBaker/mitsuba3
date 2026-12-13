@@ -3,7 +3,8 @@
 This implementation covers surface reflection and zero-depth transmission.
 The model uses the paired renderer's microfacet sampling, energy tables and
 shading-frame corrections. It does not claim equivalence to a particular
-reference renderer. Coating and fuzz require the explicit Cycles layer model.
+reference renderer. Choose the published albedo-scaling approximation for
+opaque coats or the explicit Cycles model for coat and fuzz.
 See https://academysoftwarefoundation.github.io/OpenPBR/ for the equations.
 """
 
@@ -12,8 +13,10 @@ import math
 import drjit as dr
 import mitsuba as mi
 
+from . import cycles_ggx
 from .blender_principled import BlenderPrincipledBSDF
 from .common import is_active
+from .lobes import eta_to_r0, fresnel_dielectric
 
 
 # Public name -> existing lobe input, default from MaterialX 1.39.4.
@@ -44,7 +47,7 @@ _MAPS = {
 # vary over the mesh, so only a literal zero is a provably inactive input.
 _UNSUPPORTED = ('subsurface_weight', 'transmission_depth',
                 'transmission_dispersion_scale', 'thin_film_weight',
-                'coat_roughness_anisotropy', 'geometry_thin_walled',
+                'geometry_thin_walled',
                 'emission_luminance')
 
 
@@ -56,14 +59,26 @@ def _validate(props):
         if key in props and is_active(props, key):
             raise ValueError(f"open_pbr_surface does not support active '{key}'.")
     layers = props.get('layer_model', 'openpbr')
-    if layers not in ('openpbr', 'cycles'):
-        raise ValueError("layer_model must be 'openpbr' or 'cycles'.")
+    if layers not in ('openpbr', 'openpbr_coat', 'cycles'):
+        raise ValueError("layer_model must be 'openpbr', 'openpbr_coat' or 'cycles'.")
     for key in ('coat_weight', 'fuzz_weight'):
+        if key == 'coat_weight' and layers == 'openpbr_coat':
+            continue
         if is_active(props, key) and layers != 'cycles':
-            raise ValueError(f"Active '{key}' requires layer_model='cycles' "
-                             "to opt into Cycles' layer attenuation.")
-    if 'coat_darkening' in props and props['coat_darkening'] != 1.0:
-        raise ValueError("Custom coat_darkening is unsupported.")
+            raise ValueError(f"Active '{key}' requires an explicit layer model.")
+    if layers == 'openpbr_coat':
+        if is_active(props, 'coat_weight') and is_active(props, 'transmission_weight'):
+            raise ValueError("openpbr_coat requires an opaque substrate.")
+        if not props.get('cycles_tables', True):
+            raise ValueError("openpbr_coat requires the paired GGX tables.")
+        ior = props.get('coat_ior', 1.6)
+        if not isinstance(ior, (int, float)) or not math.isfinite(ior) or ior < 1.:
+            raise ValueError("openpbr_coat requires a constant coat_ior >= 1.")
+    else:
+        if is_active(props, 'coat_roughness_anisotropy'):
+            raise ValueError("coat_roughness_anisotropy requires layer_model='openpbr_coat'.")
+        if 'coat_darkening' in props and props['coat_darkening'] != 1.0:
+            raise ValueError("Custom coat_darkening requires layer_model='openpbr_coat'.")
     eta = props.get('specular_ior', 1.5)
     if not isinstance(eta, (int, float)) or not math.isfinite(eta) or eta <= 0:
         raise ValueError("specular_ior must be a finite positive constant.")
@@ -93,6 +108,45 @@ def anisotropic_parameters(roughness, anisotropy):
     return dr.sqrt(alpha * dr.sqrt(ratio)), (1 - ratio) / 0.9
 
 
+def coated_base_parameters(ior, roughness, coat_ior, coat_roughness, coverage):
+    """OpenPBR 1.1, Coat, Roughening and Total internal reflection.
+
+    Blend IOR ratios, inverting the coat-base ratio if the coat is denser.
+    This avoids spurious internal reflection when using external directions.
+    Accumulate slope variance for the two passes through the coat.
+    """
+    ratio = dr.maximum(ior / coat_ior, coat_ior / ior)
+    combined = dr.square(dr.square(roughness)) + 2 * dr.square(dr.square(coat_roughness))
+    coated = dr.safe_sqrt(dr.safe_sqrt(dr.minimum(1., combined)))
+    return dr.lerp(ior, ratio, coverage), dr.lerp(roughness, coated, coverage)
+
+
+def coat_scaling(a, cos_i, cos_o):
+    """Published albedo scaling, darkening and two-way absorption.
+
+    Use normal-incidence reflectance for the opaque base albedo estimate,
+    Mitsuba's hemispherical dielectric fit for the rough internal return,
+    and the exact directional Fresnel for its smooth limit.
+    """
+    eta = a.clearcoat_ior
+    mu_i = dr.clip(cos_i, 0., 1.)
+    mu_o = dr.clip(cos_o, 0., 1.)
+    smooth = fresnel_dielectric(mu_i, eta)
+    rough = 1. - (1. - mi.fresnel_diffuse_reflectance(eta)) / dr.square(eta)
+    k = dr.select(eta == 1., 0., dr.lerp(smooth, rough, a.coat_base_roughness))
+    darkening = (1. - k) / dr.maximum(1. - k * a.coat_base_albedo, 1e-7)
+    darkening = dr.select(a.coat_base_albedo >= 1., 1., darkening)
+
+    def path(mu):
+        cosine_sq = 1. - (1. - dr.square(mu)) / dr.square(eta)
+        return dr.rsqrt(dr.maximum(cosine_sq, 1e-12))
+
+    # coat_color is the normal-incidence transmittance of BOTH passes.
+    tint = dr.power(a.clearcoat_tint, .5 * (path(mu_i) + path(mu_o)))
+    transmission = dr.lerp(1., tint * (1. - a.coat_albedo), a.clearcoat)
+    return transmission * dr.lerp(1., darkening, a.clearcoat * a.coat_darkening)
+
+
 class OpenPBRSurface(BlenderPrincipledBSDF):
     """RGB surface subset with independent diffuse, metallic and glass colors."""
 
@@ -116,6 +170,27 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
         self.layer_model = layers
         self.base_weight = props.get_texture('base_weight', 1.0)
         self.transmission_color = props.get_texture('transmission_color', 1.0)
+        if layers == 'openpbr_coat':
+            self.openpbr_coat = self.has_clearcoat
+            self.coat_darkening = props.get_texture('coat_darkening', 1.)
+            self.clearcoat_anisotropic = props.get_texture('coat_roughness_anisotropy', 0.)
+            self.has_clearcoat_anisotropic = is_active(props, 'coat_roughness_anisotropy')
+            if self.has_clearcoat_anisotropic:
+                self._initialize_lobes()
+
+    @staticmethod
+    def _coat_albedo(a, cosine, fresnel):
+        # The paired clearcoat closure uses single-scattering GGX.
+        energy = cycles_ggx.reflection_energy(a.coat_table_roughness, cosine)
+        return dr.select(a.clearcoat_ior == 1., 0., dr.clip(energy * fresnel, 0., 1.))
+
+    @staticmethod
+    def _coat_underlayer(a, weights, cos_i, cos_o, sampling=False):
+        scale = coat_scaling(a, cos_i, cos_o)
+        if sampling:
+            scale = dr.mean(scale)
+        for key in ('metallic', 'specular', 'diffuse'):
+            weights[key] *= scale
 
     def fetch_attributes(self, si, active):
         a = super().fetch_attributes(si, active)
@@ -130,8 +205,25 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
         a.metal_tint = a.spec_tint
         a.dielectric_color = dr.clip(a.spec_tint, 0.0, 1.0)
         a.spec_tint = mi.UnpolarizedSpectrum(1.0)
-        a.spec_eta = a.eta = modulated_ior(self.eta, weight)
+        ior = self.eta
+        if self.openpbr_coat:
+            a.clearcoat = dr.clip(a.clearcoat, 0., 1.)
+            a.clearcoat_tint = dr.clip(a.clearcoat_tint, 0., 1.)
+            a.coat_darkening = dr.clip(self.coat_darkening.eval_1(si, active), 0., 1.)
+            ior, a.roughness = coated_base_parameters(
+                ior, a.roughness, a.clearcoat_ior, a.clearcoat_roughness, a.clearcoat)
+            if self.has_clearcoat_anisotropic:
+                angle = dr.clip(self.clearcoat_anisotropic.eval_1(si, active), 0., 1.)
+                a.clearcoat_roughness, a.clearcoat_anisotropic = anisotropic_parameters(
+                    a.clearcoat_roughness, angle)
+        a.spec_eta = a.eta = modulated_ior(ior, weight)
         a.spec_ior_level = mi.Float(0.5)
+        if self.openpbr_coat:
+            f0 = eta_to_r0(a.eta)
+            dielectric = dr.lerp(a.metal_color, a.dielectric_color, f0)
+            a.coat_base_albedo = dr.lerp(
+                dielectric, a.metal_color * a.metal_scale, a.metallic)
+            a.coat_base_roughness = dr.lerp(1., a.roughness, dr.lerp(f0, 1., a.metallic))
         if self.has_transmission:
             a.transmission = dr.clip(a.transmission, 0.0, 1.0)
             a.glass_tint = dr.clip(self.transmission_color.eval(si, active), 0.0, 1.0)
@@ -156,6 +248,9 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
         cb.put('specular_ior', self.eta, differentiable | mi.ParamFlags.Discontinuous)
         cb.put('geometry_opacity', self.alpha, differentiable)
         cb.put('transmission_color', self.transmission_color, differentiable)
+        if self.layer_model == 'openpbr_coat':
+            cb.put('coat_darkening', self.coat_darkening, differentiable)
+            cb.put('coat_roughness_anisotropy', self.clearcoat_anisotropic, differentiable)
         for name, key in _MAPS.items():
             if getattr(self, 'has_' + key):
                 cb.put(name, getattr(self, key), differentiable)
@@ -164,7 +259,9 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
         aliases = {name: key for name, (key, _) in _FIELDS.items()}
         aliases.update(_MAPS)
         aliases.update(geometry_opacity='alpha', specular_ior='eta')
+        aliases['coat_roughness_anisotropy'] = 'clearcoat_anisotropic'
         super().parameters_changed([aliases.get(k, k) for k in keys])
+        self.openpbr_coat = self.layer_model == 'openpbr_coat' and self.has_clearcoat
 
     def to_string(self):
         return (f"OpenPBRSurface[layer_model={self.layer_model}, "
