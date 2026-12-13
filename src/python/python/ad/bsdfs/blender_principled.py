@@ -51,6 +51,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         - clearcoat_tint (Texture): The clearcoat tint texture
         - clearcoat_normalmap (Texture): Clearcoat normalmap texture (default: null)
         - normalmap (Texture): Base layer normal map (default: null)
+        - bump_reference (Field): Cycles automatic displacement bump, encoded in
+          the mesh tangent frame. Sets the shading normal before closure inputs.
         - alpha (Texture): Opacity texture (default: 1.0)
         - cycles_tables (bool): Use the Blender 5.3.1 GGX energy and albedo
           tables, correlated masking and closure-first glass sampling.
@@ -59,6 +61,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
     """
 
     supports_cycles_tables = True
+    supports_bump_reference = True
     openpbr_coat = False
     has_clearcoat_anisotropic = False
 
@@ -127,6 +130,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         self.bump_map_correction = bool(props.get("bump_map_correction", True))
         self.has_normalmap = is_active(props, "normalmap")
         self.normalmap = props.get_texture("normalmap", 0.0)
+        self.bump_reference = (props.get_texture("bump_reference")
+                               if "bump_reference" in props else None)
 
         # Alpha zero is a fully active null lobe. is_active() tests
         # scattering weights, whose zero has exactly the opposite meaning.
@@ -171,6 +176,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         cb.put("sheen_roughness", self.sheen_roughness, F.Differentiable)
         cb.put("transmission", self.transmission, F.Differentiable)
         cb.put("normalmap", self.normalmap, F.Differentiable)
+        if self.bump_reference is not None:
+            cb.put("bump_reference", self.bump_reference, F.Differentiable)
         cb.put("eta", self.eta, F.Differentiable | F.Discontinuous)
         cb.put("alpha", self.alpha, F.Differentiable)
 
@@ -248,7 +255,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # fallback basis rotates the perturbation and erases UV handedness.
         for i in range(len(components)):
             is_coat = self.has_clearcoat and i == self.components_mapping.clearcoat
-            if (self.has_clearcoat_normalmap if is_coat else self.has_normalmap):
+            if self.bump_reference is not None or (
+                    self.has_clearcoat_normalmap if is_coat else self.has_normalmap):
                 components[i] |= F.NormalMapped
 
         if self.has_alpha:
@@ -333,15 +341,21 @@ class BlenderPrincipledBSDF(mi.BSDF):
             attr.roughness = dr.clip(attr.roughness, 0., 1.)
             attr.anisotropic = dr.clip(attr.anisotropic, 0., 1.)
             attr.clearcoat_roughness = dr.clip(attr.clearcoat_roughness, 0., 1.)
+        # Cycles' SetNormal runs before the surface graph. A tangent
+        # Normal Map still reads the original mesh tangent basis.
+        default_normal = mi.Normal3f(0.5, 0.5, 1.0)
+        if self.bump_reference is not None:
+            default_normal = mi.Normal3f(self.bump_reference.eval_3(si, active))
+            attr.bump_reference = dr.normalize(mi.Vector3f(default_normal * 2. - 1.))
         attr.clearcoat_normal = (
             self.clearcoat_normalmap.eval_3(si, active)
             if self.has_clearcoat_normalmap
-            else mi.Normal3f(0.5, 0.5, 1.0)
+            else default_normal
         )
         attr.normal = (
             mi.Normal3f(self.normalmap.eval_3(si, active))
             if self.has_normalmap
-            else mi.Normal3f(0.5, 0.5, 1.0)
+            else default_normal
         )
         attr.eta = sanitize_eta(self.eta)
         attr.alpha = (
@@ -846,7 +860,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         dp_du = si.to_local(dp_du)
         return tangent_frame(n_out, dp_du)
 
-    def _bump_shadowing(self, si, frame, wo, is_eval):
+    def _bump_shadowing(self, si, frame, wo, is_eval, reference=None):
         """Cycles' `bump_shadowing_term` (`kernel/closure/bsdf.h`).
 
         Returns `(keep, soft)`: a mask that rejects light leaking through the geometry, and
@@ -876,10 +890,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
           `CLOSURE_BSDF_TRANSLUCENT_ID`), which is why the caller applies it to the sheen
           lobe as well as the diffuse one.
 
-        Everything is computed in `si`'s local frame, where the smooth normal `Ns` is
-        exactly (0, 0, 1). That is not a shortcut: it removes a world-space round trip whose
-        error would land on `cos_d`, and `cos_d` enters through `1/cos_d^2 - 1`, which is
-        unbounded as the perturbation approaches 90 degrees.
+        All vectors are local. The usual Ns is (0, 0, 1). Automatic
+        displacement bump replaces sd->N, including in this test, even
+        when a linked normal supplies a different closure normal.
 
         ONE DELIBERATE DIVERGENCE: Cycles also returns 1 for `PRIMITIVE_CURVE`, because a
         curve's `sd->N` is not a surface normal. This BSDF is never bound to a curve by the
@@ -902,8 +915,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # assumption the surrounding code makes when it calls `frame.to_local(si.wi)`.
         n_c = mi.Vector3f(frame.n)
 
-        cos_ns_i = wo.z                      # dot(Ns, I), Ns = (0, 0, 1)
-        cos_ns_n = n_c.z                     # dot(Ns, N')
+        cos_ns_i = wo.z if reference is None else dr.dot(reference, wo)
+        cos_ns_n = n_c.z if reference is None else dr.dot(reference, n_c)
         cos_n_i = dr.dot(n_c, wo)            # dot(N', I)
 
         # `is_eval` is not consumed here: the kernel's `(is_eval || is_diffuse)` narrows
@@ -932,6 +945,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # configuration is left alone, and a vanishing `cos_i` is fully shadowed.
         soft = dr.select((cos_d >= 1.0) | (cos_i >= 1.0), mi.Float(1.0), soft)
         soft = dr.select(cos_i < 1e-6, mi.Float(0.0), soft)
+        if reference is not None:
+            soft = dr.select(dr.squared_norm(reference - n_c) == 0., 1., soft)
         return keep, soft
 
     def _eval_pdf_impl(self, attr, ctx, si, wo_, active, is_eval=True, wiz0=None):
@@ -1079,7 +1094,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Cycles' bump-map correction. `bump_keep` rejects light leaking through the
         # smoothed geometry; `bump_soft` is the GGX shadowing factor, which Cycles applies
         # to DIFFUSE-RANGE closures only -- diffuse and sheen here. See `_bump_shadowing`.
-        bump_keep, bump_soft = self._bump_shadowing(si, frame, wo_, is_eval)
+        bump_keep, bump_soft = self._bump_shadowing(si, frame, wo_, is_eval,
+                                                    attr.bump_reference)
         masks.diffuse &= bump_keep
         masks.sheen &= bump_keep
         if is_eval:
@@ -1087,8 +1103,14 @@ class BlenderPrincipledBSDF(mi.BSDF):
             # sampled specular direction survives. The glossy lobes' rejection tests
             # THEIR closure normal -- `bump_shadowing_term(sd, sc, ...)` reads `sc->N`,
             # which piece 3 just corrected -- so it comes from the corrected frame.
-            bump_keep_g, _ = self._bump_shadowing(si, g_frame, wo_, is_eval)
-            masks.clearcoat &= bump_keep
+            bump_keep_g, _ = self._bump_shadowing(si, g_frame, wo_, is_eval,
+                                                  attr.bump_reference)
+            if self.has_clearcoat and self.bump_reference is not None:
+                coat_keep, _ = self._bump_shadowing(si, cc_frame, wo_, is_eval,
+                                                    attr.bump_reference)
+                masks.clearcoat &= coat_keep
+            else:
+                masks.clearcoat &= bump_keep
             masks.metallic &= bump_keep_g
             masks.specular &= bump_keep_g
             masks.trans_reflect &= bump_keep_g
