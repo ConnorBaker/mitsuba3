@@ -915,11 +915,65 @@ def _thin_window(params, value):
             'specular_reflectance': reflection, 'specular_transmittance': transmission}
 
 
+def _opaque_film_surface(shader, value):
+    """Lower the entire selected OpenPBR surface to the explicit film BSDF."""
+    definition = shader.getNodeDef()
+    if definition.getVersionString() != '1.1.2':
+        raise MaterialXError('The opaque film profile requires OpenPBR 1.1.2.')
+    names = {port.getName() for port in shader.getInputs()}
+    known_inputs = {port.getName() for port in definition.getActiveInputs()}
+    if unknown := (names - known_inputs):
+        raise MaterialXError(f'Unknown opaque film input {sorted(unknown)[0]!r}.')
+    directions = ('geometry_normal', 'geometry_coat_normal',
+                  'geometry_tangent', 'geometry_coat_tangent')
+    for name in directions:
+        if name in names:
+            raise MaterialXError(f'Opaque film cannot override {name!r}.')
+
+    inactive = ('base_metalness', 'base_diffuse_roughness',
+                'specular_roughness_anisotropy', 'transmission_weight',
+                'transmission_depth', 'transmission_dispersion_scale',
+                'subsurface_weight', 'coat_weight', 'fuzz_weight', 'emission_luminance')
+    for name, expected in (*((name, 0.) for name in inactive),
+                           ('geometry_opacity', 1.), ('geometry_thin_walled', False)):
+        if value(name) != expected:
+            raise MaterialXError(f'Opaque film requires {name}={expected!s}.')
+
+    def literal(name):
+        port = shader.getInput(name)
+        if port is not None and (port.getConnectedNode() or port.hasNodeGraphString()
+                                 or port.hasInterfaceName() or port.getUnit()
+                                 or port.getAttribute('unittype')):
+            raise MaterialXError(f'Opaque film {name} needs an untagged literal.')
+        return value(name)
+
+    params = {'type': 'materialx_opaque_film'}
+    ranges = (('specular_roughness', .05, 1.), ('specular_ior', 1.05, 3.),
+              ('specular_weight', .01, 1.), ('base_weight', 0., 1.),
+              ('thin_film_ior', 1., 3.), ('thin_film_thickness', 1.e-6, 5.))
+    for name, lo, hi in ranges:
+        scalar = literal(name)
+        if not isinstance(scalar, (int, float)) or not lo <= scalar <= hi:
+            raise MaterialXError(f'Opaque film {name} must be in [{lo:g}, {hi:g}].')
+        params[name] = scalar
+    for name in ('base_color', 'specular_color'):
+        color = literal(name)
+        if (not isinstance(color, tuple) or len(color) != 3
+                or not all(0. <= channel <= 1. for channel in color)):
+            raise MaterialXError(f'Opaque film {name} must be literal RGB in [0, 1].')
+        params[name] = _field(color)
+    coverage = value('thin_film_weight')
+    if not isinstance(coverage, dict) and not 0. <= coverage <= 1.:
+        raise MaterialXError('Opaque film thin_film_weight must be in [0, 1].')
+    params['thin_film_weight'] = coverage
+    return {'bsdf': params}
+
+
 def load_materialx(source, material=None, *, geometry=None, look=None,
                    translate_standard_surface=False,
                    layer_model='openpbr', luminance_scale=None, directory=None,
                    uv_origin='lower_left', scene_units_per_meter=None,
-                   subsurface_model=None):
+                   subsurface_model=None, opaque_film=False):
     """Return shape properties for a MaterialX document or file.
 
     The default accepts the paired OpenPBR RGB surface subset. Select
@@ -949,6 +1003,10 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     in a single look. Geometry selection resolves material assignments only,
     including inherited assignments and collections. Named looks apply
     ordered overrides. Variants and layered assignments are refused.
+    Select ``opaque_film=True`` only with an unpolarized JIT RGB film plugin
+    and geometry whose shading and geometric normals coincide. The profile
+    accepts a typed opaque isotropic OpenPBR 1.1.2 surface with literal film
+    depth and IOR, literal base and specular inputs, and textureable coverage.
     The caller keeps responsibility for
     geometry, visibility and rendering properties. Documents stay unchanged.
     """
@@ -970,6 +1028,14 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     def value(key):
         return graph.value(shader, key)
 
+    if opaque_film:
+        if (translate_standard_surface or layer_model != 'openpbr'
+                or subsurface_model is not None or luminance_scale is not None
+                or scene_units_per_meter is not None):
+            raise MaterialXError('Opaque film requires direct OpenPBR without optional '
+                                 'layer, interior or emission models.')
+        return _opaque_film_surface(shader, value)
+
     if layer_model not in ('openpbr', 'openpbr_coat', 'cycles'):
         raise MaterialXError("layer_model must be 'openpbr', 'openpbr_coat' or 'cycles'.")
     if subsurface_model not in (None, 'van_de_hulst'):
@@ -980,9 +1046,15 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
         raise MaterialXError('geometry_thin_walled must be a constant boolean.')
     if subsurface and not thin and subsurface_model is None:
         raise MaterialXError("Active 'subsurface_weight' requires subsurface_model='van_de_hulst'.")
-    for key in ('thin_film_weight', 'transmission_dispersion_scale'):
-        if value(key):
-            raise MaterialXError(f"Unsupported active OpenPBR input {key!r}.")
+    coverage = value('thin_film_weight')
+    if not isinstance(coverage, dict) and not 0. <= coverage <= 1.:
+        raise MaterialXError("OpenPBR thin_film_weight must be in [0, 1].")
+    # MaterialX's covered and bare branches coincide at exactly zero film
+    # thickness. Only eliminate them when the graph folds to that scalar.
+    if coverage and value('thin_film_thickness') != 0.:
+        raise MaterialXError("Unsupported active OpenPBR input 'thin_film_weight'.")
+    if value('transmission_dispersion_scale'):
+        raise MaterialXError("Unsupported active OpenPBR input 'transmission_dispersion_scale'.")
     for key in ('geometry_tangent', 'geometry_coat_tangent'):
         if key in names:
             raise MaterialXError(f"Unsupported OpenPBR direction input {key!r}.")
