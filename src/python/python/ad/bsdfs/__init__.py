@@ -11,6 +11,7 @@ if mi.variant() is not None and not mi.variant().startswith('scalar'):
         'blender_glass',
         'blender_thin_glass',
         'openpbr',
+        'materialx_opaque_film',
         'refraction',
         'translucent',
     ]
