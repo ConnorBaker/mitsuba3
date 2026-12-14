@@ -510,6 +510,35 @@ SamplingIntegrator<Float, Spectrum>::render_sample(const Scene *scene,
                                         dr::prev_float(pos + 1.f)),
              adjusted_pos = dr::fmadd(sample_pos, scale, offset);
 
+    if (box_filter) {
+        // Normalization can cross a pixel boundary even when sample_pos did
+        // not. Preserve the original ray unless a sensor's multiply-back
+        // would recover a different crop-relative film pixel.
+        Vector2f crop_size, crop_offset;
+        if constexpr (dr::is_jit_v<Float>) {
+            auto lp = film->launch_params();
+            crop_size = Vector2f(lp.crop_size);
+            crop_offset = Vector2f(lp.crop_offset);
+        } else {
+            crop_size = Vector2f(film->crop_size());
+            crop_offset = Vector2f(film->crop_offset());
+        }
+        Vector2f pixel = pos - crop_offset,
+                 upper = pixel + 1.f,
+                 decoded = adjusted_pos * crop_size;
+        auto repair = (pixel >= 0.f) & (pixel < crop_size) &
+                      ((decoded < pixel) | (decoded >= upper));
+        // Allow an ULP for reciprocal scaling and one for the consumer's
+        // multiply-back. Guard the resulting address before using the ray.
+        Vector2f inside = dr::select(decoded < pixel,
+                                     dr::next_float(dr::next_float(pixel * scale)),
+                                     dr::prev_float(dr::prev_float(upper * scale))),
+                 inside_decoded = inside * crop_size;
+        inside = dr::select((inside_decoded >= pixel) & (inside_decoded < upper),
+                            inside, (pixel + .5f) * scale);
+        adjusted_pos = dr::select(repair, inside, adjusted_pos);
+    }
+
     Point2f aperture_sample(.5f);
     if (sensor->needs_aperture_sample())
         aperture_sample = sampler->next_2d(active);

@@ -1,6 +1,7 @@
 import pytest
 import drjit as dr
 import mitsuba as mi
+import numpy as np
 
 def test01_parse_fov(variant_scalar_rgb):
     # Focal length re-calculation tests:
@@ -88,3 +89,50 @@ def test03_trampoline(variants_vec_backends_once_rgb):
                        transform.matrix)
     assert dr.allclose(sensor.world_transform().matrix,
                        transform.matrix)
+
+
+@pytest.mark.parametrize("integrator", ["path", "prb"])
+@pytest.mark.parametrize("crop", [(1920, 1080, 0, 0), (511, 383, 3517, 2641)])
+def test_box_filter_preserves_sensor_pixel_address(variant_cuda_ad_rgb, integrator, crop):
+    width, height, offset_x, offset_y = crop
+
+    class PixelAddressSensor(mi.Sensor):
+        def sample_ray(self, time, sample1, sample2, sample3, active=True):
+            film = self.film()
+            pixel = dr.floor(sample2 * mi.ScalarVector2f(film.crop_size()))
+            pixel += mi.ScalarVector2f(film.crop_offset())
+            ray = mi.Ray3f(mi.Point3f(0), mi.Vector3f(0, 0, 1), time)
+            return ray, mi.Color3f(pixel.x + 1, pixel.y + 1, 1)
+
+        def sample_ray_differential(self, time, sample1, sample2, sample3, active=True):
+            ray, weight = self.sample_ray(time, sample1, sample2, sample3, active)
+            return mi.RayDifferential3f(ray), weight
+
+        def to_string(self):
+            return "PixelAddressSensor[]"
+
+    plugin = f"pixel_address_{integrator}_{width}"
+    mi.register_sensor(plugin, PixelAddressSensor)
+    scene = mi.load_dict({
+        "type": "scene",
+        "sensor": {
+            "type": plugin,
+            "film": {
+                "type": "hdrfilm",
+                "width": width + 2 * offset_x, "height": height + 2 * offset_y,
+                "crop_width": width, "crop_height": height,
+                "crop_offset_x": offset_x, "crop_offset_y": offset_y,
+                "pixel_format": "rgb", "rfilter": {"type": "box"},
+            },
+            "sampler": {"type": "independent", "sample_count": 1},
+        },
+        "integrator": {"type": integrator, "max_depth": 2},
+        "environment": {"type": "constant", "radiance": 1.0},
+    })
+    image = np.asarray(mi.render(scene, seed=251))
+    # Trace one ray per pixel so opposite routing errors cannot cancel.
+    expected_x = np.arange(width)[None, :] + offset_x + 1
+    expected_y = np.arange(height)[:, None] + offset_y + 1
+    assert (image[..., 0] == expected_x).all()
+    assert (image[..., 1] == expected_y).all()
+    assert (image[..., 2] == 1).all()

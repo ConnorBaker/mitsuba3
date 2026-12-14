@@ -327,9 +327,24 @@ class ADIntegrator(mi.CppADIntegrator):
                            _prev_float(pos_i_f + 1.0))
 
         # Re-scale the position to [0, 1]^2
-        scale = dr.rcp(mi.ScalarVector2f(film.crop_size()))
+        crop_size = mi.ScalarVector2f(film.crop_size())
+        scale = dr.rcp(crop_size)
         offset = -mi.ScalarVector2f(film.crop_offset()) * scale
         pos_adjusted = dr.fma(pos_f, scale, offset)
+
+        if rfilter.is_box_filter():
+            # Match SamplingIntegrator::render_sample. The normalized sample
+            # must still identify the pixel used by integer box splatting.
+            pixel = mi.Vector2f(pos - mi.Vector2i(film.crop_offset()))
+            upper = pixel + 1.0
+            decoded = pos_adjusted * crop_size
+            repair = (pixel >= 0.0) & (pixel < crop_size) & ((decoded < pixel) | (decoded >= upper))
+            inside = dr.select(decoded < pixel, -_prev_float(_prev_float(-(pixel * scale))),
+                               _prev_float(_prev_float(upper * scale)))
+            inside_decoded = inside * crop_size
+            inside = dr.select((inside_decoded >= pixel) & (inside_decoded < upper),
+                               inside, (pixel + .5) * scale)
+            pos_adjusted = dr.select(repair, inside, pos_adjusted)
 
         aperture_sample = mi.Vector2f(0.0)
         if sensor.needs_aperture_sample():
