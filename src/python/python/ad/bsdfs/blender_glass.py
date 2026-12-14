@@ -1,18 +1,61 @@
 """Two-sided Glass BSDF, with Blender's unscaled transmission convention."""
 
+from typing import NamedTuple
+
 import drjit as dr
 import mitsuba as mi
 
-from . import cycles_ggx
+from . import cycles_ggx, cycles_thin_film
 from .blender_reflection import BlenderReflection
 from .lobes import visible_transmission
+
+
+class FilmFresnel(NamedTuple):
+    reflection: mi.Spectrum
+    tint: mi.Spectrum
+    covered: mi.Bool
+    valid: mi.Bool
 
 
 class BlenderGlass(BlenderReflection):
     """The Glass and Glossy nodes use the same signed tangent axes in Cycles."""
 
+    supports_thin_film_ggx = True
+
     def __init__(self, props):
         super().__init__(props, metallic=False, glass=True)
+        self.film_table = None
+        if 'thin_film_thickness' in props:
+            if str(props.get('distribution', 'ggx')) != 'ggx' or self.has_anisotropy:
+                raise ValueError('Glass thin film requires isotropic single-scatter GGX.')
+            self.inputs['thin_film_thickness'] = props.get_unbounded_texture('thin_film_thickness')
+            self.inputs['thin_film_ior'] = props.get_unbounded_texture('thin_film_ior', 1.33)
+            self.film_table = cycles_thin_film.prepare(props)
+
+    def _film(self, si, cosine, eta, f, active):
+        if self.film_table is None:
+            return f, None
+        depth = self.inputs['thin_film_thickness'].eval_1(si, active)
+        film_ior = dr.maximum(self.inputs['thin_film_ior'].eval_1(si, active), 1.e-5)
+        film_ior *= dr.select(si.wi.z > 0., 1., eta)
+        f0 = dr.square((eta - 1.) / (eta + 1.))
+        rgb = cycles_thin_film.dielectric(cosine, eta, f0,
+                                         (depth, film_ior, self.film_table), f)
+        tint = dr.maximum(self.inputs['color'].eval(si, active), 0.)
+        covered = depth > cycles_thin_film.CUTOFF
+        tint_mean = dr.mean(tint)
+        has_energy = tint_mean > 0.
+        # Cycles chooses the event from the mean of the tinted coefficient.
+        reflected = dr.mean(tint * rgb) / dr.select(has_energy, tint_mean, 1.)
+        probability = dr.select(covered, dr.clip(reflected, 0., 1.), f)
+        return probability, FilmFresnel(rgb, tint, covered, has_energy | ~covered)
+
+    def _event_weight(self, si, roughness, eta, active, film, reflected, total, prob):
+        if film is None:
+            return self._tint(si, roughness, eta, active) * total
+        coefficient = dr.select(reflected, film.reflection, 1. - film.reflection)
+        weight = coefficient / dr.select(prob > 0., prob, 1.)
+        return film.tint * dr.select(film.covered, weight, total)
 
     def _eta(self, si, active):
         ior = dr.maximum(self.inputs['ior'].eval_1(si, active), 1e-5)
@@ -52,6 +95,7 @@ class BlenderGlass(BlenderReflection):
         eta = self._eta(si, active)
         cosine = dr.dot(wi, m)
         f, cos_t, _, inv_eta = mi.fresnel(cosine, eta)
+        f, film = self._film(si, cosine, eta, f, active)
         wr, wt, delta_t = self._selection(ctx, f, specular, eta)
         total = wr + wt
         reflected = sample1 * total < wr
@@ -63,6 +107,8 @@ class BlenderGlass(BlenderReflection):
         bs.wo = dr.mulsign(self._rotate(wo, -s, c), si.wi.z)
         live = active & (wi.z > 0.) & (cosine > 0.) & (event > 0.)
         live &= dr.select(reflected, wo.z > 0., wo.z < 0.) & (delta | (pdf > 0.))
+        if film is not None:
+            live &= film.valid
         geometric = dr.dot(si.n, si.to_world(bs.wo)) * si.wi.z
         live &= (dr.squared_norm(si.n) == 0.) | dr.select(reflected, geometric > 0., geometric < 0.)
         prob = event / dr.select(total > 0., total, 1.)
@@ -76,8 +122,8 @@ class BlenderGlass(BlenderReflection):
         bs.sampled_type = dr.select(reflected, refl_flag, trans_flag)
         bs.sampled_component = mi.UInt32(0)
         bs.sampled_roughness_squared = dr.select(delta, 0., rough2)
-        tint = self._tint(si, table_alpha2, eta, live)
-        weight = tint * total * dr.select(delta, 1., factor)
+        weight = self._event_weight(si, table_alpha2, eta, live, film, reflected, total, prob)
+        weight *= dr.select(delta, 1., factor)
         return bs, dr.select(live, weight, mi.Spectrum(0.))
 
     def _eval_glass(self, ctx, si, wo, active):
@@ -88,19 +134,25 @@ class BlenderGlass(BlenderReflection):
         reflected = wo.z > 0.
         h = wi + wo * dr.select(reflected, 1., eta)
         m = dr.mulsign(h * dr.rsqrt(dr.maximum(dr.squared_norm(h), 1e-30)), h.z)
-        f = mi.fresnel(dr.dot(wi, m), eta)[0]
+        cosine = dr.dot(wi, m)
+        f = mi.fresnel(cosine, eta)[0]
+        f, film = self._film(si, cosine, eta, f, active)
         wr, wt, delta_t = self._selection(ctx, f, specular, eta)
         pdf, factor = self._event_density(dist, wi, wo, m, eta, reflected)
         total = wr + wt
         event = dr.select(reflected, wr, wt)
         live = active & ~dr.select(reflected, specular, delta_t) & (event > 0.) & (pdf > 0.)
+        if film is not None:
+            live &= film.valid
         prob = event / dr.select(total > 0., total, 1.)
-        return dr.select(live, pdf * prob, 0.), factor * total, table_alpha2, eta, live
+        return (dr.select(live, pdf * prob, 0.), factor, table_alpha2,
+                eta, live, film, reflected, total, prob)
 
     def eval_pdf(self, ctx, si, wo, active=True):
-        pdf, factor, table_alpha2, eta, live = self._eval_glass(ctx, si, wo, active)
-        tint = self._tint(si, table_alpha2, eta, live)
-        return dr.select(live, tint * (pdf * factor), mi.Spectrum(0.)), pdf
+        pdf, factor, table_alpha2, eta, live, film, reflected, total, prob = (
+            self._eval_glass(ctx, si, wo, active))
+        weight = self._event_weight(si, table_alpha2, eta, live, film, reflected, total, prob)
+        return dr.select(live, weight * (pdf * factor), mi.Spectrum(0.)), pdf
 
     def pdf(self, ctx, si, wo, active=True):
         return self._eval_glass(ctx, si, wo, active)[0]
