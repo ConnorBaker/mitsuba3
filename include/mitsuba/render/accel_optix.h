@@ -38,7 +38,7 @@ struct OptixAccel {
     PreliminaryIntersection3f ray_intersect_preliminary(
         const Scene<Float, Spectrum> *scene, const Ray3f &ray, Mask coherent,
         bool reorder, UInt32 reorder_hint, uint32_t reorder_hint_bits,
-        Mask active, UInt32 ray_mask) const;
+        Mask active, UInt32 ray_mask, Float minimum_t = 0.f) const;
     ShadowTest<Mask> ray_test(const Scene<Float, Spectrum> *scene,
                               const Ray3f &ray, Mask coherent, Mask active,
                               UInt32 ray_mask,
@@ -63,7 +63,7 @@ private:
                uint32_t ray_flags, uint32_t n_fields,
                const OptixHitObjectField *fields, uint32_t *out,
                bool reorder = false, UInt32 reorder_hint = 0,
-               uint32_t reorder_hint_bits = 0) const;
+               uint32_t reorder_hint_bits = 0, Float minimum_t = 0.f) const;
 };
 
 NAMESPACE_END(mitsuba)

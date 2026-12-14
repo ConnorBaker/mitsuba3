@@ -7,6 +7,8 @@
 #include <mitsuba/render/scene.h>
 #include <mitsuba/render/integrator.h>
 
+#include <limits>
+
 #if defined(MI_ENABLE_EMBREE)
 #  include "scene_embree.inl"
 #else
@@ -753,7 +755,7 @@ Scene<Float, Spectrum>::ray_intersect_preliminary(const Ray3f &ray,
     struct State {
         Ray3f query;
         PreliminaryIntersection3f pi;
-        Float distance;
+        Float distance; // OptiX lower bound or distance to a shifted origin.
         Mask active;
         DRJIT_STRUCT(State, query, pi, distance, active)
     } st = { dr::detach(ray), dr::zeros<PreliminaryIntersection3f>(), 0.f, active };
@@ -763,8 +765,13 @@ Scene<Float, Spectrum>::ray_intersect_preliminary(const Ray3f &ray,
         [this, coarse, event, coherent, ray](State &s) {
             // Reordering inside the skip loop could separate lanes from
             // their ray state. Leave that optimization to the fast path.
-            s.pi = m_accel.ray_intersect_preliminary(
-                this, s.query, coherent, false, 0u, 0u, s.active, coarse);
+            if constexpr (dr::is_cuda_v<Float>)
+                s.pi = m_accel.ray_intersect_preliminary(
+                    this, s.query, coherent, false, 0u, 0u, s.active, coarse,
+                    s.distance);
+            else
+                s.pi = m_accel.ray_intersect_preliminary(
+                    this, s.query, coherent, false, 0u, 0u, s.active, coarse);
             s.active &= s.pi.is_valid();
             if (dr::none_or<false>(s.active))
                 return;
@@ -778,24 +785,36 @@ Scene<Float, Spectrum>::ray_intersect_preliminary(const Ray3f &ray,
             // glossy or diffuse ray. Null crossings do not change the bits.
             s.active &= (event & enabled) != event;
             Float t = s.pi.t;
-            s.pi.t += s.distance;
+            if constexpr (!dr::is_cuda_v<Float>)
+                s.pi.t += s.distance;
             if (dr::none_or<false>(s.active))
                 return;
 
-            // March past excluded geometry without spending path depth,
-            // changing the visibility class or evaluating a BSDF.
-            auto local = s.pi;
-            local.t = t;
-            auto si = compute_surface_interaction(s.query, local,
-                            +RayFlags::Minimal | +RayFlags::DetachShape, s.active);
-            dr::masked(s.pi.valid, s.active) = false;
-            dr::masked(s.pi.t, s.active) = dr::Infinity<Float>;
-            Normal3f n = dr::detach(si.n);
-            Float err = dr::detach(si.p_err), cos_n = dr::dot(n, s.query.d);
-            s.query.o = dr::fmadd(n, dr::mulsign(err, cos_n), dr::detach(si.p));
-            s.distance += dr::fmadd(err, dr::abs(cos_n), t);
-            s.query.maxt = dr::detach(ray.maxt) - s.distance;
-            s.active &= s.query.maxt > 0.f;
+            Mask excluded = s.active;
+            if constexpr (dr::is_cuda_v<Float>) {
+                // This is another traversal of the same ray. Moving the
+                // origin can change its line or skip nearby visible hits.
+                // OptiX reports t in float32 even for double variants.
+                using Single = dr::float32_array_t<Float>;
+                Float next(dr::maximum(dr::next_float(Single(t)),
+                                       std::numeric_limits<float>::min()));
+                s.active &= (next > s.distance) && (next <= s.query.maxt);
+                dr::masked(s.distance, s.active) = next;
+            } else {
+                auto local = s.pi;
+                local.t = t;
+                auto si = compute_surface_interaction(
+                    s.query, local, +RayFlags::Minimal | +RayFlags::DetachShape,
+                    s.active);
+                Normal3f n = dr::detach(si.n);
+                Float err = dr::detach(si.p_err), cos_n = dr::dot(n, s.query.d);
+                s.query.o = dr::fmadd(n, dr::mulsign(err, cos_n), dr::detach(si.p));
+                s.distance += dr::fmadd(err, dr::abs(cos_n), t);
+                s.query.maxt = dr::detach(ray.maxt) - s.distance;
+                s.active &= s.query.maxt > 0.f;
+            }
+            dr::masked(s.pi.valid, excluded) = false;
+            dr::masked(s.pi.t, excluded) = dr::Infinity<Float>;
         }, "Scene::ray_visibility()", -1);
     return st.pi;
 }

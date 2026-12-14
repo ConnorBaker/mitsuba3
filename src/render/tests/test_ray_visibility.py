@@ -221,3 +221,31 @@ def test08_filtered_shadow_respects_ray_length_and_nulls(variants_all_rgb):
         ray = mi.Ray3f([0, 0, 0], [0, 0, 1], limit, 0., [])
         dr.assert_allclose(s.ray_test_tr(ray, ray_mask=mask), expected)
         assert bool(dr.all(s.ray_test(ray, False, ray_mask=mask))) == (not expected)
+
+
+def test09_camera_exclusion_keeps_a_nearby_optix_hit(variant_cuda_ad_rgb):
+    """Continue on the original ray after passing an excluded camera hit."""
+    gap = 2. ** -18
+    target = 1. + gap
+    mask = int(mi.RayMask.Primary) | int(mi.RayMask.Camera)
+
+    def pane(z, **properties):
+        return dict(type='rectangle', to_world=mi.ScalarTransform4f().translate([0, 0, z]),
+                    **properties)
+
+    scene = mi.load_dict(dict(type='scene', hidden=pane(1., visible_camera=False),
+                              visible=pane(target), background=pane(2.)))
+    control = mi.load_dict(dict(type='scene', visible=pane(target), background=pane(2.)))
+
+    def find(scene, limit):
+        ray = mi.Ray3f([0, 0, 0], [0, 0, 1], limit, 0., [])
+        return scene.ray_intersect(ray, mi.RayFlags.Default, ray_mask=mask)
+
+    for limit in (target + gap, 3.):
+        expected = find(control, limit)
+        filtered = find(scene, limit)
+        assert bool(dr.all(expected.t == target))
+        assert bool(dr.all(filtered.t == expected.t))
+        assert bool(dr.all(filtered.p == expected.p))
+
+    assert not bool(dr.any(find(scene, 1. + gap / 2.).is_valid()))

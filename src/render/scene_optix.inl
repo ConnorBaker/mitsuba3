@@ -615,7 +615,7 @@ void OptixAccel<Float, Spectrum>::trace(
     const Ray3f &ray, Mask active, UInt32 ray_mask,
     uint32_t ray_flags_, uint32_t n_fields, const OptixHitObjectField *fields,
     uint32_t *out, bool reorder, UInt32 reorder_hint,
-    uint32_t reorder_hint_bits) const {
+    uint32_t reorder_hint_bits, Float minimum_t) const {
     MiOptixSceneState &s = *state;
 
     // Enforce backface culling, which is only enabled on EllipsoidsMesh
@@ -625,7 +625,7 @@ void OptixAccel<Float, Spectrum>::trace(
 
     using Single = dr::float32_array_t<Float>;
     dr::Array<Single, 3> ray_o(ray.o), ray_d(ray.d);
-    Single ray_mint(0.f), ray_maxt(ray.maxt), ray_time(ray.time);
+    Single ray_mint(minimum_t), ray_maxt(ray.maxt), ray_time(ray.time);
 
     // Be careful with 'ray.maxt' in double precision variants
     if constexpr (!std::is_same_v<Single, Float>)
@@ -652,7 +652,7 @@ typename OptixAccel<Float, Spectrum>::PreliminaryIntersection3f
 OptixAccel<Float, Spectrum>::ray_intersect_preliminary(
     const Scene<Float, Spectrum> *scene, const Ray3f &ray, Mask /*coherent*/,
     bool reorder, UInt32 reorder_hint, uint32_t reorder_hint_bits,
-    Mask active, UInt32 ray_mask) const {
+    Mask active, UInt32 ray_mask, Float minimum_t) const {
     using Single = dr::float32_array_t<Float>;
 
     bool has_instances = !scene->m_shapegroups.empty();
@@ -674,7 +674,7 @@ OptixAccel<Float, Spectrum>::ray_intersect_preliminary(
     trace(ray, active, ray_mask,
           OPTIX_RAY_FLAG_DISABLE_ANYHIT | OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT,
           has_instances ? 7 : 6, fields, hitobject_out, reorder, reorder_hint,
-          reorder_hint_bits);
+          reorder_hint_bits, minimum_t);
 
     Mask valid = UInt32::steal(hitobject_out[0]) != 0;
     active &= valid;
