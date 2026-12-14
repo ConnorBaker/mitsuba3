@@ -980,9 +980,15 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
         raise MaterialXError('geometry_thin_walled must be a constant boolean.')
     if subsurface and not thin and subsurface_model is None:
         raise MaterialXError("Active 'subsurface_weight' requires subsurface_model='van_de_hulst'.")
-    for key in ('thin_film_weight', 'transmission_dispersion_scale'):
-        if value(key):
-            raise MaterialXError(f"Unsupported active OpenPBR input {key!r}.")
+    coverage = value('thin_film_weight')
+    if not isinstance(coverage, dict) and not 0. <= coverage <= 1.:
+        raise MaterialXError("OpenPBR thin_film_weight must be in [0, 1].")
+    # MaterialX's covered and bare branches coincide at exactly zero film
+    # thickness. Only eliminate them when the graph folds to that scalar.
+    if coverage and value('thin_film_thickness') != 0.:
+        raise MaterialXError("Unsupported active OpenPBR input 'thin_film_weight'.")
+    if value('transmission_dispersion_scale'):
+        raise MaterialXError("Unsupported active OpenPBR input 'transmission_dispersion_scale'.")
     for key in ('geometry_tangent', 'geometry_coat_tangent'):
         if key in names:
             raise MaterialXError(f"Unsupported OpenPBR direction input {key!r}.")
