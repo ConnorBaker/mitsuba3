@@ -77,6 +77,7 @@ buildPythonPackage (finalAttrs: {
   patches = [
     ./drjit-core-xxhash-memcpy.patch
     ./drjit-import-error.patch
+    ./drjit-filtered-texture-grad.patch
   ];
 
   build-system = [

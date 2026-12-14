@@ -921,6 +921,9 @@ public:
             active = true;
 
         Point2f uv = m_transform * si.uv;
+        if (filtered())
+            return uv_grad(filtered_grad(si, uv, active));
+
         BilinearWeights bw = bilinear_weights(uv);
         const Point2f &w0 = bw.w0, &w1 = bw.w1;
 
@@ -962,12 +965,7 @@ public:
         // Partials w.r.t. the transformed coordinates
         Vector2f df_st = resolution() * df_xy;
 
-        // Partials w.r.t. u and v (include uv transform by transpose multiply)
-        const auto &tm = m_transform.matrix;
-        return Vector2f{ dr::fmadd(tm.entry(0, 0),  df_st.x(),
-                                   tm.entry(1, 0) * df_st.y()),
-                         dr::fmadd(tm.entry(0, 1),  df_st.x(),
-                                   tm.entry(1, 1) * df_st.y()) };
+        return uv_grad(df_st);
     }
 
     Color3f eval_3(const SurfaceInteraction3f &si,
@@ -1314,6 +1312,39 @@ protected:
 
             return srgb_model_eval<UnpolarizedSpectrum>(out, si.wavelengths);
         }
+    }
+
+    Vector2f uv_grad(const Vector2f &df_st) const {
+        const auto &tm = m_transform.matrix;
+        return Vector2f{ dr::fmadd(tm.entry(0, 0),  df_st.x(),
+                                   tm.entry(1, 0) * df_st.y()),
+                         dr::fmadd(tm.entry(0, 1),  df_st.x(),
+                                   tm.entry(1, 1) * df_st.y()) };
+    }
+
+    Vector2f filtered_grad(const SurfaceInteraction3f &si, const Point2f &uv,
+                           Mask active) const {
+        auto [ddx, ddy] = footprint(si);
+        size_t channels = m_texture.channel_count();
+        if (channels == 1) {
+            using Data1 = dr::Array<Float, 1>;
+            return m_texture.template eval_filtered_grad<Data1>(
+                uv, ddx, ddy, active).gradient.x();
+        }
+        if (channels == 2) {
+            auto [xy, g] = m_texture.template eval_filtered_grad<Vector2f>(
+                uv, ddx, ddy, active);
+            Vector2f n = dr::fmadd(xy, 2.f, -1.f);
+            Float z2 = 1.f - dr::squared_norm(n);
+            Mask positive = z2 > 0.f;
+            Float z = dr::sqrt(dr::select(positive, z2, 1.f));
+            // The encoded Z component is constant outside the valid disk.
+            Vector2f gz = dr::select(
+                positive, -dr::fmadd(n.x(), g.x(), n.y() * g.y()) / z, 0.f);
+            return luminance(Color<Vector2f, 3>(g.x(), g.y(), gz));
+        }
+        return luminance(m_texture.template eval_filtered_grad<Color3f>(
+            uv, ddx, ddy, active).gradient);
     }
 
     /**

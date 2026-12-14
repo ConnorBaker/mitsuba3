@@ -1,0 +1,638 @@
+From 17bb3b90346bc25e085e4baa6af158120720e510 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?J=C3=A9r=C3=A9my=20Riviere?= <jmriviere@google.com>
+Date: Mon, 19 Oct 2026 13:09:18 +0000
+Subject: [PATCH] Add ``Texture.eval_filtered_grad()``
+
+This commit adds a ``Texture.eval_filtered_grad()`` method that returns the
+value of ``eval_filtered()`` along with its derivative with respect to the
+query position, while holding the footprint ``ddx``/``ddy`` fixed. It is the
+filtered counterpart of ``eval_cubic_grad()``.
+
+Shading techniques such as bump mapping need this derivative as part of the
+primal computation. Mitsuba's ``bitmap`` texture, for example, currently
+computes it from the four base level texels of a lookup, which aliases on
+MIP-mapped textures and only propagates gradients to the base level.
+Reimplementing the filter outside of Dr.Jit would duplicate the footprint
+analysis and tap placement of ``tex_eval_filtered()``.
+
+The derivative is instead accumulated by the existing software implementation:
+``tex_eval()`` differentiates the multilinear weights of each tap,
+``TexMipSample::eval()`` blends the per-level gradients, and
+``tex_eval_filtered()`` sums them in the same symbolic loop as the value.
+Since texture units provide no derivatives, a lookup with a gradient always
+takes the software path. The result remains differentiable with respect to the
+texture data.
+
+Lookups without a gradient (``eval_filtered()`` and its derivatives) generate
+the same kernels as before.
+---
+ docs/textures.rst            | 11 +++++++
+ docs/type_ref.rst            | 12 ++++++++
+ include/drjit/extra.h        |  6 +++-
+ include/drjit/texture.h      | 48 +++++++++++++++++++++++++------
+ include/drjit/texture_impl.h | 55 +++++++++++++++++++++++++++++------
+ src/extra/texture.cpp        | 16 +++++++----
+ src/python/docstr.rst        |  9 ++++++
+ src/python/texture.h         | 40 ++++++++++++++++++++------
+ tests/test_texture.py        | 56 ++++++++++++++++++++++++++++++++++--
+ 9 files changed, 218 insertions(+), 35 deletions(-)
+
+diff --git a/docs/textures.rst b/docs/textures.rst
+index 3e5c7f38..01108427 100644
+--- a/docs/textures.rst
++++ b/docs/textures.rst
+@@ -123,6 +123,17 @@ Both methods are differentiable with respect to the query position and texture
+ data, which includes derivative propagation through the MIP pyramid
+ construction.
+ 
++Some applications, such as bump mapping, need the derivative of a filtered
++lookup with respect to the query position as part of the primal computation.
++:py:func:`.eval_filtered_grad() <drjit.auto.Texture2f.eval_filtered_grad>`
++returns it along with the value of :py:func:`.eval_filtered()
++<drjit.auto.Texture2f.eval_filtered>` while holding the pixel footprint fixed.
++This gradient remains differentiable with respect to the texture data.
++
++.. code-block:: python
++
++   value, grad = tex.eval_filtered_grad(pos, ddx, ddy)
++
+ .. _texture_laplacian:
+ 
+ Laplacian basis
+diff --git a/docs/type_ref.rst b/docs/type_ref.rst
+index 7045b9d4..9587c276 100644
+--- a/docs/type_ref.rst
++++ b/docs/type_ref.rst
+@@ -412,6 +412,7 @@ Textures
+    .. automethod:: eval
+    .. automethod:: eval_lod
+    .. automethod:: eval_filtered
++   .. automethod:: eval_filtered_grad
+    .. automethod:: eval_fetch
+    .. automethod:: eval_cubic
+    .. automethod:: eval_cubic_grad
+@@ -447,6 +448,7 @@ Textures
+    .. automethod:: eval
+    .. automethod:: eval_lod
+    .. automethod:: eval_filtered
++   .. automethod:: eval_filtered_grad
+    .. automethod:: eval_fetch
+    .. automethod:: eval_cubic
+    .. automethod:: eval_cubic_grad
+@@ -482,6 +484,7 @@ Textures
+    .. automethod:: eval
+    .. automethod:: eval_lod
+    .. automethod:: eval_filtered
++   .. automethod:: eval_filtered_grad
+    .. automethod:: eval_fetch
+    .. automethod:: eval_cubic
+    .. automethod:: eval_cubic_grad
+@@ -517,6 +520,7 @@ Textures
+    .. automethod:: eval
+    .. automethod:: eval_lod
+    .. automethod:: eval_filtered
++   .. automethod:: eval_filtered_grad
+    .. automethod:: eval_fetch
+    .. automethod:: eval_cubic
+    .. automethod:: eval_cubic_grad
+@@ -552,6 +556,7 @@ Textures
+    .. automethod:: eval
+    .. automethod:: eval_lod
+    .. automethod:: eval_filtered
++   .. automethod:: eval_filtered_grad
+    .. automethod:: eval_fetch
+    .. automethod:: eval_cubic
+    .. automethod:: eval_cubic_grad
+@@ -587,6 +592,7 @@ Textures
+    .. automethod:: eval
+    .. automethod:: eval_lod
+    .. automethod:: eval_filtered
++   .. automethod:: eval_filtered_grad
+    .. automethod:: eval_fetch
+    .. automethod:: eval_cubic
+    .. automethod:: eval_cubic_grad
+@@ -622,6 +628,7 @@ Textures
+    .. automethod:: eval
+    .. automethod:: eval_lod
+    .. automethod:: eval_filtered
++   .. automethod:: eval_filtered_grad
+    .. automethod:: eval_fetch
+    .. automethod:: eval_cubic
+    .. automethod:: eval_cubic_grad
+@@ -657,6 +664,7 @@ Textures
+    .. automethod:: eval
+    .. automethod:: eval_lod
+    .. automethod:: eval_filtered
++   .. automethod:: eval_filtered_grad
+    .. automethod:: eval_fetch
+    .. automethod:: eval_cubic
+    .. automethod:: eval_cubic_grad
+@@ -692,6 +700,7 @@ Textures
+    .. automethod:: eval
+    .. automethod:: eval_lod
+    .. automethod:: eval_filtered
++   .. automethod:: eval_filtered_grad
+    .. automethod:: eval_fetch
+    .. automethod:: eval_cubic
+    .. automethod:: eval_cubic_grad
+@@ -727,6 +736,7 @@ Textures
+    .. automethod:: eval
+    .. automethod:: eval_lod
+    .. automethod:: eval_filtered
++   .. automethod:: eval_filtered_grad
+    .. automethod:: eval_fetch
+    .. automethod:: eval_cubic
+    .. automethod:: eval_cubic_grad
+@@ -762,6 +772,7 @@ Textures
+    .. automethod:: eval
+    .. automethod:: eval_lod
+    .. automethod:: eval_filtered
++   .. automethod:: eval_filtered_grad
+    .. automethod:: eval_fetch
+    .. automethod:: eval_cubic
+    .. automethod:: eval_cubic_grad
+@@ -797,6 +808,7 @@ Textures
+    .. automethod:: eval
+    .. automethod:: eval_lod
+    .. automethod:: eval_filtered
++   .. automethod:: eval_filtered_grad
+    .. automethod:: eval_fetch
+    .. automethod:: eval_cubic
+    .. automethod:: eval_cubic_grad
+diff --git a/include/drjit/extra.h b/include/drjit/extra.h
+index d1d39a5f..b066426e 100644
+--- a/include/drjit/extra.h
++++ b/include/drjit/extra.h
+@@ -351,6 +351,10 @@ ad_tex_eval_lod(VarType query_type, uint32_t dimension, uint32_t channels_stored
+  *                   of the query coordinate. Like ``lod`` above, they are
+  *                   filtering metadata passed without an AD component.
+  * \param ddy        Same as ``ddx``, for the second screen dimension.
++ * \param out_grad   When non-null, receives ``channels_out * dim`` indices of
++ *                   the positional gradient (``out_grad[ch * dim + m]`` =
++ *                   d/dx_m) with ``ddx``/``ddy`` held fixed. The lookup then
++ *                   bypasses the texture units, which compute no derivatives.
+  */
+ extern DRJIT_EXTRA_EXPORT void
+ ad_tex_eval_filtered(VarType query_type, uint32_t dimension,
+@@ -361,7 +365,7 @@ ad_tex_eval_filtered(VarType query_type, uint32_t dimension,
+                      uint32_t max_aniso, const uint32_t *res,
+                      const uint32_t *idiv, const uint64_t *pos,
+                      const uint32_t *ddx, const uint32_t *ddy, uint32_t active,
+-                     uint64_t *out);
++                     uint64_t *out, uint64_t *out_grad);
+ 
+ /**
+  * \brief Fetch the ``2^dim`` corner texels of a linear lookup (no interpolation)
+diff --git a/include/drjit/texture.h b/include/drjit/texture.h
+index 76c0edf5..1357721d 100644
+--- a/include/drjit/texture.h
++++ b/include/drjit/texture.h
+@@ -846,19 +846,22 @@ public:
+      * On a texture without a MIP pyramid, the lookup degrades to a regular
+      * non-filtered \ref eval().
+      */
+-    template <typename Output>
++    template <typename Output,
++              typename Gradient = replace_value_t<Output, position_for<Output>>>
+     Output eval_filtered(const position_for<Output> &pos,
+                          const position_for<Output> &ddx,
+                          const position_for<Output> &ddy,
+-                         mask_for<Output> active = true) const {
+-        if (m_level_count <= 1)
++                         mask_for<Output> active = true,
++                         Gradient *out_grad = nullptr) const {
++        if (m_level_count <= 1 && !out_grad)
+             return eval<Output>(pos, active);
++        size_t n_grad = out_grad ? m_channels * Dimension : 0;
+ 
+         if constexpr (is_jit_v<Storage_>) {
+             using Value = value_t<Output>;
+ 
+             Output out = alloc_output<Output>();
+-            uint64_t *o = (uint64_t *) alloca(sizeof(uint64_t) * m_channels);
++            uint64_t *o = (uint64_t *) alloca(sizeof(uint64_t) * (m_channels + n_grad));
+ 
+             // ``ddx``/``ddy`` are detached filtering metadata, hence plain
+             // JIT indices suffice
+@@ -874,21 +877,28 @@ public:
+                 (int) m_use_accel, value_index(), combined_index(m_mip),
+                 m_mip_table.index(), m_level_count, (int) m_mip_filter, m_max_aniso,
+                 resolution_indices().data(), idiv_indices().data(),
+-                pos_indices(pos).data(), ddx_i, ddy_i, active.index(), o);
++                pos_indices(pos).data(), ddx_i, ddy_i, active.index(), o,
++                out_grad ? o + m_channels : nullptr);
+ 
+             for (size_t ch = 0; ch < m_channels; ++ch)
+                 out.set_entry(ch, steal_value<Value>(o[ch]));
++            for (size_t i = 0; i < n_grad; ++i)
++                out_grad->entry(i / Dimension).set_entry(
++                    i % Dimension, steal_value<Value>(o[m_channels + i]));
+             return out;
+         } else {
+             using Value = value_t<Output>;
+             Output out = alloc_output<Output>();
+-            Value *res_mem = (Value *) alloca(sizeof(Value) * m_channels);
+-            detail::tex_scratch<Value> res(res_mem, m_channels);
++            Value *res_mem = (Value *) alloca(sizeof(Value) * (m_channels + n_grad));
++            detail::tex_scratch<Value> res(res_mem, m_channels + n_grad);
+             detail::tex_eval_filtered(scalar_ops<Value>(active), pos.data(),
+                                       ddx.data(), ddy.data(), m_level_count,
+-                                      m_mip_filter, m_max_aniso, res.data());
++                                      m_mip_filter, m_max_aniso, res.data(),
++                                      out_grad ? res.data() + m_channels : nullptr);
+             for (size_t ch = 0; ch < m_channels; ++ch)
+                 out.set_entry(ch, res[ch]);
++            for (size_t i = 0; i < n_grad; ++i)
++                out_grad->entry(i / Dimension).set_entry(i % Dimension, res[m_channels + i]);
+             return out;
+         }
+     }
+@@ -1164,6 +1174,28 @@ public:
+         return { out_value, out_gradient, out_hessian };
+     }
+ 
++    /// Per-channel value and positional gradient returned by \ref eval_filtered_grad()
++    template <typename Output> using FilteredGrad = CubicGrad<Output>;
++
++    /**
++     * \brief Evaluate an anisotropically filtered lookup and its positional
++     * gradient
++     *
++     * Returns the value of \ref eval_filtered() and its derivative w.r.t. \c
++     * pos (holding \c ddx and \c ddy fixed), computed in software since
++     * texture units provide no derivatives. Differentiable w.r.t. the texture
++     * data.
++     */
++    template <typename Output>
++    FilteredGrad<Output> eval_filtered_grad(const position_for<Output> &pos,
++                                            const position_for<Output> &ddx,
++                                            const position_for<Output> &ddy,
++                                            mask_for<Output> active = true) const {
++        FilteredGrad<Output> out{ Output{}, alloc_output<decltype(out.gradient)>() };
++        out.value = eval_filtered<Output>(pos, ddx, ddy, active, &out.gradient);
++        return out;
++    }
++
+     /// Apply the configured texture wrapping mode to an integer position
+     template <typename T> T wrap(const T &pos) const {
+         using Int = value_t<T>;
+diff --git a/include/drjit/texture_impl.h b/include/drjit/texture_impl.h
+index e484f826..88c726f9 100644
+--- a/include/drjit/texture_impl.h
++++ b/include/drjit/texture_impl.h
+@@ -339,10 +339,14 @@ void tex_cubic_weights_hessian(const Ops &ops, const typename Ops::Float &alpha,
+ 
+ /// Nearest / (multi-)linear interpolation at the \c dim query coordinates.
+ /// ``scratch`` is scratch space for \c channels_out values (unused when nearest).
++/// When \c grad is non-null, it additionally receives the positional gradient,
++/// i.e. the derivative of ``out[ch]`` w.r.t. ``pos[k]`` in ``grad[ch*dim+k]``
++/// (zero when nearest).
+ template <typename Ops>
+ void tex_eval(const Ops &ops, const typename Ops::Float *pos,
+               typename Ops::Float *out,
+-              typename Ops::Float *scratch) {
++              typename Ops::Float *scratch,
++              typename Ops::Float *grad = nullptr) {
+     using Float = typename Ops::Float;
+     using Int   = typename Ops::Int;
+     uint32_t dim = ops.dim, channels_out = ops.channels_out;
+@@ -357,6 +361,10 @@ void tex_eval(const Ops &ops, const typename Ops::Float *pos,
+         pos_i[k] = floor2int<Int>(pos_f[k]);
+     }
+ 
++    if (grad)
++        for (uint32_t i = 0; i < channels_out * dim; ++i)
++            grad[i] = ops.lit(0.0);
++
+     if (nearest) {
+         Int coord[MaxDim];
+         for (uint32_t k = 0; k < dim; ++k)
+@@ -385,7 +393,23 @@ void tex_eval(const Ops &ops, const typename Ops::Float *pos,
+         ops.gather(tex_index(ops, coord), scratch);
+         for (uint32_t ch = 0; ch < channels_out; ++ch)
+             out[ch] = fmadd(scratch[ch], weight, out[ch]);
++
++        // Gradient weights: the factor ``w[m][bit]`` becomes its derivative
++        if (grad) {
++            for (uint32_t m = 0; m < dim; ++m) {
++                Float g = ops.lit(((corner >> m) & 1) ? 1.0 : -1.0);
++                for (uint32_t k = 0; k < dim; ++k)
++                    if (k != m)
++                        g = g * w[k][(corner >> k) & 1];
++                for (uint32_t ch = 0; ch < channels_out; ++ch)
++                    grad[ch * dim + m] = fmadd(scratch[ch], g, grad[ch * dim + m]);
++            }
++        }
+     }
++
++    if (grad)
++        for (uint32_t i = 0; i < channels_out * dim; ++i)
++            grad[i] = grad[i] * ops.res_f(i % dim);
+ }
+ 
+ /// MIP level binding state embedded in an ``Ops`` object as a field named
+@@ -486,13 +510,17 @@ template <typename Ops> struct TexMipSample {
+ 
+     /// Variant of \ref eval() with an explicit level blend weight
+     void eval(const typename Ops::Float *pos, const typename Ops::Float &frac_,
+-              typename Ops::Float *out, typename Ops::Float *scratch) const {
++              typename Ops::Float *out, typename Ops::Float *scratch,
++              typename Ops::Float *grad = nullptr) const {
+         uint32_t ch = o0.channels_out;
+-        tex_eval(o0, pos, out, scratch + ch);
++        tex_eval(o0, pos, out, scratch + ch, grad);
+         if (linear) {
+-            tex_eval(o1, pos, scratch, scratch + ch);
++            typename Ops::Float *grad1 = grad ? scratch + 2 * ch : nullptr;
++            tex_eval(o1, pos, scratch, scratch + ch, grad1);
+             for (uint32_t c = 0; c < ch; ++c)
+                 out[c] = fmadd(scratch[c] - out[c], frac_, out[c]);
++            for (uint32_t i = 0; grad && i < ch * o0.dim; ++i)
++                grad[i] = fmadd(grad1[i] - grad[i], frac_, grad[i]);
+         }
+     }
+ };
+@@ -524,18 +552,25 @@ void tex_eval_lod(const Ops &ops, const typename Ops::Float *pos,
+ /// The result averages ``N`` MIP-mapped taps distributed along the major
+ /// ellipse axis. The footprint, LOD, and tap count follow the reference
+ /// algorithm of the Direct3D 11.3 (section 7.18.11). ``max_aniso == 1``
+-/// collapses the scheme to an ordinary trilinear lookup.
++/// collapses the scheme to an ordinary trilinear lookup. When \c grad is
++/// non-null, it also receives the positional gradient (see \ref tex_eval()).
+ template <typename Ops>
+ void tex_eval_filtered(const Ops &ops, const typename Ops::Float *pos,
+                        const typename Ops::Float *ddx,
+                        const typename Ops::Float *ddy, uint32_t n_levels,
+                        MipFilter mip_filter, uint32_t max_aniso,
+-                       typename Ops::Float *out) {
++                       typename Ops::Float *out,
++                       typename Ops::Float *grad = nullptr) {
+     using Float = typename Ops::Float;
+     using Int   = typename Ops::Int;
+     using Mask  = typename Ops::Mask;
+ 
+-    uint32_t dim = ops.dim, ch = ops.channels_out;
++    uint32_t dim = ops.dim, ch = ops.channels_out * (grad ? dim + 1 : 1);
++    if (n_levels <= 1) {
++        Float *scratch_mem = (Float *) alloca(sizeof(Float) * ops.channels_out);
++        tex_scratch<Float> scratch(scratch_mem, ops.channels_out);
++        return tex_eval(ops, pos, out, scratch.data(), grad);
++    }
+ 
+     // Texel-scaled footprint axes and their Gram matrix. The footprint is the
+     // image of the unit circle under the matrix ``[dx dy]``.
+@@ -612,13 +647,15 @@ void tex_eval_filtered(const Ops &ops, const typename Ops::Float *pos,
+                 p[k] = fmadd(step_uv[k], t, pos_v[k]);
+ 
+             Float *tap = scratch + 2 * ch;
+-            sample.eval(p, frac, tap, scratch);
++            sample.eval(p, frac, tap, scratch,
++                        ch > ops.channels_out ? tap + ops.channels_out : nullptr);
+             for (uint32_t c = 0; c < ch; ++c)
+                 state[c] = state[c] + select(m, tap[c], ops.lit(0.0));
+         });
+ 
+     for (uint32_t c = 0; c < ch; ++c)
+-        out[c] = state[c] * inv_n;
++        (c < ops.channels_out ? out[c] : grad[c - ops.channels_out]) =
++            state[c] * inv_n;
+ }
+ 
+ /// Cubic B-spline interpolation by direct evaluation of the basis functions.
+diff --git a/src/extra/texture.cpp b/src/extra/texture.cpp
+index 20e4e1b1..ee6559e1 100644
+--- a/src/extra/texture.cpp
++++ b/src/extra/texture.cpp
+@@ -876,7 +876,7 @@ void ad_tex_eval_filtered(VarType query_type, uint32_t dim,
+                           const uint32_t *res_idx, const uint32_t *idiv_idx,
+                           const uint64_t *pos_idx, const uint32_t *ddx_idx,
+                           const uint32_t *ddy_idx, uint32_t active_idx,
+-                          uint64_t *out_idx) {
++                          uint64_t *out_idx, uint64_t *out_grad) {
+     Float pos[MaxDim], ddx[MaxDim], ddy[MaxDim];
+     JitOps ops = tex_setup(query_type, dim, channels_stored, channels_out,
+                            filter_mode, wrap_mode, srgb, value, res_idx,
+@@ -889,13 +889,15 @@ void ad_tex_eval_filtered(VarType query_type, uint32_t dim,
+         ddy[k] = Float::borrow(ddy_idx[k]);
+     }
+ 
+-    Float *result_mem  = (Float *) alloca(sizeof(Float) * channels_out);
++    uint32_t n_out = channels_out * (out_grad ? dim + 1 : 1);
++    Float *result_mem  = (Float *) alloca(sizeof(Float) * n_out);
+     Float *scratch_mem = (Float *) alloca(sizeof(Float) * channels_out);
+-    tex_scratch<Float> result(result_mem, channels_out),
++    tex_scratch<Float> result(result_mem, n_out),
+                        scratch(scratch_mem, channels_out);
++    Float *grad_out = out_grad ? result.data() + channels_out : nullptr;
+ 
+     if (n_levels > 1) {
+-        bool accel = handle != nullptr && use_accel,
++        bool accel = handle != nullptr && use_accel && !out_grad,
+              grad  = any_grad(value, pos_idx, dim) ||
+                      any_grad(mip_value, nullptr, 0);
+ 
+@@ -909,7 +911,7 @@ void ad_tex_eval_filtered(VarType query_type, uint32_t dim,
+             // hardware texture lookups are used.
+             dr::detail::tex_eval_filtered(ops, pos, ddx, ddy, n_levels,
+                                           (dr::MipFilter) mip_filter,
+-                                          max_aniso, result.data());
++                                          max_aniso, result.data(), grad_out);
+             if (accel) {
+                 tex_eval_grad_accel(handle, channels_stored, channels_out,
+                                     query_type, dim, pos, ddx, ddy, ops.active,
+@@ -919,11 +921,13 @@ void ad_tex_eval_filtered(VarType query_type, uint32_t dim,
+             }
+         }
+     } else {
+-        dr::detail::tex_eval(ops, pos, result.data(), scratch.data());
++        dr::detail::tex_eval(ops, pos, result.data(), scratch.data(), grad_out);
+     }
+ 
+     for (uint32_t ch = 0; ch < channels_out; ++ch)
+         out_idx[ch] = result[ch].release();
++    for (uint32_t i = 0; i < n_out - channels_out; ++i)
++        out_grad[i] = grad_out[i].release();
+ }
+ 
+ void ad_tex_fetch(VarType query_type, uint32_t dim, uint32_t channels_stored,
+diff --git a/src/python/docstr.rst b/src/python/docstr.rst
+index 9bc3d1a0..514391aa 100644
+--- a/src/python/docstr.rst
++++ b/src/python/docstr.rst
+@@ -7481,6 +7481,15 @@
+     On a texture without a MIP pyramid, the lookup degrades to a regular
+     non-filtered :py:func:`eval()`.
+ 
++.. topic:: Texture_eval_filtered_grad
++
++    Evaluate an anisotropically filtered lookup and its positional gradient
++
++    Returns the value of :py:func:`eval_filtered()` and its derivative w.r.t.
++    ``pos`` (holding ``ddx`` and ``ddy`` fixed), computed in software since
++    texture units provide no derivatives. Differentiable w.r.t. the texture
++    data.
++
+ .. topic:: Texture_mip_filter
+ 
+     Return the MIP level selection mode of filtered lookups
+diff --git a/src/python/texture.h b/src/python/texture.h
+index 3a343f09..073c128b 100644
+--- a/src/python/texture.h
++++ b/src/python/texture.h
+@@ -39,6 +39,14 @@
+                 "ddx: drjit.AnyArray, ddy: drjit.AnyArray, "                   \
+                 "active: drjit.AnyArray | bool = True) -> drjit.AnyArray"),    \
+         doc_Texture_eval_filtered)
++#define def_tex_eval_filtered_grad(T)                                          \
++    def("eval_filtered_grad", &tex_eval_filtered_grad<T, Dimension, Tex>,      \
++        "pos"_a, "ddx"_a, "ddy"_a, "active"_a = nb::none(),                    \
++        nb::sig("def eval_filtered_grad(self, pos: drjit.AnyArray, "           \
++                "ddx: drjit.AnyArray, ddy: drjit.AnyArray, "                   \
++                "active: drjit.AnyArray | bool = True) -> "                    \
++                "tuple[drjit.AnyArray, list[drjit.AnyArray]]"),                \
++        doc_Texture_eval_filtered_grad)
+ #define def_tex_write(T)                                                       \
+     def("write", &tex_write<T, Dimension, Tex>, "pos"_a, "value"_a,            \
+         "active"_a.sig("Bool(True)") = nb::none(), doc_Texture_write)
+@@ -78,6 +86,14 @@ static dr::mask_t<T> mask_or_true(const std::optional<dr::mask_t<T>> &active) {
+     return active.has_value() ? active.value() : dr::mask_t<T>(true);
+ }
+ 
++/// Pack a ``CubicGrad`` / ``FilteredGrad`` result into ``(value, [grad_0, ...])``
++template <typename Grad> static nb::object grad_to_tuple(const Grad &res) {
++    nb::list_builder gradient(res.gradient.size());
++    for (size_t ch = 0; ch < res.gradient.size(); ++ch)
++        gradient.put(res.gradient.entry(ch));
++    return nb::make_tuple(nb::cast(res.value), gradient.commit());
++}
++
+ template <typename T, size_t Dimension, typename Tex>
+ static nb::object tex_eval(const Tex &texture,
+                            const dr::Array<T, Dimension> &pos,
+@@ -108,6 +124,18 @@ static nb::object tex_eval_filtered(const Tex &texture,
+                                  pos, ddx, ddy, active)));
+ }
+ 
++template <typename T, size_t Dimension, typename Tex>
++static nb::object tex_eval_filtered_grad(const Tex &texture,
++                                         const dr::Array<T, Dimension> &pos,
++                                         const dr::Array<T, Dimension> &ddx,
++                                         const dr::Array<T, Dimension> &ddy,
++                                         const std::optional<dr::mask_t<T>> &active_) {
++    dr::mask_t<T> active = mask_or_true<T>(active_);
++    DR_TEX_DISPATCH(texture,
++                    grad_to_tuple(texture.template eval_filtered_grad<Output>(
++                        pos, ddx, ddy, active)));
++}
++
+ template <typename T, size_t Dimension, typename Tex>
+ static nb::object tex_eval_cubic(const Tex &texture,
+                                  const dr::Array<T, Dimension> &pos,
+@@ -148,15 +176,8 @@ static nb::object tex_eval_cubic_grad(const Tex &texture,
+                                       const dr::Array<T, Dimension> &pos,
+                                       const std::optional<dr::mask_t<T>> &active_) {
+     dr::mask_t<T> active = mask_or_true<T>(active_);
+-    size_t channels = texture.shape()[Dimension];
+-    auto build = [&](auto &&res) {
+-        nb::list_builder gradient(channels);
+-        for (size_t ch = 0; ch < channels; ++ch)
+-            gradient.put(res.gradient.entry(ch));
+-        return nb::make_tuple(nb::cast(res.value), gradient.commit());
+-    };
+     DR_TEX_DISPATCH(
+-        texture, build(texture.template eval_cubic_grad<Output>(pos, active)));
++        texture, grad_to_tuple(texture.template eval_cubic_grad<Output>(pos, active)));
+ }
+ 
+ template <typename T, size_t Dimension, typename Tex>
+@@ -319,6 +340,8 @@ void bind_texture(nb::module_ &m, const char *name) {
+         .def_tex_eval_lod(Float64)
+         .def_tex_eval_filtered(Float32)
+         .def_tex_eval_filtered(Float64)
++        .def_tex_eval_filtered_grad(Float32)
++        .def_tex_eval_filtered_grad(Float64)
+         .def_tex_write(Float32)
+         .def_tex_write(Float64)
+         .def_tex_eval_fetch(Float32)
+@@ -375,6 +398,7 @@ void bind_texture_all(nb::module_ &m) {
+ #undef def_tex_eval
+ #undef def_tex_eval_lod
+ #undef def_tex_eval_filtered
++#undef def_tex_eval_filtered_grad
+ #undef def_tex_write
+ #undef def_tex_eval_fetch
+ #undef def_tex_eval_cubic
+diff --git a/tests/test_texture.py b/tests/test_texture.py
+index 98106542..1775ea25 100644
+--- a/tests/test_texture.py
++++ b/tests/test_texture.py
+@@ -1612,9 +1612,17 @@ def test43_mip_scalar():
+     assert tex.mip_levels() == 3
+     assert dr.allclose(tex.eval_lod(Array2f(0.25, 0.25), 1.0)[0], l1[0])
+     assert dr.allclose(tex.eval_lod(Array2f(-0.75, 1.25), 1.0)[0], l1[0])
+-    got = tex.eval_filtered(Array2f(0.4, 0.45), Array2f(0.5, 0),
+-                            Array2f(0, 0.25))
+-    assert dr.all(dr.isfinite(got[0]))
++
++    # eval_filtered_grad() matches eval_filtered() and its finite differences
++    p, ddx, ddy = Array2f(0.4, 0.45), Array2f(0.5, 0), Array2f(0, 0.375)
++    eps = 1e-3
++    for cur in (tex, Texture2f(tex.tensor(), wrap_mode=dr.WrapMode.Repeat)):
++        value, grad = cur.eval_filtered_grad(p, ddx, ddy)
++        assert dr.allclose(value[0], cur.eval_filtered(p, ddx, ddy)[0])
++        for k, dp in enumerate((Array2f(eps, 0), Array2f(0, eps))):
++            fd = (cur.eval_filtered(p + dp, ddx, ddy)[0] -
++                  cur.eval_filtered(p - dp, ddx, ddy)[0]) / (2 * eps)
++            assert dr.allclose(grad[0][k], fd, atol=1e-3)
+ 
+ 
+ @pytest.test_arrays("is_diff, float32, shape=(*)")
+@@ -2388,3 +2396,45 @@ def test65_bc_errors(t):
+             tex.update_inplace()
+         with pytest.raises(RuntimeError, match='read-only'):
+             tex.write(mod.Array2u(0, 0), [mod.Float(0)] * 4)
++
++
++@pytest.test_arrays("is_diff, float32, shape=(*)")
++def test66_eval_filtered_grad(t):
++    # eval_filtered_grad() returns eval_filtered() and its derivative with
++    # respect to the query position, holding the footprint fixed. The lanes
++    # cover a base-level tap, a level blend, and four anisotropic taps.
++    mod = sys.modules[t.__module__]
++    TexType, TensorXf, Array2f = mod.Texture2f, mod.TensorXf, mod.Array2f
++
++    pos = Array2f(t(0.31, 0.05, 0.48), t(0.4, 0.93, 0.71))
++    ddx = Array2f(t(0.01, 0.09, 0.4), t(0, 0, 0.2))
++    ddy = Array2f(t(0, 0, -0.04), t(0.01, 0.09, 0.08))
++    tens = TensorXf(t(_test_grid(512, seed=6)), shape=(16, 16, 2))
++
++    for mip_filter in (dr.MipFilter.Nearest, dr.MipFilter.Disabled,
++                       dr.MipFilter.Linear):
++        args = dict(wrap_mode=dr.WrapMode.Repeat, mip_filter=mip_filter,
++                    max_aniso=4)
++        tex = TexType(tens, use_accel=False, **args)
++        value, grad = tex.eval_filtered_grad(pos, ddx, ddy)
++        assert dr.allclose(value, tex.eval_filtered(pos, ddx, ddy))
++        for k in range(2):
++            p = Array2f(pos)
++            dr.enable_grad(p)
++            ref = tex.eval_filtered(p, ddx, ddy)
++            dr.forward_from(p[k])
++            for ch in range(2):
++                assert dr.allclose(grad[ch][k], dr.grad(ref[ch]), atol=1e-4)
++
++        tex_hw = TexType(tens, use_accel=True, **args)
++        value_hw, grad_hw = tex_hw.eval_filtered_grad(pos, ddx, ddy)
++        assert dr.allclose(value_hw, value) and dr.allclose(grad_hw, grad)
++
++    # Adjoint test <J^T w, d> = <w, J d> for the derivative w.r.t. the texels
++    dr.enable_grad(tens)
++    _, grad = TexType(tens, use_accel=False, **args).eval_filtered_grad(pos, ddx, ddy)
++    dr.backward(dr.sum(grad[0].x - grad[1].y))
++    d = TensorXf(t(_test_grid(512, seed=7)), shape=(16, 16, 2))
++    _, grad_d = TexType(d, use_accel=False, **args).eval_filtered_grad(pos, ddx, ddy)
++    assert dr.allclose(dr.sum(dr.grad(tens).array * d.array),
++                       dr.sum(grad_d[0].x - grad_d[1].y))
+-- 
+2.56.0
+
