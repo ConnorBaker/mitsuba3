@@ -50,12 +50,10 @@ class BlenderGlass(BlenderReflection):
         probability = dr.select(covered, dr.clip(reflected, 0., 1.), f)
         return probability, FilmFresnel(rgb, tint, covered, has_energy | ~covered)
 
-    def _event_weight(self, si, roughness, eta, active, film, reflected, total, prob):
-        if film is None:
-            return self._tint(si, roughness, eta, active) * total
+    @staticmethod
+    def _covered_weight(film, reflected, prob):
         coefficient = dr.select(reflected, film.reflection, 1. - film.reflection)
-        weight = coefficient / dr.select(prob > 0., prob, 1.)
-        return film.tint * dr.select(film.covered, weight, total)
+        return film.tint * (coefficient / dr.select(prob > 0., prob, 1.))
 
     def _eta(self, si, active):
         ior = dr.maximum(self.inputs['ior'].eval_1(si, active), 1e-5)
@@ -122,7 +120,10 @@ class BlenderGlass(BlenderReflection):
         bs.sampled_type = dr.select(reflected, refl_flag, trans_flag)
         bs.sampled_component = mi.UInt32(0)
         bs.sampled_roughness_squared = dr.select(delta, 0., rough2)
-        weight = self._event_weight(si, table_alpha2, eta, live, film, reflected, total, prob)
+        tint = self._tint(si, table_alpha2, eta, live) if film is None else film.tint
+        weight = tint * total
+        if film is not None:
+            weight = dr.select(film.covered, self._covered_weight(film, reflected, prob), weight)
         weight *= dr.select(delta, 1., factor)
         return bs, dr.select(live, weight, mi.Spectrum(0.))
 
@@ -151,8 +152,12 @@ class BlenderGlass(BlenderReflection):
     def eval_pdf(self, ctx, si, wo, active=True):
         pdf, factor, table_alpha2, eta, live, film, reflected, total, prob = (
             self._eval_glass(ctx, si, wo, active))
-        weight = self._event_weight(si, table_alpha2, eta, live, film, reflected, total, prob)
-        return dr.select(live, weight * (pdf * factor), mi.Spectrum(0.)), pdf
+        tint = self._tint(si, table_alpha2, eta, live) if film is None else film.tint
+        value = tint * (pdf * (factor * total))
+        if film is not None:
+            covered = self._covered_weight(film, reflected, prob) * (pdf * factor)
+            value = dr.select(film.covered, covered, value)
+        return dr.select(live, value, mi.Spectrum(0.)), pdf
 
     def pdf(self, ctx, si, wo, active=True):
         return self._eval_glass(ctx, si, wo, active)[0]
