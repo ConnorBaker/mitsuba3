@@ -19,10 +19,10 @@ class MaterialXError(ValueError):
     """A MaterialX graph cannot be represented by the selected surface model."""
 
 
-# 1.39.5 upgraded the standard library from 1.1 to 1.1.1. Our F82 metal
-# tint already uses specular_color alone, as in the corrected definition.
-# Keep the list explicit so a future interface change remains visible.
-_OPENPBR_VERSIONS = ('1.1', '1.1.1')
+# MaterialX 1.39.6 keeps the 1.1.1 interface and rewrites the thin-wall
+# scattering mixture to use the same forward weight already used here.
+# Keep the supported definitions explicit.
+_OPENPBR_VERSIONS = ('1.1', '1.1.1', '1.1.2')
 
 
 @lru_cache(maxsize=1)
@@ -36,7 +36,8 @@ def _libraries():
                      mx.getDefaultDataSearchPath(), library)
     definition = library.getNodeDef("ND_open_pbr_surface_surfaceshader")
     if definition is None or definition.getVersionString() not in _OPENPBR_VERSIONS:
-        raise MaterialXError("MaterialX standard libraries with OpenPBR 1.1 or 1.1.1 are required.")
+        versions = ", ".join(_OPENPBR_VERSIONS)
+        raise MaterialXError(f"MaterialX standard libraries with OpenPBR {versions} are required.")
     return mx, library
 
 
