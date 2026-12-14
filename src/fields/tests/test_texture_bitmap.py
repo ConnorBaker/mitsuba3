@@ -737,9 +737,12 @@ def test16_filtered_eval_grad(variants_all_backends_once, filter_type, channels)
     values = rng.uniform(0.25, 0.75, (32, 32, channels)).astype(np.float32)
 
     transform = mi.ScalarTransform4f().rotate([0, 0, 1], 25).scale([1.4, 0.9, 1])
-    tex = mi.load_dict({'type': 'bitmap', 'raw': True, 'to_uv': transform,
-                        'wrap_mode': 'repeat', 'filter_type': filter_type,
-                        'bitmap': mi.Bitmap(values)})
+    bitmap = {'type': 'bitmap', 'raw': True, 'to_uv': transform,
+              'wrap_mode': 'repeat', 'filter_type': filter_type,
+              'bitmap': mi.Bitmap(values)}
+    # The hardware lookup quantizes interpolation weights.
+    tex = mi.load_dict({**bitmap, 'accel': False})
+    accelerated = mi.load_dict({**bitmap, 'accel': True})
 
     u, v, delta = 0.32, 0.44, 1e-4
     si = dr.zeros(mi.SurfaceInteraction3f)
@@ -758,6 +761,7 @@ def test16_filtered_eval_grad(variants_all_backends_once, filter_type, channels)
         grad = tex.eval_1_grad(si)
         assert dr.all(dr.abs(grad) > 1e-3)
         assert dr.allclose(grad, fd, rtol=1e-2, atol=1e-3)
+        dr.assert_allclose(accelerated.eval_1_grad(si), grad, atol=1e-6)
 
 
 def test17_filtered_eval_grad_ad(variants_all_ad_rgb):
