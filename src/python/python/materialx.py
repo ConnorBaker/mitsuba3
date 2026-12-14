@@ -158,6 +158,28 @@ def _translation_inputs(shader):
         port.setConnectedOutput(output)
 
 
+def _read_document(mx, path):
+    """Keep the actual source file on every imported MaterialX scope."""
+    options = mx.XmlReadOptions()
+    options.parentXIncludes = [str(path)]
+
+    def read_include(doc, filename, search, include_options):
+        resolved = Path(search.find(filename).asString()).resolve()
+        parents = include_options.parentXIncludes[:-1]
+        if str(resolved) in parents:
+            raise MaterialXError(f"MaterialX XInclude cycle at {resolved}.")
+        # MaterialX stores the first parent as the source URI and uses its
+        # directory for the next include. Put this file first and keep the
+        # canonical ancestors for cycle detection.
+        include_options.parentXIncludes = [str(resolved), *parents]
+        mx.readFromXmlFile(doc, str(resolved), search, include_options)
+
+    options.readXIncludeFunction = read_include
+    doc = mx.createDocument()
+    mx.readFromXmlFile(doc, str(path), mx.FileSearchPath(), options)
+    return doc
+
+
 def _shader(source, material, translate, *, geometry=None, look=None):
     mx, library = _libraries()
     if isinstance(source, mx.Document):
@@ -167,9 +189,15 @@ def _shader(source, material, translate, *, geometry=None, look=None):
     else:
         path = Path(source).resolve(strict=True)
         directory = path.parent
-        doc = mx.createDocument()
-        mx.readFromXmlFile(doc, str(path))
+        doc = _read_document(mx, path)
     doc.setDataLibrary(library)
+    # MaterialX copies file ports during shader translation and compound
+    # expansion. Preserve the source and prefix of the original spelling.
+    for element in doc.traverseTree():
+        if (isinstance(element, mx.ValueElement) and element.getType() == 'filename'
+                and element.hasValueString()):
+            element.setSourceUri(element.getActiveSourceUri())
+            element.setFilePrefix(element.getActiveFilePrefix())
     _validate(doc)
     selected = _material(mx, doc, material, geometry, look)
     for port in selected.getInputs():
@@ -390,8 +418,11 @@ def _emissive(name, value):
 
 
 class _Graph:
-    def __init__(self, directory, uv_origin, *, geometry=None, geom_infos=()):
+    def __init__(self, directory, uv_origin, *, source_uri='', includes_resolved=False,
+                 geometry=None, geom_infos=()):
         self.directory = directory
+        self.source_uri = source_uri
+        self.includes_resolved = includes_resolved
         if uv_origin not in ('lower_left', 'upper_left'):
             raise MaterialXError("uv_origin must be 'lower_left' or 'upper_left'.")
         self.uv_origin = uv_origin
@@ -556,7 +587,19 @@ class _Graph:
         filename = port.getResolvedValueString(resolver)
         if not filename or re.search(r'<[^<>]+>|\[[\w:]+\]', filename):
             raise MaterialXError(f"Unresolved MaterialX filename token in {filename!r}.")
-        return Path(filename)
+        path = Path(filename)
+        if path.is_absolute():
+            return path
+        source_uri = port.getActiveSourceUri()
+        directory = self.directory
+        if source_uri and source_uri != self.source_uri:
+            if not self.includes_resolved:
+                raise MaterialXError(
+                    f"Relative image {path} in an imported scope needs the root MaterialX file.")
+            directory = Path(source_uri).parent
+        if directory is None:
+            raise MaterialXError(f"Relative image {path} requires a source directory.")
+        return directory / path
 
     def image(self, node):
         if node.getType() not in ('color3', 'float', 'vector3'):
@@ -565,10 +608,6 @@ class _Graph:
         if file is None:
             raise MaterialXError(f"Image {node.getNamePath()} needs a single file.")
         path = self._filename(file)
-        if not path.is_absolute():
-            if self.directory is None:
-                raise MaterialXError(f"Relative image {path} requires a source directory.")
-            path = self.directory / path
         if not path.is_file():
             raise MaterialXError(f"Missing image {path}.")
         matrix = self._image_matrix(node)
@@ -896,7 +935,9 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     radiance per nit. Bulk surfaces emit outwards, thin sheets emit on
     both sides. Their presence scales
     emission by the same unit-interval opacity used by the BSDF. Relative
-    files resolve against the source document or the optional directory.
+    files resolve against the document that declared them. The optional
+    directory overrides the primary document's asset directory. Pass the
+    root file path for imported scopes with relative image references.
     For full-weight bulk subsurface scattering explicitly select
     ``subsurface_model='van_de_hulst'``. For either bulk interior
     set ``scene_units_per_meter`` and
@@ -917,11 +958,12 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
         raise MaterialXError('scene_units_per_meter must be finite and positive.')
     doc, shader, root = _shader(source, material, translate_standard_surface,
                                 geometry=geometry, look=look)
+    mx, _ = _libraries()
     infos = []
     if geometry is not None:
-        mx, _ = _libraries()
         infos = [i for i in doc.getGeomInfos() if _matches_geometry(mx, i, geometry)]
     graph = _Graph(Path(directory) if directory is not None else root, uv_origin,
+                   source_uri=doc.getSourceUri(), includes_resolved=not isinstance(source, mx.Document),
                    geometry=geometry, geom_infos=infos)
     names = {p.getName() for p in shader.getInputs()}
 
