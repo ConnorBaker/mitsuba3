@@ -1,0 +1,22 @@
+The materialx_opaque_film.py renderer prototype adapts MaterialX 1.39.6
+(OpenPBR Surface 1.1.2), copyright Contributors to the MaterialX Project,
+licensed under the Apache License, Version 2.0. The unmodified license
+text from the upstream source release is included in LICENSE-materialx.txt.
+
+Source tag and archive:
+https://github.com/AcademySoftwareFoundation/MaterialX/tree/v1.39.6
+
+Source files used for equations and constants:
+  libraries/pbrlib/genglsl/lib/mx_microfacet_specular.glsl
+  libraries/pbrlib/genglsl/lib/mx_microfacet_diffuse.glsl
+  libraries/pbrlib/genglsl/mx_dielectric_bsdf.glsl
+  libraries/pbrlib/genglsl/mx_add_bsdf.glsl
+  libraries/pbrlib/genglsl/mx_layer_bsdf.glsl
+  libraries/bxdf/open_pbr_surface.mtlx
+
+The prototype translates the direct dielectric/film and diffuse
+substrate formulas from GLSL to Python/Dr.Jit, restricts the supported
+parameters, and adds Mitsuba sampling, PDF and importance-mode behavior.
+The iridescence approximation follows Laurent Belcour and Pascal Barla,
+A Practical Extension to Microfacet Theory for the Modeling of Varying
+Iridescence (2017), as implemented in MaterialX.

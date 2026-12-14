@@ -113,7 +113,8 @@ install(TARGETS mitsuba_ext
 
 # *.npy: the GGX energy and sheen LTC tables shipped by mitsuba.python.ad.bsdfs
 file(GLOB_RECURSE MI_PYTHON_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
-     *.py *.npy LICENSE-voronoi.txt LICENSE-sheen.txt NOTICE-sheen.txt NOTICE-cycles-ggx.txt)
+     *.py *.npy LICENSE-voronoi.txt LICENSE-sheen.txt NOTICE-sheen.txt NOTICE-cycles-ggx.txt
+     LICENSE-materialx.txt NOTICE-materialx.txt)
 
 set(MI_COPY_FILES "")
 foreach(file ${MI_PYTHON_FILES})

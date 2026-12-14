@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: Contributors to the MaterialX Project
 # SPDX-License-Identifier: Apache-2.0
+# Upstream license and source attribution are in tables/NOTICE-materialx.txt.
 """Opt-in RGB direct-closure model for MaterialX 1.39.6 opaque dielectric film."""
 
 import math
