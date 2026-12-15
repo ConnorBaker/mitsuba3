@@ -344,7 +344,8 @@ def test10_eval_u8_spectral(variants_vec_backends_once_spectral):
     y = (1 / y_res) * 1 + (1 / (2 * y_res))
 
     si = dr.zeros(mi.SurfaceInteraction3f)
-    si.wavelengths = [450., 550., 600., 650.]
+    samples = [450., 550., 600., 650.]
+    si.wavelengths = [mi.Float(samples)] if mi.MI_WAVELENGTH_SAMPLES == 1 else samples
     si.uv = [x, y]
 
     assert dr.allclose(tex_ref.eval(si), tex_u8.eval(si), atol=2e-3)
@@ -509,7 +510,8 @@ def test15_forward_ad_spectral(variants_all_ad_spectral):
                              'raw': False})
 
     si = dr.zeros(mi.SurfaceInteraction3f)
-    si.wavelengths = type(si.wavelengths)(450., 550., 600., 650.)
+    samples = [450., 550., 600., 650.]
+    si.wavelengths = [mi.Float(samples)] if mi.MI_WAVELENGTH_SAMPLES == 1 else samples
     si.uv = mi.Point2f(0.5, 0.5)
 
     tex = make(0.5)
@@ -528,7 +530,7 @@ def test15_forward_ad_spectral(variants_all_ad_spectral):
 
     eps = 1e-3
     finite_diff = (np.array(make(0.5 + eps).eval(si)) -
-                   np.array(make(0.5 - eps).eval(si))).ravel() / (2 * eps)
+                   np.array(make(0.5 - eps).eval(si))) / (2 * eps)
 
     dr.assert_allclose(dr.grad(value), finite_diff, atol=1e-3)
 

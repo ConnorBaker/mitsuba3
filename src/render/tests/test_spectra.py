@@ -170,12 +170,11 @@ def test06_rgb2spec_fetch_eval_mean(variant_scalar_spectral):
 
 def test07_cie1931_srgb_roundtrip(variants_vec_spectral):
     n = 50
-    wavelengths = mi.UnpolarizedSpectrum(
-        dr.linspace(mi.Float, 100, 1000, n),
-        dr.linspace(mi.Float, 400, 500, n),
-        dr.linspace(mi.Float, 100, 500, n),
-        dr.linspace(mi.Float, 500, 1000, n)
-    )
+    samples = [dr.linspace(mi.Float, lo, hi, n) for lo, hi in
+               [(100, 1000), (400, 500), (100, 500), (500, 1000)]]
+    if mi.MI_WAVELENGTH_SAMPLES == 1:
+        samples = [dr.concat(samples)]
+    wavelengths = mi.UnpolarizedSpectrum(*samples)
 
     srgb = mi.spectrum_to_srgb(mi.UnpolarizedSpectrum(1.0), wavelengths)
     xyz = mi.spectrum_to_xyz(mi.UnpolarizedSpectrum(1.0), wavelengths)

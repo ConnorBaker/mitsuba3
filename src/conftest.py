@@ -98,7 +98,8 @@ all_possible_variants = ["scalar" + s for s in suffix_variants] + [
     a + b + c for a in ["llvm", "cuda", "metal"] for b in ["", "_ad"] for c in suffix_variants]
 
 # Create single variant fixtures for all possible variants
-for variant in all_possible_variants:
+# Also expose explicitly configured variants with custom suffixes.
+for variant in dict.fromkeys(all_possible_variants + list(mi.variants())):
     generate_fixture(variant)
 
 # Create variant groups using the filter helper
@@ -312,7 +313,7 @@ def pytest_collection_modifyitems(config, items):
     """
     import re
 
-    pattern = re.compile(r"\[((cuda|llvm|scalar)_[^,-\]]*)")
+    pattern = re.compile(r"\[((?:cuda|llvm|metal|scalar)_[A-Za-z0-9_]+)")
 
     variant_items = []
     for item in items:
