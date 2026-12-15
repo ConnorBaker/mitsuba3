@@ -1743,6 +1743,21 @@ class BlenderPrincipledBSDF(mi.BSDF):
         attr = self.fetch_attributes(si, active)
         return self._sample_impl(attr, ctx, si, sample1, sample2, active)
 
+    def eval_pdf_sample(self, ctx, si, wo, sample1, sample2, active=True):
+        cls = type(self)
+        if (cls.eval_pdf is not BlenderPrincipledBSDF.eval_pdf or
+                cls.sample is not BlenderPrincipledBSDF.sample):
+            value, pdf = self.eval_pdf(ctx, si, wo, active)
+            bs, weight = self.sample(ctx, si, sample1, sample2, active)
+            return value, pdf, bs, weight
+
+        attr = self.fetch_attributes(si, active)
+        # Direction-dependent lobe bookkeeping mutates the attribute container.
+        # Start eval and sample with independent containers over the same Fields.
+        value, pdf = self._eval_pdf_impl(dotdict(attr), ctx, si, wo, active)
+        bs, weight = self._sample_impl(attr, ctx, si, sample1, sample2, active)
+        return value, pdf, bs, weight
+
     def eval_null(self, si, active=True):
         # The shadow walk uses the same unscattered fraction as sample().
         if not self.has_alpha:
