@@ -118,16 +118,49 @@ def test_smooth_reflection_horizon(variant_cuda_ad_rgb, side, lobe):
     assert dr.all(color > 0.)
     dr.assert_allclose(shader.pdf(ctx, si, bs.wo), 0.)
 
-    # The disabled path retains the legacy smooth-frame convention.
-    legacy = mi.load_dict(obj)
+    # The disabled closure does not lift a below-horizon mirror direction.
     off = mi.load_dict(dict(obj, bump_map_correction=False))
-    for material in (legacy, off):
-        bs, _ = material.sample(ctx, si, .4, [.3, .8])
-        dr.assert_allclose(bs.wo, mi.reflect(si.wi))
     si.wi = side * mi.Vector3f(.8, 0., .6)
     bs, color = off.sample(ctx, si, .4, [.3, .8])
     dr.assert_allclose(bs.pdf, 0.)
     dr.assert_allclose(color, 0.)
+
+
+@pytest.mark.parametrize('lobe', ['blender_glossy', 'blender_metallic'])
+@pytest.mark.parametrize('roughness,distribution', [
+    (0., 'ggx'), (.23, 'ggx'), (.23, 'beckmann'), (.23, 'multi_ggx')])
+def test_disabled_grazing_incidence(variant_cuda_ad_rgb, lobe, roughness, distribution):
+    # Front and back hits behind the smooth normal, followed by two
+    # accepted hits. Check the mask per lane, including a same-side control.
+    si, ctx = _hit(1.), mi.BSDFContext()
+    si.n = mi.Normal3f(.8, 0., .6)
+    x = math.sqrt(1. - .2 ** 2)
+    si.wi = mi.Vector3f([x, -x, 0., 0.], 0., [-.2, .2, 1., -1.])
+    valid = mi.Bool([False, False, True, True])
+    params = {'type': lobe, 'roughness': roughness, 'distribution': distribution}
+    legacy = mi.load_dict(params)
+    off = mi.load_dict(dict(params, bump_map_correction=False))
+
+    ref, ref_weight = legacy.sample(ctx, si, .4, [.5, .5])
+    assert dr.all(ref.pdf > 0.)
+    assert dr.all(ref_weight > 0., axis=None)
+    if roughness == 0.:
+        dr.assert_allclose(ref.wo, mi.reflect(si.wi))
+    bs, weight = off.sample(ctx, si, .4, [.5, .5])
+    dr.assert_allclose(bs.pdf, dr.select(valid, ref.pdf, 0.))
+    dr.assert_allclose(weight, dr.select(valid, ref_weight, 0.))
+    dr.assert_allclose(dr.select(valid, bs.wo, 0.), dr.select(valid, ref.wo, 0.))
+
+    wo = mi.reflect(si.wi)
+    value, pdf = off.eval_pdf(ctx, si, wo)
+    ref_value, ref_pdf = legacy.eval_pdf(ctx, si, wo)
+    if roughness > 0.:
+        assert dr.all(ref_pdf > 0.)
+        assert dr.all(ref_value > 0., axis=None)
+    dr.assert_allclose(pdf, dr.select(valid, ref_pdf, 0.))
+    dr.assert_allclose(value, dr.select(valid, ref_value, 0.))
+    dr.assert_allclose(off.pdf(ctx, si, wo), pdf)
+    dr.assert_allclose(off.eval(ctx, si, wo), value)
 
 
 @pytest.mark.parametrize('distribution', ['ggx', 'beckmann', 'multi_ggx'])

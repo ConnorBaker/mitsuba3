@@ -35,6 +35,9 @@ class BlenderReflection(mi.BSDF):
             self._ggx_tables = cycles_ggx.prepare(glass=glass)
 
         self.has_anisotropy = is_active(props, 'anisotropy')
+        # Older scenes omit the property and use the smooth incident side.
+        self.geometric_incident = ('bump_map_correction' in props and
+                                   not glass and not self.has_anisotropy)
         self.bump_map_correction = bool(props.get('bump_map_correction', False))
         if self.bump_map_correction and (glass or self.has_anisotropy):
             raise ValueError('This reflection normal correction requires an isotropic non-transmitting lobe.')
@@ -104,10 +107,10 @@ class BlenderReflection(mi.BSDF):
     def _rotate(v, s, c):
         return mi.Vector3f(c * v.x + s * v.y, c * v.y - s * v.x, v.z)
 
-    def _reflection_frame(self, si):
+    @staticmethod
+    def _incident_side(si):
         # Cycles faces both smooth and geometric normals according to the
         # geometric incident side, including at grazing shading normals.
-        normal = mi.Vector3f(0., 0., 1.)
         geometric = si.to_local(mi.Vector3f(si.n))
         shape_type = (si.shape.shape_type()
                       if dr.is_jit_v(mi.Float) or si.shape is not None else 0)
@@ -115,6 +118,20 @@ class BlenderReflection(mi.BSDF):
         eligible = mesh_or_unbound & (dr.squared_norm(geometric) > 0.)
         geometric_side = dr.select(dr.dot(geometric, si.wi) < 0., -1., 1.)
         side = dr.select(eligible, geometric_side, dr.mulsign(mi.Float(1.), si.wi.z))
+        return side, eligible, geometric
+
+    def _uncorrected_wi(self, si, s, c, active):
+        if self.geometric_incident:
+            # Cycles faces Ng and N together before it tests the material
+            # flag. With correction disabled an incoming ray behind N has
+            # no lobe. Accepted rays already use the correct smooth side.
+            side, _, _ = self._incident_side(si)
+            active = active & (side * si.wi.z > 0.)
+        return self._rotate(dr.mulsign(si.wi, si.wi.z), s, c), active
+
+    def _reflection_frame(self, si):
+        normal = mi.Vector3f(0., 0., 1.)
+        side, eligible, geometric = self._incident_side(si)
         ng = dr.select(eligible, geometric, normal)
         corrected = cycles_layers.valid_reflection_normal(normal, ng, side * si.wi)
         return side, eligible, tangent_frame(corrected, mi.Vector3f(1., 0., 0.))
@@ -172,7 +189,7 @@ class BlenderReflection(mi.BSDF):
             side, use_geometric_side, frame = self._reflection_frame(si)
             wi = frame.to_local(side * si.wi)
         else:
-            wi = self._rotate(dr.mulsign(si.wi, si.wi.z), s, c)
+            wi, active = self._uncorrected_wi(si, s, c, active)
         m, _ = dist.sample(wi, sample2)
         m = dr.select(delta, mi.Vector3f(0, 0, 1), m)
         wo = mi.reflect(wi, m)
@@ -209,7 +226,7 @@ class BlenderReflection(mi.BSDF):
             # Its separate soft term does not apply to glossy closures.
             active = active & (original_cos * frame.n.z * wo.z >= 0.)
         else:
-            wi = self._rotate(dr.mulsign(si.wi, si.wi.z), s, c)
+            wi, active = self._uncorrected_wi(si, s, c, active)
             wo = self._rotate(dr.mulsign(mi.Vector3f(wo), si.wi.z), s, c)
         h = wi + wo
         m = h * dr.rsqrt(dr.maximum(dr.squared_norm(h), 1e-30))
