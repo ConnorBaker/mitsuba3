@@ -24,7 +24,7 @@ def _coefficients(variant):
 
 
 def prepare():
-    _coefficients(mi.variant())
+    return _coefficients(mi.variant())
 
 
 def lookup(cosine, roughness, *, openpbr=False):

@@ -20,14 +20,13 @@ def _table(name):
 
 
 def prepare(*, glass=False, schlick=False):
-    """Materialize tables before recording a symbolic render kernel."""
-    _table('E')
-    _table('Eavg')
+    """Return shared textures so frozen renders can traverse their storage."""
+    names = ['E', 'Eavg']
     if glass:
-        for name in ('glass_E', 'glass_Eavg', 'glass_inv_E', 'glass_inv_Eavg'):
-            _table(name)
+        names.extend(('glass_E', 'glass_Eavg', 'glass_inv_E', 'glass_inv_Eavg'))
     if schlick:
-        _table('gen_schlick_ior_s')
+        names.append('gen_schlick_ior_s')
+    return tuple(_table(name) for name in names)
 
 
 def _read(name, *indices):

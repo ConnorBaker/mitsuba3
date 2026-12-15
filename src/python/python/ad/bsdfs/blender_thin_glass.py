@@ -51,7 +51,7 @@ class BlenderThinGlass(mi.BSDF):
                         flags.DeltaTransmission | flags.GlossyReflection |
                         flags.GlossyTransmission | flags.Null)
         self.m_components = [self.m_flags]
-        cycles_ggx.prepare()
+        self._ggx_tables = cycles_ggx.prepare()
 
     def traverse(self, cb):
         f = mi.ParamFlags

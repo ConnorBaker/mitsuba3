@@ -28,7 +28,7 @@ class BlenderReflection(mi.BSDF):
         self.distribution = (mi.MicrofacetType.Beckmann if distribution == 'beckmann'
                              else mi.MicrofacetType.GGX)
         if self.multiscatter:
-            cycles_ggx.prepare(glass=glass)
+            self._ggx_tables = cycles_ggx.prepare(glass=glass)
 
         self.has_anisotropy = is_active(props, 'anisotropy')
         self.inputs = {}
