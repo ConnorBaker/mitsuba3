@@ -161,3 +161,46 @@ def test_box_filter_preserves_packed_pixel_address(
     assert (image[..., 0] == packed_x % width + 1).all()
     assert (image[..., 1] == y + np.arange(h)[:, None] + 1).all()
     assert (image[..., 2] == packed_x // width + 1).all()
+
+
+def test_frozen_packed_box_film(variant_cuda_ad_rgb):
+    sensor_desc = {
+        "type": "batch",
+        "film": {
+            "type": "hdrfilm", "width": 126, "height": 39,
+            "crop_offset_x": 12, "crop_width": 100,
+            "crop_offset_y": 7, "crop_height": 25,
+            "rfilter": {"type": "box"},
+        },
+        "sampler": {"type": "independent", "sample_count": 4},
+    }
+    for view in range(3):
+        sensor_desc[f"view_{view}"] = {
+            "type": "perspective",
+            "to_world": mi.ScalarAffineTransform4f().look_at(
+                origin=[view / 8, 0, -3], target=[0, 0, 0], up=[0, 1, 0]
+            ),
+        }
+    sensor = mi.load_dict(sensor_desc)
+    scene = mi.load_dict({
+        "type": "scene",
+        "integrator": {"type": "path", "max_depth": 2},
+        "sphere": {
+            "type": "sphere",
+            "bsdf": {"type": "diffuse", "reflectance": 0.5},
+        },
+        "environment": {"type": "constant", "radiance": 1.0},
+    })
+
+    def render(seed):
+        return mi.render(scene, sensor=sensor, seed=seed, spp=4)
+
+    replay = dr.freeze(render)
+    results = []
+    for seed in (101, 307, 401, 503):
+        seed = dr.opaque(mi.UInt32, seed)
+        frozen = np.array(replay(seed), copy=True)
+        np.testing.assert_array_equal(frozen, np.asarray(render(seed)))
+        results.append(frozen)
+    assert not np.array_equal(results[0], results[-1])
+    assert replay.n_recordings < len(results)
