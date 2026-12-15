@@ -35,3 +35,23 @@ def test03_bump_uses_full_pixel_radius(variants_vec_rgb):
         dr.assert_allclose(bump._radius(si), 8)
     si.footprint = mi.Matrix2f(0.)
     dr.assert_allclose(bump._radius(si), 2.5 / 256)
+
+def test04_bump_undoes_projection_on_a_slanted_surface(variants_vec_rgb):
+    from mitsuba.python.plugins.textures.bump import Bump
+
+    # The compact Cycles differential travels along the ray. The UV ellipse
+    # lengthens towards grazing incidence, even when the cone stays fixed.
+    bump = Bump(mi.Properties())
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.n = mi.Normal3f(0, 0, 1)
+    si.sh_frame = mi.Frame3f(mi.Normal3f(0, .6, .8))
+    si.t = 5
+    dx = mi.Float([0., .6, .8, .96])
+    ray = mi.Ray3f(mi.Point3f(0, 0, 0), mi.Vector3f(dx, 0, -dr.sqrt(1 - dx * dx)))
+    si.wi = si.to_local(-ray.d)
+    for scale in (1., .125):
+        ray.cone = mi.RayCone(.2, .03).scale(scale)
+        for u, v in [((1, 0, 0), (0, 1, 0)), ((2, .5, 0), (.5, -3, 0))]:
+            si.dp_du, si.dp_dv = mi.Vector3f(*u), mi.Vector3f(*v)
+            si.compute_footprint(ray)
+            dr.assert_allclose(bump._radius(si), .2 + 5 * .03, atol=1e-6)
