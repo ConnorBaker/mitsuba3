@@ -78,3 +78,15 @@ def test_specfilm_response_once(variants_all_spectral):
         b = channels[film.channels().index("srf_b")]
         assert dr.allclose(a, 300 * dr.mean(1 + (wl - 400) / 150, axis=0))
         assert dr.allclose(a + b, 1200)
+
+
+@pytest.mark.parametrize("mode", ["regular", "irregular", "specfilm"])
+def test_near_uniform_srf(variants_all_spectral, mode):
+    """An adjacent float32 endpoint must not collapse a band onto its edges."""
+    band = ramp("1,1.0000001192092896", mode == "irregular")
+    settings = ({"film": {"type": "specfilm", "srf_a": band}}
+                if mode == "specfilm" else {"srf": band})
+    sensor = mi.load_dict({"type": "perspective", **settings})
+    wl, weight = sensor.sample_wavelengths(dr.zeros(mi.SurfaceInteraction3f), .125)
+    assert dr.allclose(wl[0], 437.5, atol=2.e-4, rtol=0.)
+    assert dr.allclose(mi.unpolarized_spectrum(weight), 300., rtol=3.e-6)

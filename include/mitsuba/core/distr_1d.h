@@ -5,6 +5,7 @@
 #include <mitsuba/core/math.h>
 #include <drjit/dynamic.h>
 #include <drjit/traversable_base.h>
+#include <limits>
 
 NAMESPACE_BEGIN(mitsuba)
 
@@ -277,6 +278,89 @@ private:
                    m_valid)
 };
 
+namespace detail {
+
+/// Snapping to an exactly represented knot must preserve the local slope.
+template <typename Value>
+MI_INLINE Value snap_linear(Value raw, Value snapped) {
+    if constexpr (dr::is_diff_v<Value>)
+        return dr::replace_grad(snapped, raw);
+    else
+        return snapped;
+}
+
+/// A rounded reciprocal can move an exact regular knot into either
+/// adjacent bin. Keep the coordinate's derivative at represented knots.
+template <typename Value, typename Step, typename Bound>
+MI_INLINE Value linear_coordinate(Value x, Step step, Step inverse, Bound lo,
+                                  Bound hi, size_t last) {
+    Value u = (x - lo) * inverse,
+          k = dr::round(u);
+    Value snapped = dr::select(x == dr::fmadd(k, step, lo), k, u);
+    return snap_linear(u, dr::select(x == hi, dr::scalar_t<Value>(last), snapped));
+}
+
+/// Interpolate nonnegative ordinates without cancellation at a narrow
+/// tail. With flush-to-zero, each weighted product can be subnormal even
+/// when the sum is normal. An exact power-of-two shift protects the sum.
+template <typename Value>
+MI_INLINE Value linear_density(Value y0, Value y1, Value t) {
+    using Scalar = dr::scalar_t<Value>;
+    constexpr Scalar boost = Scalar(2) / std::numeric_limits<Scalar>::epsilon();
+    auto small = dr::maximum(y0, y1) < 1.f;
+    Value up = dr::select(small, Value(boost), 1.f),
+          down = dr::select(small, Value(Scalar(1) / boost), 1.f);
+    return dr::fmadd(1.f - t, up * y0, t * (up * y1)) * down;
+}
+
+/// A rounded bin width can put the upper endpoint an ulp outside the
+/// domain. At z=0, the fused multiply-add already returns lo exactly.
+template <typename Value, typename Step, typename Bound>
+MI_INLINE Value linear_position(Value z, Step step, Bound lo, Bound hi,
+                                size_t last = 1) {
+    Value x = dr::fmadd(z, step, lo);
+    return snap_linear(x, dr::select(z == dr::scalar_t<Value>(last), hi, x));
+}
+
+/// Invert mass = width * (y0*t + (y1-y0)*t^2/2) within one linear segment.
+template <typename Value>
+MI_INLINE Value invert_linear_segment(Value y0, Value y1, Value mass,
+                                      Value u, Value target, Value width) {
+    // Rationalize the small root to avoid subtracting nearly equal values.
+    // Rescale before squaring so changing the density units preserves the warp.
+    // Keep the reciprocal normal, including for a subnormal scalar PDF
+    // with a normal integral. The two scaled ordinates then stay below four.
+    using Scalar = dr::scalar_t<Value>;
+    constexpr Scalar tiny = std::numeric_limits<Scalar>::min();
+    Value peak = dr::maximum(y0, y1),
+          inv  = dr::rcp(dr::clip(peak, tiny, Scalar(1) / tiny)),
+          a    = y0 * inv,
+          b    = y1 * inv,
+          // Scale first so that mass / width cannot underflow prematurely.
+          m    = 2.f * ((mass * inv) / width),
+          den  = a + dr::safe_sqrt(dr::fmadd(m, b - a, dr::square(a)));
+    // y0 = mass = 0 at the start of a rising ramp.
+    Value r = m / dr::select(den > 0.f, den, 1.f),
+          t = dr::select(u == 1.f, 1.f, dr::clip(r, 0.f, 1.f));
+    if constexpr (dr::is_diff_v<Value>) {
+        if (dr::grad_enabled(y0, y1, mass)) {
+            // Implicit derivative of the CDF, including at an exact knot.
+            Value s = dr::detach(t),
+                  p = dr::detach(linear_density(y0, y1, s)),
+                  d = mass / width - s * dr::fmadd(1.f - .5f * s, y0, .5f * s * y1);
+            // At u=1 the inverse is independent of the density. Keep the
+            // one-sided sample derivative without subtracting large adjoints.
+            d = dr::select(u == 1.f, u * dr::detach(target / width), d);
+            Value g = d / dr::select(p > 0.f, p, 1.f);
+            auto valid = (p > 0.f) && (u >= 0.f) && (u <= 1.f);
+            t = dr::replace_grad(t, dr::select(valid, g, 0.f));
+        }
+    }
+    return t;
+}
+
+} // namespace detail
+
 /**
  * Continuous 1D probability distribution defined in terms of a regularly
  * sampled linear interpolant
@@ -371,17 +455,17 @@ public:
         MI_MASK_ARGUMENT(active);
 
         active &= x >= m_range.x() && x <= m_range.y();
-        x = (x - m_range.x()) * m_inv_interval_size;
+        x = detail::linear_coordinate(x, m_interval_size, m_inv_interval_size,
+                                      m_range.x(), m_range.y(), m_pdf.size() - 1);
 
         Index index = dr::clip(Index(x), 0u, uint32_t(m_pdf.size() - 2));
 
         Value y0 = dr::gather<Value>(m_pdf, index,      active),
               y1 = dr::gather<Value>(m_pdf, index + 1u, active);
 
-        Value w1 = x - Value(index),
-              w0 = 1.f - w1;
-
-        return dr::fmadd(w0, y0, w1 * y1);
+        Value u = x - Value(index),
+              t = detail::snap_linear(u, dr::clip(u, 0.f, 1.f));
+        return detail::linear_density(y0, y1, t);
     }
 
     /// Evaluate the normalized probability density function (PDF) at position ``x``
@@ -429,6 +513,7 @@ public:
     Value sample(Value sample, Mask active = true) const {
         MI_MASK_ARGUMENT(active);
 
+        Value u = sample;
         sample *= m_integral;
 
         Index index = dr::binary_search<Index>(
@@ -449,13 +534,12 @@ public:
               y1 = dr::gather<Value>(m_pdf, index + 1u, active),
               c0 = dr::gather<Value>(m_cdf, index - 1u, active && index > 0);
 
-        sample = (sample - c0) * m_inv_interval_size;
+        Value mass = sample - c0;
+        Value t = detail::invert_linear_segment(y0, y1, mass, u, sample,
+                                                Value(m_interval_size));
 
-        Value t_linear = (y0 - dr::safe_sqrt(dr::fmadd(y0, y0, 2.f * sample * (y1 - y0)))) * dr::rcp(y0 - y1),
-              t_const  = sample * dr::rcp(y0),
-              t        = dr::select(y0 == y1, t_const, t_linear);
-
-        return dr::fmadd(Value(index) + t, m_interval_size, m_range.x());
+        return detail::linear_position(Value(index) + t, m_interval_size,
+                                       m_range.x(), m_range.y(), m_pdf.size() - 1);
     }
 
     /**
@@ -474,6 +558,7 @@ public:
     std::pair<Value, Value> sample_pdf(Value sample, Mask active = true) const {
         MI_MASK_ARGUMENT(active);
 
+        Value u = sample;
         sample *= m_integral;
 
         Index index = dr::binary_search<Index>(
@@ -494,14 +579,13 @@ public:
               y1 = dr::gather<Value>(m_pdf, index + 1u, active),
               c0 = dr::gather<Value>(m_cdf, index - 1u, active && index > 0);
 
-        sample = (sample - c0) * m_inv_interval_size;
+        Value mass = sample - c0;
+        Value t = detail::invert_linear_segment(y0, y1, mass, u, sample,
+                                                Value(m_interval_size));
 
-        Value t_linear = (y0 - dr::safe_sqrt(dr::fmadd(y0, y0, 2.f * sample * (y1 - y0)))) * dr::rcp(y0 - y1),
-              t_const  = sample * dr::rcp(y0),
-              t        = dr::select(y0 == y1, t_const, t_linear);
-
-        return { dr::fmadd(Value(index) + t, m_interval_size, m_range.x()),
-                 dr::fmadd(t, y1 - y0, y0) * m_normalization };
+        return { detail::linear_position(Value(index) + t, m_interval_size,
+                                         m_range.x(), m_range.y(), m_pdf.size() - 1),
+                 detail::linear_density(y0, y1, t) * m_normalization };
     }
 
     /// Return the minimum resolution of the discretization
@@ -731,9 +815,10 @@ public:
               y0 = dr::gather<Value>(m_pdf,   index,      active),
               y1 = dr::gather<Value>(m_pdf,   index + 1u, active);
 
-        x = (x - x0) / (x1 - x0);
+        Value u = (x - x0) / (x1 - x0);
+        x = detail::snap_linear(u, dr::select(x == x1, 1.f, dr::clip(u, 0.f, 1.f)));
 
-        return dr::select(active, dr::fmadd(x, y1 - y0, y0), 0.f);
+        return dr::select(active, detail::linear_density(y0, y1, x), 0.f);
     }
 
     /// Evaluate the normalized probability density function (PDF) at position ``x``
@@ -789,6 +874,7 @@ public:
     Value sample(Value sample, Mask active = true) const {
         MI_MASK_ARGUMENT(active);
 
+        Value u = sample;
         sample *= m_integral;
 
         Index index = dr::binary_search<Index>(
@@ -812,13 +898,10 @@ public:
               c0 = dr::gather<Value>(m_cdf,   index - 1u, active && index > 0),
               w  = x1 - x0;
 
-        sample = (sample - c0) / w;
+        Value mass = sample - c0;
+        Value t = detail::invert_linear_segment(y0, y1, mass, u, sample, w);
 
-        Value t_linear = (y0 - dr::safe_sqrt(dr::square(y0) + 2.f * sample * (y1 - y0))) / (y0 - y1),
-              t_const  = sample / y0,
-              t        = dr::select(y0 == y1, t_const, t_linear);
-
-        return dr::fmadd(t, w, x0);
+        return detail::linear_position(t, w, x0, x1);
     }
 
     /**
@@ -837,6 +920,7 @@ public:
     std::pair<Value, Value> sample_pdf(Value sample, Mask active = true) const {
         MI_MASK_ARGUMENT(active);
 
+        Value u = sample;
         sample *= m_integral;
 
         Index index = dr::binary_search<Index>(
@@ -860,14 +944,11 @@ public:
               c0 = dr::gather<Value>(m_cdf,   index - 1u, active && index > 0),
               w  = x1 - x0;
 
-        sample = (sample - c0) / w;
+        Value mass = sample - c0;
+        Value t = detail::invert_linear_segment(y0, y1, mass, u, sample, w);
 
-        Value t_linear = (y0 - dr::safe_sqrt(dr::square(y0) + 2.f * sample * (y1 - y0))) / (y0 - y1),
-              t_const  = sample / y0,
-              t        = dr::select(y0 == y1, t_const, t_linear);
-
-        return { dr::fmadd(t, w, x0),
-                 dr::fmadd(t, y1 - y0, y0) * m_normalization };
+        return { detail::linear_position(t, w, x0, x1),
+                 detail::linear_density(y0, y1, t) * m_normalization };
     }
 
     /**
