@@ -99,3 +99,60 @@ def test_glossy_compensation_precedes_filter(variant_cuda_ad_rgb):
     value, pdf = shader.eval_pdf(ctx, si, si.wi)
     dr.assert_allclose(pdf, 1. / (4 * math.pi))
     dr.assert_allclose(value, pdf)
+
+@pytest.mark.parametrize('side', [-1., 1.])
+@pytest.mark.parametrize('lobe', ['blender_glossy', 'blender_metallic'])
+def test_smooth_reflection_horizon(variant_cuda_ad_rgb, side, lobe):
+    # Geometric and shading frames disagree on the incident side. Cycles
+    # faces both normals together and puts the reflection 0.01 above Ng.
+    si, ctx = _hit(-.2), mi.BSDFContext()
+    si.wi *= side
+    si.n = mi.Normal3f(.8, 0., .6)
+    obj = {'type': lobe, 'roughness': 0., 'distribution': 'ggx'}
+    shader = mi.load_dict(dict(obj, bump_map_correction=True))
+    bs, color = shader.sample(ctx, si, .4, [.3, .8])
+    expected = side * (.01 * mi.Vector3f(si.n)
+                       + math.sqrt(1 - .01 ** 2) * mi.Vector3f(-.6, 0., .8))
+    dr.assert_allclose(bs.wo, expected, atol=3e-6)
+    dr.assert_allclose(bs.pdf, 1.)
+    assert dr.all(color > 0.)
+    dr.assert_allclose(shader.pdf(ctx, si, bs.wo), 0.)
+
+    # The disabled path retains the legacy smooth-frame convention.
+    legacy = mi.load_dict(obj)
+    off = mi.load_dict(dict(obj, bump_map_correction=False))
+    for material in (legacy, off):
+        bs, _ = material.sample(ctx, si, .4, [.3, .8])
+        dr.assert_allclose(bs.wo, mi.reflect(si.wi))
+    si.wi = side * mi.Vector3f(.8, 0., .6)
+    bs, color = off.sample(ctx, si, .4, [.3, .8])
+    dr.assert_allclose(bs.pdf, 0.)
+    dr.assert_allclose(color, 0.)
+
+
+@pytest.mark.parametrize('distribution', ['ggx', 'beckmann', 'multi_ggx'])
+@pytest.mark.parametrize('side', [-1., 1.])
+def test_corrected_evaluation(variant_cuda_ad_rgb, distribution, side):
+    si, ctx = _hit(.6), mi.BSDFContext()
+    si.wi *= side
+    si.n = mi.Normal3f(.8, 0., .6)
+    props = {'type': 'blender_glossy', 'distribution': distribution,
+             'color': .7, 'roughness': .35}
+    material = mi.load_dict(dict(props, bump_map_correction=True))
+    wo = side * mi.Vector3f(-.6, 0., .8)
+    value, pdf = material.eval_pdf(ctx, si, wo)
+    assert dr.all(pdf > 0.)
+    dr.assert_allclose(material.pdf(ctx, si, wo), pdf)
+    # Reference frame from the geometric horizon and reflection bisector.
+    mirror = .01 * mi.Vector3f(si.n) + math.sqrt(1 - .01 ** 2) * (side * wo)
+    n = dr.normalize(side * si.wi + mirror)
+    frame = mi.Frame3f(mi.Normal3f(n))
+    ref = _hit(1.)
+    ref.wi = frame.to_local(side * si.wi)
+    expected, density = mi.load_dict(props).eval_pdf(ctx, ref, frame.to_local(side * wo))
+    dr.assert_allclose(value, expected, rtol=5e-5)
+    dr.assert_allclose(pdf, density, rtol=5e-5)
+    # A sample below the original smooth tangent cannot illuminate its rear.
+    below = side * dr.normalize(mi.Vector3f(1., 0., -.05))
+    dr.assert_allclose(material.pdf(ctx, si, below), 0.)
+    dr.assert_allclose(material.eval(ctx, si, below), 0.)

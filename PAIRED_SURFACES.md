@@ -132,6 +132,12 @@ and Refraction use separate `blender_*` closures. `blender_thin_glass`
 models an uncoated sheet with oblique absorption and internal reflections.
 Polished indirect crossings require the paired path integrator's ray masks.
 
+Set `bump_map_correction=True` on unwrapped isotropic `blender_glossy`
+and `blender_metallic` to use the Cycles specular horizon correction on
+smooth meshes. Both normals face the geometric incident side. Curves
+keep their original frames. Omitting the flag preserves legacy output.
+The option is unavailable on Glass and anisotropic reflection.
+
 For diffuse sheets, use `thin_subsurface` and `thin_subsurface_anisotropy`
 with `blender_principled`, or `geometry_thin_walled=True`, `subsurface_weight`,
 `subsurface_color` and `subsurface_scatter_anisotropy` with OpenPBR.

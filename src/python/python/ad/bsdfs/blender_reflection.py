@@ -10,12 +10,14 @@ controls have different meanings in Cycles, as do their Fresnel curves.
 import drjit as dr
 import mitsuba as mi
 
-from .common import is_active, spectral_color
-from . import cycles_ggx
+from .common import is_active, spectral_color, tangent_frame
+from . import cycles_ggx, cycles_layers
 from .lobes import fresnel_f82_average, fresnel_f82_tint, microfacet_shadow_masking
 
 
 class BlenderReflection(mi.BSDF):
+    supports_isotropic_bump_correction = True
+
     def __init__(self, props, *, metallic, glass=False):
         super().__init__(props)
         if mi.is_polarized or not (mi.is_rgb or mi.is_spectral):
@@ -33,6 +35,9 @@ class BlenderReflection(mi.BSDF):
             self._ggx_tables = cycles_ggx.prepare(glass=glass)
 
         self.has_anisotropy = is_active(props, 'anisotropy')
+        self.bump_map_correction = bool(props.get('bump_map_correction', False))
+        if self.bump_map_correction and (glass or self.has_anisotropy):
+            raise ValueError('This reflection normal correction requires an isotropic non-transmitting lobe.')
         self.inputs = {}
         defaults = {'roughness': .5, 'anisotropy': 0., 'rotation': 0.}
         if glass:
@@ -99,7 +104,22 @@ class BlenderReflection(mi.BSDF):
     def _rotate(v, s, c):
         return mi.Vector3f(c * v.x + s * v.y, c * v.y - s * v.x, v.z)
 
-    def _color(self, si, mu, roughness2, active):
+    def _reflection_frame(self, si):
+        # Cycles faces both smooth and geometric normals according to the
+        # geometric incident side, including at grazing shading normals.
+        normal = mi.Vector3f(0., 0., 1.)
+        geometric = si.to_local(mi.Vector3f(si.n))
+        shape_type = (si.shape.shape_type()
+                      if dr.is_jit_v(mi.Float) or si.shape is not None else 0)
+        mesh_or_unbound = (shape_type == 0) | ((shape_type & int(mi.ShapeType.Mesh)) != 0)
+        eligible = mesh_or_unbound & (dr.squared_norm(geometric) > 0.)
+        geometric_side = dr.select(dr.dot(geometric, si.wi) < 0., -1., 1.)
+        side = dr.select(eligible, geometric_side, dr.mulsign(mi.Float(1.), si.wi.z))
+        ng = dr.select(eligible, geometric, normal)
+        corrected = cycles_layers.valid_reflection_normal(normal, ng, side * si.wi)
+        return side, eligible, tangent_frame(corrected, mi.Vector3f(1., 0., 0.))
+
+    def _color(self, si, mu, wi_cos, roughness2, active):
         def read(name):
             field = self.inputs[name]
             if mi.is_spectral:
@@ -133,7 +153,7 @@ class BlenderReflection(mi.BSDF):
                 average = dr.clip(dr.lerp(f0, 1., 1. / 21.) - b / 126., 0., 1.)
         if self.multiscatter:
             r = dr.sqrt(dr.sqrt(roughness2))
-            scale, _ = cycles_ggx.reflection(r, dr.abs(si.wi.z), average)
+            scale, _ = cycles_ggx.reflection(r, wi_cos, average)
             color = color * scale
         return mi.Spectrum(color)
 
@@ -148,7 +168,11 @@ class BlenderReflection(mi.BSDF):
 
     def sample(self, ctx, si, sample1, sample2, active=True):
         dist, delta, s, c, rough2, table_alpha2 = self._axes(si, active)
-        wi = self._rotate(dr.mulsign(si.wi, si.wi.z), s, c)
+        if self.bump_map_correction:
+            side, use_geometric_side, frame = self._reflection_frame(si)
+            wi = frame.to_local(side * si.wi)
+        else:
+            wi = self._rotate(dr.mulsign(si.wi, si.wi.z), s, c)
         m, _ = dist.sample(wi, sample2)
         m = dr.select(delta, mi.Vector3f(0, 0, 1), m)
         wo = mi.reflect(wi, m)
@@ -156,8 +180,13 @@ class BlenderReflection(mi.BSDF):
         enabled = dr.select(delta, mi.Bool(ctx.is_enabled(+mi.BSDFFlags.DeltaReflection)),
                             mi.Bool(ctx.is_enabled(+mi.BSDFFlags.GlossyReflection)))
         bs = mi.BSDFSample3f()
-        bs.wo = dr.mulsign(self._rotate(wo, -s, c), si.wi.z)
-        geometric = dr.dot(si.n, si.to_world(bs.wo)) * si.wi.z
+        incident_side = si.wi.z
+        if self.bump_map_correction:
+            bs.wo = side * frame.to_world(wo)
+            incident_side = dr.select(use_geometric_side, side, incident_side)
+        else:
+            bs.wo = dr.mulsign(self._rotate(wo, -s, c), si.wi.z)
+        geometric = dr.dot(si.n, si.to_world(bs.wo)) * incident_side
         live = enabled & active & (wi.z > 0) & (delta | (pdf > 0))
         live &= (dr.squared_norm(si.n) == 0.) | (geometric > 0.)
         bs.pdf = dr.select(live, dr.select(delta, 1., pdf), 0.)
@@ -166,22 +195,31 @@ class BlenderReflection(mi.BSDF):
                                     mi.UInt32(+mi.BSDFFlags.GlossyReflection))
         bs.sampled_component = mi.UInt32(0)
         bs.sampled_roughness_squared = dr.select(delta, 0., rough2)
-        color = self._color(si, dr.dot(wi, m), table_alpha2, live)
+        color = self._color(si, dr.dot(wi, m), wi.z, table_alpha2, live)
         return bs, dr.select(live, color * dr.select(delta, 1., factor), mi.Spectrum(0.))
 
     def _eval(self, ctx, si, wo, active):
         dist, delta, s, c, _, table_alpha2 = self._axes(si, active)
-        wi = self._rotate(dr.mulsign(si.wi, si.wi.z), s, c)
-        wo = self._rotate(dr.mulsign(mi.Vector3f(wo), si.wi.z), s, c)
+        if self.bump_map_correction:
+            side, _, frame = self._reflection_frame(si)
+            wo = side * mi.Vector3f(wo)
+            original_cos = wo.z
+            wi, wo = frame.to_local(side * si.wi), frame.to_local(wo)
+            # Cycles bump_shadowing_term's eval-side hemisphere test.
+            # Its separate soft term does not apply to glossy closures.
+            active = active & (original_cos * frame.n.z * wo.z >= 0.)
+        else:
+            wi = self._rotate(dr.mulsign(si.wi, si.wi.z), s, c)
+            wo = self._rotate(dr.mulsign(mi.Vector3f(wo), si.wi.z), s, c)
         h = wi + wo
         m = h * dr.rsqrt(dr.maximum(dr.squared_norm(h), 1e-30))
         pdf, factor = self._density(dist, wi, wo, m)
-        live = ~delta & active & (pdf > 0.) & ctx.is_enabled(+mi.BSDFFlags.GlossyReflection)
-        return dr.select(live, pdf, 0.), factor, dr.dot(wi, m), table_alpha2, live
+        live = (delta == mi.Bool(False)) & active & (pdf > 0.) & ctx.is_enabled(+mi.BSDFFlags.GlossyReflection)
+        return dr.select(live, pdf, 0.), factor, dr.dot(wi, m), wi.z, table_alpha2, live
 
     def eval_pdf(self, ctx, si, wo, active=True):
-        pdf, factor, mu, rough2, live = self._eval(ctx, si, wo, active)
-        color = self._color(si, mu, rough2, live)
+        pdf, factor, mu, wi_cos, rough2, live = self._eval(ctx, si, wo, active)
+        color = self._color(si, mu, wi_cos, rough2, live)
         return dr.select(live, color * (pdf * factor), mi.Spectrum(0.)), pdf
 
     def eval(self, ctx, si, wo, active=True):
