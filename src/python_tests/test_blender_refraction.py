@@ -96,3 +96,24 @@ def test_legacy_alpha_and_radiance_scale(variant_cuda_ad_rgb):
     value, pdf = shader.eval_pdf(ctx, si, -si.wi)
     dr.assert_allclose(pdf, 9 / (math.pi * .25 ** 2))
     dr.assert_allclose(value / pdf, mi.Color3f(.25, .5, .75) / 1.5 ** 2)
+
+
+@pytest.mark.parametrize('distribution', ['ggx', 'beckmann'])
+@pytest.mark.parametrize('roughness', [0., .4])
+def test_spectral_transmission(variant_cuda_ad_spectral, distribution, roughness):
+    si, ctx = _point([0., 0., 1.]), mi.BSDFContext()
+    si.wavelengths = mi.Spectrum(400., 500., 600., 700.)
+    iface = mi.load_dict({
+        'type': 'blender_refraction', 'distribution': distribution, 'roughness': roughness,
+        'color': {'type': 'regular', 'wavelength_min': 400., 'wavelength_max': 700.,
+                  'values': '.3,.7,.2,.9'},
+    })
+    sample, weight = iface.sample(ctx, si, .42, [.3, .4])
+    assert dr.all((sample.pdf > 0.) & (sample.wo.z < 0.))
+    if roughness == 0.:
+        assert dr.all(sample.is_delta())
+        dr.assert_allclose(weight, [.3, .7, .2, .9], atol=1.e-5)
+    else:
+        val, pdf = iface.eval_pdf(ctx, si, sample.wo)
+        dr.assert_allclose(val, weight * sample.pdf, rtol=1.e-4)
+        dr.assert_allclose(pdf, sample.pdf, rtol=1.e-4)

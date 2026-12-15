@@ -95,3 +95,27 @@ def test_glass_compensation(variant_cuda_ad_rgb, side):
     assert dr.all((bs.pdf == 0.) | ((bs.wo.z * side > 0.)
                   == mi.has_flag(bs.sampled_type, mi.BSDFFlags.GlossyReflection)))
     dr.assert_allclose(dr.mean(weight[0]), 1., atol=.015)
+
+
+@pytest.mark.parametrize("node", ["blender_glossy", "blender_glass"])
+@pytest.mark.parametrize("distribution", ["ggx", "beckmann", "multi_ggx"])
+@pytest.mark.parametrize("roughness", [0., .4])
+def test_unpolarized_spectral_tint(variant_cuda_ad_spectral, node, distribution, roughness):
+    """Use a non-RGB response at all four sampled wavelengths."""
+    si, ctx = _hit(1.), mi.BSDFContext()
+    si.wavelengths = mi.Spectrum(400., 500., 600., 700.)
+    bsdf = mi.load_dict({
+        "type": node, "distribution": distribution, "roughness": roughness,
+        "color": {"type": "regular", "wavelength_min": 400., "wavelength_max": 700.,
+                  "values": ".3,.7,.2,.9"},
+    })
+    sample, value = bsdf.sample(ctx, si, .02, [.31, .27])
+    assert dr.all(sample.pdf > 0)
+    assert dr.all(dr.isfinite(value), axis=None)
+    if roughness == 0.:
+        assert dr.all(sample.is_delta())
+        dr.assert_allclose(value, [.3, .7, .2, .9], atol=1.e-5)
+    else:
+        ev, pdf = bsdf.eval_pdf(ctx, si, sample.wo)
+        dr.assert_allclose(ev, value * sample.pdf, rtol=5.e-5)
+        dr.assert_allclose(pdf, sample.pdf, rtol=5.e-5)

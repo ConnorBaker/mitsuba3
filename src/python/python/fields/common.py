@@ -3,6 +3,13 @@ from __future__ import annotations # Delayed parsing of type annotations
 import drjit as dr
 
 
+def _rgb_reflectance(mi, rgb, wavelengths):
+    """Evaluate linear sRGB without clipping the ratios of bright channels."""
+    rgb = dr.maximum(rgb, 0.)
+    scale = dr.maximum(dr.max(rgb), 1.)
+    return scale * mi.srgb_model_eval(mi.srgb_model_fetch(rgb / scale), wavelengths)
+
+
 def _is_jit_variant(mi) -> bool:
     return mi.variant() is not None and dr.is_jit_v(mi.Float)
 

@@ -66,8 +66,14 @@ class LayerWeight(TextureBase):
         b = dr.select(b < 0.5, 2.0 * b, 0.5 / dr.maximum(1.0 - b, 1e-5))
         return 1.0 - dr.select(blend == 0.5, f, dr.power(f, b))
 
+    def out_type(self):
+        return mi.FieldValueType.Float
+
+    def out_dim(self):
+        return 1
+
     def eval_color3(self, si, active=True):
-        return mi.UnpolarizedSpectrum(self._eval_f(si, active))
+        return self.eval_3(si, active)
 
     def eval_1(self, si, active=True):
         return self._eval_f(si, active)

@@ -7,6 +7,7 @@ import mitsuba as mi
 
 from . import cycles_ggx, cycles_thin_film
 from .blender_reflection import BlenderReflection
+from .common import spectral_color
 from .lobes import visible_transmission
 
 
@@ -26,6 +27,8 @@ class BlenderGlass(BlenderReflection):
         super().__init__(props, metallic=False, glass=True)
         self.film_table = None
         if 'thin_film_thickness' in props:
+            if mi.is_spectral:
+                raise ValueError('Glass thin film uses the Cycles RGB interference table.')
             if str(props.get('distribution', 'ggx')) != 'ggx' or self.has_anisotropy:
                 raise ValueError('Glass thin film requires isotropic single-scatter GGX.')
             self.inputs['thin_film_thickness'] = props.get_unbounded_texture('thin_film_thickness')
@@ -74,7 +77,7 @@ class BlenderGlass(BlenderReflection):
         return wr, wt, delta_t
 
     def _tint(self, si, table_alpha2, eta, active):
-        color = dr.maximum(self.inputs['color'].eval(si, active), 0.)
+        color = dr.maximum(spectral_color(self.inputs['color'], si, active), 0.)
         if self.multiscatter:
             rough = dr.sqrt(dr.sqrt(table_alpha2))
             color *= cycles_ggx.transmission(rough, dr.abs(si.wi.z), eta, color)
