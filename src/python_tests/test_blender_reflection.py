@@ -99,3 +99,93 @@ def test_glossy_compensation_precedes_filter(variant_cuda_ad_rgb):
     value, pdf = shader.eval_pdf(ctx, si, si.wi)
     dr.assert_allclose(pdf, 1. / (4 * math.pi))
     dr.assert_allclose(value, pdf)
+
+@pytest.mark.parametrize('side', [-1., 1.])
+@pytest.mark.parametrize('lobe', ['blender_glossy', 'blender_metallic'])
+def test_smooth_reflection_horizon(variant_cuda_ad_rgb, side, lobe):
+    # Geometric and shading frames disagree on the incident side. Cycles
+    # faces both normals together and puts the reflection 0.01 above Ng.
+    si, ctx = _hit(-.2), mi.BSDFContext()
+    si.wi *= side
+    si.n = mi.Normal3f(.8, 0., .6)
+    obj = {'type': lobe, 'roughness': 0., 'distribution': 'ggx'}
+    shader = mi.load_dict(dict(obj, bump_map_correction=True))
+    bs, color = shader.sample(ctx, si, .4, [.3, .8])
+    expected = side * (.01 * mi.Vector3f(si.n)
+                       + math.sqrt(1 - .01 ** 2) * mi.Vector3f(-.6, 0., .8))
+    dr.assert_allclose(bs.wo, expected, atol=3e-6)
+    dr.assert_allclose(bs.pdf, 1.)
+    assert dr.all(color > 0.)
+    dr.assert_allclose(shader.pdf(ctx, si, bs.wo), 0.)
+
+    # The disabled closure does not lift a below-horizon mirror direction.
+    off = mi.load_dict(dict(obj, bump_map_correction=False))
+    si.wi = side * mi.Vector3f(.8, 0., .6)
+    bs, color = off.sample(ctx, si, .4, [.3, .8])
+    dr.assert_allclose(bs.pdf, 0.)
+    dr.assert_allclose(color, 0.)
+
+
+@pytest.mark.parametrize('lobe', ['blender_glossy', 'blender_metallic'])
+@pytest.mark.parametrize('roughness,distribution', [
+    (0., 'ggx'), (.23, 'ggx'), (.23, 'beckmann'), (.23, 'multi_ggx')])
+def test_disabled_grazing_incidence(variant_cuda_ad_rgb, lobe, roughness, distribution):
+    # Front and back hits behind the smooth normal, followed by two
+    # accepted hits. Check the mask per lane, including a same-side control.
+    si, ctx = _hit(1.), mi.BSDFContext()
+    si.n = mi.Normal3f(.8, 0., .6)
+    x = math.sqrt(1. - .2 ** 2)
+    si.wi = mi.Vector3f([x, -x, 0., 0.], 0., [-.2, .2, 1., -1.])
+    valid = mi.Bool([False, False, True, True])
+    params = {'type': lobe, 'roughness': roughness, 'distribution': distribution}
+    legacy = mi.load_dict(params)
+    off = mi.load_dict(dict(params, bump_map_correction=False))
+
+    ref, ref_weight = legacy.sample(ctx, si, .4, [.5, .5])
+    assert dr.all(ref.pdf > 0.)
+    assert dr.all(ref_weight > 0., axis=None)
+    if roughness == 0.:
+        dr.assert_allclose(ref.wo, mi.reflect(si.wi))
+    bs, weight = off.sample(ctx, si, .4, [.5, .5])
+    dr.assert_allclose(bs.pdf, dr.select(valid, ref.pdf, 0.))
+    dr.assert_allclose(weight, dr.select(valid, ref_weight, 0.))
+    dr.assert_allclose(dr.select(valid, bs.wo, 0.), dr.select(valid, ref.wo, 0.))
+
+    wo = mi.reflect(si.wi)
+    value, pdf = off.eval_pdf(ctx, si, wo)
+    ref_value, ref_pdf = legacy.eval_pdf(ctx, si, wo)
+    if roughness > 0.:
+        assert dr.all(ref_pdf > 0.)
+        assert dr.all(ref_value > 0., axis=None)
+    dr.assert_allclose(pdf, dr.select(valid, ref_pdf, 0.))
+    dr.assert_allclose(value, dr.select(valid, ref_value, 0.))
+    dr.assert_allclose(off.pdf(ctx, si, wo), pdf)
+    dr.assert_allclose(off.eval(ctx, si, wo), value)
+
+
+@pytest.mark.parametrize('distribution', ['ggx', 'beckmann', 'multi_ggx'])
+@pytest.mark.parametrize('side', [-1., 1.])
+def test_corrected_evaluation(variant_cuda_ad_rgb, distribution, side):
+    si, ctx = _hit(.6), mi.BSDFContext()
+    si.wi *= side
+    si.n = mi.Normal3f(.8, 0., .6)
+    props = {'type': 'blender_glossy', 'distribution': distribution,
+             'color': .7, 'roughness': .35}
+    material = mi.load_dict(dict(props, bump_map_correction=True))
+    wo = side * mi.Vector3f(-.6, 0., .8)
+    value, pdf = material.eval_pdf(ctx, si, wo)
+    assert dr.all(pdf > 0.)
+    dr.assert_allclose(material.pdf(ctx, si, wo), pdf)
+    # Reference frame from the geometric horizon and reflection bisector.
+    mirror = .01 * mi.Vector3f(si.n) + math.sqrt(1 - .01 ** 2) * (side * wo)
+    n = dr.normalize(side * si.wi + mirror)
+    frame = mi.Frame3f(mi.Normal3f(n))
+    ref = _hit(1.)
+    ref.wi = frame.to_local(side * si.wi)
+    expected, density = mi.load_dict(props).eval_pdf(ctx, ref, frame.to_local(side * wo))
+    dr.assert_allclose(value, expected, rtol=5e-5)
+    dr.assert_allclose(pdf, density, rtol=5e-5)
+    # A sample below the original smooth tangent cannot illuminate its rear.
+    below = side * dr.normalize(mi.Vector3f(1., 0., -.05))
+    dr.assert_allclose(material.pdf(ctx, si, below), 0.)
+    dr.assert_allclose(material.eval(ctx, si, below), 0.)
