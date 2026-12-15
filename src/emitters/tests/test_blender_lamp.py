@@ -138,13 +138,20 @@ def test03_spread_sample_direction_matches_cycles(variants_vec_backends_once_rgb
     assert abs(from_eval - got) < 1e-5 * max(got, 1.0) + 1e-7
 
 
-def test04_the_check_can_fail(variants_vec_backends_once_rgb):
-    """VACUITY CONTROL: a receiver behind the one-sided lamp gets exactly zero -- so the
-    tests above are reading a real quantity, not a constant that happens to be positive."""
-    sh, em = _spread_emitter()
-    it = _receiver((0.0, 0.0, -3.0))
-    ds, w = em.sample_direction(it, mi.Point2f(0.3, 0.7), True)
-    assert _first(w) == 0.0
+@pytest.mark.parametrize("lamp", [_spot_emitter, _spread_emitter])
+def test04_one_sided_direction_pdf(variants_vec_backends_once_rgb, lamp):
+    """Check lit, unlit, and inactive lanes in the same call."""
+    shape, emitter = lamp()
+    active = mi.Bool(True, True, False)
+    it = _receiver((0., 0., mi.Float(3., -3., 3.)))
+    ds, weight = emitter.sample_direction(it, mi.Point2f(.5, .5), active)
+    pdf = emitter.pdf_direction(it, ds, active)
+    assert dr.all(dr.isfinite(weight), axis=None)
+    # The spherical spot still presents a front face outside the cone.
+    # A one-sided rectangle presents its back face to the same receiver.
+    assert dr.all((ds.pdf > 0.) == mi.Bool(True, lamp is _spot_emitter, False))
+    assert dr.all((weight[0] > 0.) == mi.Bool(True, False, False))
+    dr.assert_allclose(ds.pdf, pdf, rtol=1.e-6, atol=0.)
 
 
 def test05_hit_path_agrees_with_the_same_formula(variants_vec_backends_once_rgb):

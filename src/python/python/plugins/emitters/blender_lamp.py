@@ -132,8 +132,12 @@ class BlenderLamp(mi.Emitter):
         # negation. Supplied to the radiance texture too, so an ordinary texture reads
         # `si.uv` as always and a direction-aware one is not lied to.
         si.wi = si.to_local(-ds.d)
-        spec = self.m_radiance.eval(si, active) * self._attenuation(-ds.d, -dp) / ds.pdf
+        # Reject back-facing proposals in both MIS strategies, like area.cpp.
+        # Avoid a division by zero for inactive or degenerate samples.
+        radiance = self.m_radiance.eval(si, active) * self._attenuation(-ds.d, -dp)
+        spec = radiance / dr.select(active, ds.pdf, 1.0)
 
+        ds.pdf = dr.select(active, ds.pdf, 0.0)
         ds.emitter = mi.EmitterPtr(self)
         return ds, dr.select(active, spec, 0.0)
 
