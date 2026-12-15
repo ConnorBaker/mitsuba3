@@ -1,6 +1,7 @@
 import pytest
 import drjit as dr
 import mitsuba as mi
+import numpy as np
 
 
 def create_perspective(o, d, fov=34, fov_axis="x", s_open=1.5, s_close=5, near_clip=1.0):
@@ -104,3 +105,59 @@ def test02_sample_ray(variants_vec_spectral, s_open, s_time):
     dr.scatter(direction, mi.Vector3f(directions[0]), mi.UInt32([0, 1]))
     dr.scatter(direction, mi.Vector3f(directions[1]), mi.UInt32([2]))
     assert dr.allclose(ray.d, direction, atol=1e-7)
+
+
+@pytest.mark.parametrize("integrator", ["path", "prb"])
+@pytest.mark.parametrize("count,width,height,crop", [
+    (4, 64, 53, (0, 0, 256, 53)),
+    (3, 511, 383, (0, 0, 1533, 383)),
+    (3, 1920, 65, (0, 0, 5760, 65)),
+    (3, 511, 383, (500, 199, 777, 71)),
+])
+def test_box_filter_preserves_packed_pixel_address(
+        variant_cuda_ad_rgb, integrator, count, width, height, crop):
+    class PixelAddressSensor(mi.Sensor):
+        def __init__(self, props):
+            super().__init__(props)
+            self.view = props["view_id"]
+
+        def sample_ray(self, time, sample1, sample2, sample3, active=True):
+            film = self.film()
+            pixel = dr.floor(sample2 * mi.ScalarVector2f(film.crop_size()))
+            pixel += mi.ScalarVector2f(film.crop_offset())
+            ray = mi.Ray3f(mi.Point3f(self.view / 16, self.view / 32, 0),
+                          mi.Vector3f(0, 0, 1), time)
+            return ray, mi.Color3f(pixel.x + 1, pixel.y + 1, self.view + 1)
+
+        def to_string(self):
+            return "PixelAddressSensor[]"
+
+    plugin = f"packed_pixel_address_{integrator}_{count}_{width}_{crop[0]}"
+    mi.register_sensor(plugin, PixelAddressSensor)
+    x, y, w, h = crop
+    sensor = {
+        "type": "batch",
+        "film": {
+            "type": "hdrfilm",
+            "width": count * width, "height": height,
+            "crop_width": w, "crop_height": h,
+            "crop_offset_x": x, "crop_offset_y": y,
+            "pixel_format": "rgb", "rfilter": {"type": "box"},
+        },
+        "sampler": {"type": "independent", "sample_count": 1},
+    }
+    for view in range(count):
+        sensor[f"sensor_{view}"] = {"type": plugin, "view_id": view}
+    scene = mi.load_dict({
+        "type": "scene",
+        "sensor": sensor,
+        "integrator": {"type": integrator, "max_depth": 2},
+        "environment": {"type": "constant", "radiance": 1.0},
+    })
+
+    # One ray per pixel means two opposite routing errors cannot cancel.
+    image = np.asarray(mi.render(scene, seed=251))
+    packed_x = x + np.arange(w)[None, :]
+    assert (image[..., 0] == packed_x % width + 1).all()
+    assert (image[..., 1] == y + np.arange(h)[:, None] + 1).all()
+    assert (image[..., 2] == packed_x // width + 1).all()
