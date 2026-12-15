@@ -523,20 +523,8 @@ SamplingIntegrator<Float, Spectrum>::render_sample(const Scene *scene,
             crop_size = Vector2f(film->crop_size());
             crop_offset = Vector2f(film->crop_offset());
         }
-        Vector2f pixel = pos - crop_offset,
-                 upper = pixel + 1.f,
-                 decoded = adjusted_pos * crop_size;
-        auto repair = (pixel >= 0.f) & (pixel < crop_size) &
-                      ((decoded < pixel) | (decoded >= upper));
-        // Allow an ULP for reciprocal scaling and one for the consumer's
-        // multiply-back. Guard the resulting address before using the ray.
-        Vector2f inside = dr::select(decoded < pixel,
-                                     dr::next_float(dr::next_float(pixel * scale)),
-                                     dr::prev_float(dr::prev_float(upper * scale))),
-                 inside_decoded = inside * crop_size;
-        inside = dr::select((inside_decoded >= pixel) & (inside_decoded < upper),
-                            inside, (pixel + .5f) * scale);
-        adjusted_pos = dr::select(repair, inside, adjusted_pos);
+        adjusted_pos = detail::preserve_box_pixel(
+            adjusted_pos, Vector2f(pos - crop_offset), crop_size, scale);
     }
 
     Point2f aperture_sample(.5f);

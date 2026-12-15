@@ -325,5 +325,31 @@ protected:
     MI_DECLARE_TRAVERSE_CB(m_filter, m_srf, m_postprocess, m_storage, m_launch_params)
 };
 
+NAMESPACE_BEGIN(detail)
+
+/// Preserve a normalized box sample unless its multiply-back would
+/// address a different film pixel. Border samples keep their original rays.
+template <typename Vector2f>
+MI_INLINE Vector2f preserve_box_pixel(const Vector2f &sample,
+                                     const Vector2f &pixel,
+                                     const Vector2f &size,
+                                     const Vector2f &scale) {
+    Vector2f upper = pixel + 1.f,
+             decoded = sample * size;
+    auto repair = (pixel >= 0.f) & (pixel < size) &
+                  ((decoded < pixel) | (decoded >= upper));
+    // Allow one ULP for reciprocal scaling and one for the consumer's
+    // multiply-back. Guard the resulting address before using the ray.
+    Vector2f inside = dr::select(decoded < pixel,
+                                 dr::next_float(dr::next_float(pixel * scale)),
+                                 dr::prev_float(dr::prev_float(upper * scale))),
+             inside_decoded = inside * size;
+    inside = dr::select((inside_decoded >= pixel) & (inside_decoded < upper),
+                        inside, (pixel + .5f) * scale);
+    return dr::select(repair, inside, sample);
+}
+
+NAMESPACE_END(detail)
+
 MI_EXTERN_CLASS(Film)
 NAMESPACE_END(mitsuba)

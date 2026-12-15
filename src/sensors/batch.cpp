@@ -1,5 +1,6 @@
 #include <mitsuba/core/fwd.h>
 #include <mitsuba/core/properties.h>
+#include <mitsuba/render/film.h>
 #include <mitsuba/render/fwd.h>
 #include <mitsuba/render/sensor.h>
 
@@ -149,10 +150,50 @@ public:
         UInt32 idx_u = UInt32(idx_f);
 
         UInt32 index = dr::minimum(idx_u, (uint32_t) (m_sensors.size() - 1));
-        SensorPtr sensor = dr::gather<SensorPtr>(m_sensors_dr, index, active);
-
-
         Point2f position_sample_2(idx_f - Float(idx_u), position_sample.y());
+
+        if (m_film->rfilter()->is_box_filter()) {
+            // The integrator supplies crop-relative positions. Recover their
+            // generating pixels before remapping them to the full child film.
+            Vector2u crop_size;
+            Point2u crop_offset;
+            if constexpr (dr::is_jit_v<Float>) {
+                auto lp = m_film->launch_params();
+                crop_size = lp.crop_size;
+                crop_offset = lp.crop_offset;
+            } else {
+                crop_size = Vector2u(m_film->crop_size());
+                crop_offset = Point2u(m_film->crop_offset());
+            }
+            ScalarVector2u full_size(m_film->size()),
+                           child_size(full_size.x() / (uint32_t) m_sensors.size(),
+                                      full_size.y());
+            Vector2f crop_extent(crop_size),
+                     sampled = position_sample * crop_extent;
+            Mask valid = dr::all((sampled >= 0.f) & (sampled < crop_extent));
+            Vector2u local(dr::select(valid, sampled, Vector2f(0.f))),
+                     pixel = local + Vector2u(crop_offset);
+            UInt32 view = pixel.x() / child_size.x();
+            Vector2f child_pixel(pixel.x() - view * child_size.x(), pixel.y());
+            Vector2f child_extent(child_size);
+            ScalarVector2f child_scale = dr::rcp(ScalarVector2f(child_size));
+            Vector2f remapped = (child_pixel + (sampled - Vector2f(local))) * child_scale;
+
+            // Preserve the uncropped ray when its normalization still names
+            // the correct child pixel, including for ordinary RGB renders.
+            auto uncropped = (crop_size == Vector2u(full_size)) &
+                             (crop_offset == Point2u(0u));
+            Vector2f candidate = dr::select(
+                uncropped & dr::mask_t<Vector2f>(index == view, true),
+                Vector2f(position_sample_2), remapped);
+            // The child's multiply-back can itself cross a pixel boundary.
+            candidate = detail::preserve_box_pixel(
+                candidate, child_pixel, child_extent, Vector2f(child_scale));
+            position_sample_2 = dr::select(valid, Point2f(candidate), position_sample_2);
+            index = dr::select(valid, view, index);
+        }
+
+        SensorPtr sensor = dr::gather<SensorPtr>(m_sensors_dr, index, active);
 
         auto [ray, spec] =
             sensor->sample_ray(time, wavelength_sample, position_sample_2,
