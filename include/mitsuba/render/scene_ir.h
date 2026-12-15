@@ -79,6 +79,9 @@ struct ShapeIR {
     /// Opaque context passed to ``fill_aabbs`` (the owning `Shape`).
     const void *ctx = nullptr;
 
+    /// BSDF identity at scene lowering, used only for optional OptiX sorting.
+    const void *material = nullptr;
+
     /// Intersection function recorded from ``Shape::ray_intersect_preliminary()``
     /// by ``SceneIRBuilder`` (JIT variants), which the backend binds to the
     /// geometry. ``SceneIR::isect_funcs`` owns the handle.

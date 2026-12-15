@@ -147,6 +147,14 @@ has no effect in scalar or LLVM variants.
    - Whether or not to reorder threads into coherent groups after a ray
      intersection if requested (Default: |true|).
    - |exposed|
+ * - material_thread_reordering
+   - :paramtype:`bool`
+   - Use the hit material as a coherence hint for requested CUDA thread
+     reordering (Default: |false|). An explicit coherence hint takes precedence.
+     The material keys are refreshed when the acceleration structure's hit
+     records are rebuilt. They affect scheduling only, including after material
+     assignments change.
+   - |exposed|
  * - portal_weight
    - :paramtype:`float`
    - Probability of sampling directions through the scene's light portals

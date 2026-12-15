@@ -40,6 +40,9 @@ struct MiOptixSceneState {
     /// follow the host scene's. Set once in init().
     uint32_t sbt_record_base = 0;
     uint32_t sbt_jit_index;
+    /// The record count is fixed after loading, so this bound survives SBT repacks.
+    uint32_t material_hint_bits = 0;
+    uint32_t distinct_material_count = 0;
     /// State of the host scene whose record table a nested scene shares
     /// (see init()). The host outlives its nested scenes.
     MiOptixSceneState *host = nullptr;
@@ -269,7 +272,8 @@ static void optix_write_sbt_records(MiOptixSceneState &s, const SceneIR &sd,
     size_t size = optix_record_count(sd) * sizeof(HitGroupSbtRecord);
     auto *staging = (HitGroupSbtRecord *) jit_malloc(JitBackend::CUDA, size,
                                                      /* shared = */ 1);
-    fill_hitgroup_records(sd.blases, staging, config.pg, config.pg_index);
+    s.distinct_material_count =
+        fill_hitgroup_records(sd.blases, staging, config.pg, config.pg_index);
 
     for (JitIsectBinding *binding : s.isect_bindings)
         jit_isect_unbind(binding);
@@ -462,6 +466,8 @@ void OptixAccel<Float, Spectrum>::init(Scene<Float, Spectrum> *scene,
     // (top-level BLASes first, then groups) so that the SBT offsets line up
     // with the IAS instances.
     size_t count = optix_record_count(sd);
+    // Cap the dense key at the OptiX limit. Any collisions are scheduling only.
+    s.material_hint_bits = std::min<uint32_t>(16, 8 * sizeof(count) - dr::lzcnt(count));
 
     if (other_scene) {
         Log(Debug, "Re-use OptiX config, pipeline and update SBT ..");
@@ -615,7 +621,7 @@ void OptixAccel<Float, Spectrum>::trace(
     const Ray3f &ray, Mask active, UInt32 ray_mask,
     uint32_t ray_flags_, uint32_t n_fields, const OptixHitObjectField *fields,
     uint32_t *out, bool reorder, UInt32 reorder_hint,
-    uint32_t reorder_hint_bits, Float minimum_t) const {
+    uint32_t reorder_hint_bits, Float minimum_t, uint32_t material_hint_bits) const {
     MiOptixSceneState &s = *state;
 
     // Enforce backface culling, which is only enabled on EllipsoidsMesh
@@ -641,10 +647,21 @@ void OptixAccel<Float, Spectrum>::trace(
         miss_sbt_index.index(),
     };
 
-    jit_optix_ray_trace(sizeof(trace_args) / sizeof(uint32_t), trace_args,
-                        n_fields, fields, out, reorder, reorder_hint.index(),
-                        reorder_hint_bits, false, active.index(),
-                        s.pipeline_jit_index, s.sbt_jit_index);
+    constexpr uint32_t n_args = sizeof(trace_args) / sizeof(uint32_t);
+    if (reorder && material_hint_bits > 0) {
+#if defined(DRJIT_OPTIX_SBT_HINT)
+        jit_optix_ray_trace_with_sbt_hint(
+            n_args, trace_args, n_fields, fields, out,
+            offsetof(OptixHitGroupData, material_key), material_hint_bits,
+            false, active.index(), s.pipeline_jit_index, s.sbt_jit_index);
+#else
+        Throw("material_thread_reordering requires the Dr.Jit SBT hint patch.");
+#endif
+    } else {
+        jit_optix_ray_trace(n_args, trace_args, n_fields, fields, out,
+                            reorder, reorder_hint.index(), reorder_hint_bits,
+                            false, active.index(), s.pipeline_jit_index, s.sbt_jit_index);
+    }
 }
 
 template <typename Float, typename Spectrum>
@@ -670,11 +687,15 @@ OptixAccel<Float, Spectrum>::ray_intersect_preliminary(
 
     // Scene property takes precedence
     reorder &= scene->m_thread_reordering;
+    uint32_t material_hint_bits = scene->m_material_thread_reordering &&
+                                  reorder_hint_bits == 0 &&
+                                  state->distinct_material_count > 1
+                                      ? state->material_hint_bits : 0;
 
     trace(ray, active, ray_mask,
           OPTIX_RAY_FLAG_DISABLE_ANYHIT | OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT,
           has_instances ? 7 : 6, fields, hitobject_out, reorder, reorder_hint,
-          reorder_hint_bits, minimum_t);
+          reorder_hint_bits, minimum_t, material_hint_bits);
 
     Mask valid = UInt32::steal(hitobject_out[0]) != 0;
     active &= valid;

@@ -835,6 +835,7 @@ protected:
 
     bool m_shapes_grad_enabled;
     bool m_thread_reordering;
+    bool m_material_thread_reordering;
     /// Compact GPU acceleration structures after building?
     bool m_compact_accel;
     /// Has an acceleration structure build already taken place?

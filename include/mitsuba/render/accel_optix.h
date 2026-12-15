@@ -63,7 +63,8 @@ private:
                uint32_t ray_flags, uint32_t n_fields,
                const OptixHitObjectField *fields, uint32_t *out,
                bool reorder = false, UInt32 reorder_hint = 0,
-               uint32_t reorder_hint_bits = 0, Float minimum_t = 0.f) const;
+               uint32_t reorder_hint_bits = 0, Float minimum_t = 0.f,
+               uint32_t material_hint_bits = 0) const;
 };
 
 NAMESPACE_END(mitsuba)
