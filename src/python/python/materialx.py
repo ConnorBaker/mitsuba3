@@ -407,6 +407,16 @@ def _field(value):
     return value
 
 
+def _reconstruct_color(value, *, radiance=False):
+    # Only the adapter knows whether a math expression represents Color3.
+    # Keep all its intermediate operations (including image filtering) in
+    # scene-linear RGB. The parser already handles literal RGB sockets.
+    if isinstance(value, dict) and value['type'] != 'rgb':
+        role = 'blender_rgb_radiance' if radiance else 'blender_rgb_reflectance'
+        return {'type': role, 'color': value}
+    return value
+
+
 def _emissive(name, value):
     """Keep unbounded HDR values and enforce the OpenPBR lower bound."""
     if isinstance(value, dict):
@@ -867,7 +877,7 @@ def _apply_subsurface(result, shader, value, scene_units_per_meter):
     result['bsdf'].update(transmission_weight=1., transmission_color=1.)
 
 
-def _thin_window(params, value):
+def _thin_window(params, value, reconstruct):
     """Lower the smooth OpenPBR window directly to Mitsuba's thin dielectric.
 
     Adobe openpbr_lobe_utils.h::openpbr_thin_wall_fresnel and Mitsuba
@@ -875,11 +885,6 @@ def _thin_window(params, value):
     Tinted windows also need the spec's absorption factor on every pass.
     Thin walls have no optical interior, so depth and scatter are inert.
     """
-    import mitsuba as mi
-    # The built-in plugin can load in other variants, whereas the
-    # MaterialX color controls here have only been defined in linear RGB.
-    if getattr(mi, 'is_spectral', False) or getattr(mi, 'is_polarized', False):
-        raise MaterialXError('OpenPBR thin windows require unpolarized RGB.')
     for key, expected in (('transmission_weight', 1.), ('specular_roughness', 0.),
                           ('base_metalness', 0.), ('subsurface_weight', 0.),
                           ('geometry_opacity', 1.)):
@@ -903,7 +908,8 @@ def _thin_window(params, value):
         rgb = value(key)
         if isinstance(rgb, tuple) and not all(math.isfinite(c) for c in rgb):
             raise MaterialXError(f'Nonfinite geometry_thin_walled window tint {key}.')
-        return _field(_expression('clip({0}, 0, 1)', lambda c: min(1., max(0., c)), rgb))
+        field = _field(_expression('clip({0}, 0, 1)', lambda c: min(1., max(0., c)), rgb))
+        return _reconstruct_color(field) if reconstruct else field
 
     reflection = tint('specular_color')
     transmission = tint('transmission_color')
@@ -973,10 +979,16 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
                    translate_standard_surface=False,
                    layer_model='openpbr', luminance_scale=None, directory=None,
                    uv_origin='lower_left', scene_units_per_meter=None,
-                   subsurface_model=None, opaque_film=False):
+                   subsurface_model=None, opaque_film=False,
+                   reconstruct_rgb_spectra=False):
     """Return shape properties for a MaterialX document or file.
 
-    The default accepts the paired OpenPBR RGB surface subset. Select
+    The default accepts the paired OpenPBR RGB surface subset. In an
+    unpolarized spectral variant, or when writing spectral XML from RGB
+    with ``reconstruct_rgb_spectra=True``, reconstruct linear RGB graphs
+    at their color sockets. IOR stays nondispersive. RGB light graphs
+    use the D65 convention. No inverse can recover measured spectra.
+    Select
     ``layer_model='openpbr_coat'`` for albedo-scaled opaque coat and fuzz, or
     ``layer_model='cycles'`` for Cycles coat/fuzz attenuation. Emission below
     unmapped fuzz or a Cycles coat is view dependent. Meshes from Blender
@@ -1010,6 +1022,12 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     The caller keeps responsibility for
     geometry, visibility and rendering properties. Documents stay unchanged.
     """
+    import mitsuba as mi
+    if getattr(mi, 'is_polarized', False):
+        raise MaterialXError('MaterialX OpenPBR requires unpolarized transport.')
+    reconstruct = reconstruct_rgb_spectra or getattr(mi, 'is_spectral', False)
+    if reconstruct and opaque_film:
+        raise MaterialXError('Opaque film requires unpolarized RGB.')
     if scene_units_per_meter is not None and (
             not isinstance(scene_units_per_meter, (int, float)) or
             not math.isfinite(scene_units_per_meter) or scene_units_per_meter <= 0.):
@@ -1098,7 +1116,7 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
         raise MaterialXError("OpenPBR specular_ior must be finite and positive.")
     result = {'bsdf': params}
     if thin and value('transmission_weight'):
-        result['bsdf'] = _thin_window(params, value)
+        result['bsdf'] = _thin_window(params, value, reconstruct)
     elif thin:
         # Radius and radius_scale have no effect for an infinitesimal sheet.
         params['geometry_thin_walled'] = True
@@ -1109,6 +1127,14 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
         _apply_subsurface(result, shader, value, scene_units_per_meter)
     else:
         _apply_transmission_volume(result, shader, value, scene_units_per_meter)
+    if reconstruct:
+        if 'interior' in result:
+            raise MaterialXError('MaterialX RGB bulk coefficients require a spectral medium model.')
+        if result['bsdf'] is params:
+            for key in ('base_color', 'specular_color', 'transmission_color',
+                        'coat_color', 'fuzz_color', 'subsurface_color'):
+                if key in params:
+                    params[key] = _reconstruct_color(params[key])
     intensity = _emissive('emission_luminance', value('emission_luminance'))
     if intensity:
         if layered and ((coat and layer_model != 'cycles')
@@ -1125,6 +1151,10 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
         # Adobe OpenPBR 1.1.1 openpbr_compute_emission() suppresses light
         # leaving a bulk surface towards the interior. Sheets emit on both sides.
         radiance = _field(emission)
+        if reconstruct:
+            if layered:
+                raise MaterialXError('Layered MaterialX emission requires unpolarized RGB.')
+            radiance = _reconstruct_color(radiance, radiance=True)
         if layered:
             radiance = {'type': 'blender_layered_emission', 'radiance': radiance}
             if coat:
