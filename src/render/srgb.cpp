@@ -164,5 +164,15 @@ SRGBModel<Float, Spectrum>::fetch_jit(const Color<Float, 3> &color) {
     }
 }
 
+MI_VARIANT auto SRGBModel<Float, Spectrum>::freeze_state()
+    -> std::pair<ModelArray, ModelArray> {
+    if constexpr (dr::is_jit_v<Float> && is_spectral_v<Spectrum>) {
+        const auto *state = srgb_model<Float, Spectrum>();
+        return { state->data, state->scale };
+    } else {
+        return {};
+    }
+}
+
 MI_INSTANTIATE_STRUCT(SRGBModel)
 NAMESPACE_END(mitsuba)

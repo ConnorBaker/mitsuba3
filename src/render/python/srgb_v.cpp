@@ -1,4 +1,5 @@
 #include <mitsuba/render/srgb.h>
+#include <nanobind/stl/pair.h>
 #include <mitsuba/python/python.h>
 
 MI_PY_EXPORT(srgb) {
@@ -7,6 +8,10 @@ MI_PY_EXPORT(srgb) {
     if constexpr (dr::is_jit_v<Float>)
         m.def("srgb_model_fetch", &SRGBModel<Float, Spectrum>::template fetch<Float>,
               "color"_a, D(SRGBModel, fetch));
+
+    if constexpr (dr::is_jit_v<Float> && is_spectral_v<Spectrum>)
+        m.def("srgb_model_freeze_state", &SRGBModel<Float, Spectrum>::freeze_state,
+              "Return the RGB2Spec lookup buffers for use as Dr.Jit freeze inputs.");
 
     m.def("srgb_model_fetch", &SRGBModel<Float, Spectrum>::template fetch<float>,
           "color"_a, D(SRGBModel, fetch))

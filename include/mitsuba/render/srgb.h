@@ -1,5 +1,7 @@
 #pragma once
 
+#include <utility>
+
 #include <mitsuba/mitsuba.h>
 #include <mitsuba/core/transform.h>
 
@@ -57,6 +59,11 @@ template <typename Float, typename Spectrum> struct MI_EXPORT_LIB SRGBModel {
         else
             return fetch_scalar(color);
     }
+
+    using ModelArray = dr::float32_array_t<dr::detached_t<Float>>;
+
+    /// Return the device buffers read by JIT lookups, for function freezing.
+    static std::pair<ModelArray, ModelArray> freeze_state();
 
     /// Release the model and its device-resident copy
     static void static_shutdown();

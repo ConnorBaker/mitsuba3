@@ -65,3 +65,31 @@ def test03_fetch_matches_host(variants_vec_spectral):
     dev = np.array(mi.srgb_model_fetch(mi.Color3f(*colors.T))).T
 
     assert np.allclose(ref, dev, rtol=1e-5, atol=1e-5)
+
+
+def test04_replay_symbolic_upsampling(variants_vec_spectral):
+    """A recorded symbolic call can rebind the shared RGB2Spec tables."""
+    state = mi.srgb_model_freeze_state()
+
+    def sample(index, colors):
+        def first(c):
+            return mi.srgb_model_fetch(c)
+
+        def second(c):
+            return mi.srgb_model_fetch(mi.Color3f(c[2], c[0], c[1]))
+
+        return dr.switch(index, [first, second], colors, mode="symbolic")
+
+    replay = dr.freeze(sample, state_fn=lambda *_: state)
+    index = mi.UInt32([0, 1])
+    dr.make_opaque(index)
+    expected = []
+    for red in (0.2, 0.5, 0.7):
+        colors = mi.Color3f(mi.Float([red, 0.9]), mi.Float([0.3, 0.4]), mi.Float([0.8, 0.2]))
+        dr.make_opaque(colors)
+        reference = sample(index, colors)
+        result = replay(index, colors)
+        dr.assert_allclose(result, reference, rtol=1e-6, atol=1e-6)
+        expected.append(np.array(reference))
+    assert replay.n_recordings == 1
+    assert not np.array_equal(expected[0], expected[-1])
