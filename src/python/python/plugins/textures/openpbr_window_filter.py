@@ -16,8 +16,8 @@ from ._base import TextureBase
 class WindowFilter(TextureBase):
     def __init__(self, props):
         super().__init__(props)
-        if not mi.is_rgb or mi.is_polarized:
-            raise ValueError('OpenPBR thin windows require unpolarized RGB.')
+        if mi.is_polarized or not (mi.is_rgb or mi.is_spectral):
+            raise ValueError('OpenPBR thin windows require unpolarized RGB or spectral transport.')
         self.ior = props.get('ior')
         if not math.isfinite(self.ior) or self.ior <= 0.:
             raise ValueError('Expected a positive window IOR.')
@@ -30,10 +30,19 @@ class WindowFilter(TextureBase):
         if self.reflectance is not None:
             cb.put('specular_color', self.reflectance, mi.ParamFlags.Differentiable)
 
-    def eval_color3(self, si, active=True):
+    def out_type(self):
+        return mi.FieldValueType.Spectrum if mi.is_spectral else mi.FieldValueType.Color3
+
+    def out_dim(self):
+        return dr.size_v(mi.UnpolarizedSpectrum) if mi.is_spectral else 3
+
+    def _weight(self, si, active, spectral):
         mu, eta = dr.abs(si.wi.z), mi.Float(self.ior)
         f, ct, _, _ = mi.fresnel(mu, eta)
-        color = dr.clip(self.absorption.eval(si, active), 0., 1.)
+        def sample(field):
+            return field.eval(si, active) if spectral else field.eval_3(si, active)
+
+        color = dr.clip(sample(self.absorption), 0., 1.)
         # One crossing has length d/cos(theta_t) by Snell's law.
         # For equal indices, 1 - (1 - mu^2) loses small cosines in
         # float32. Keep the exact straight-through angle and the limit at
@@ -49,8 +58,14 @@ class WindowFilter(TextureBase):
             return dr.select(active, transmission, 0.)
         # R = f + afT. Dividing by R0 = 2f/(1+f) also cancels f=0.
         reflection = .5 * ((1. + f) + (1. - f) * a * transmission)
-        tint = dr.clip(self.reflectance.eval(si, active), 0., 1.)
+        tint = dr.clip(sample(self.reflectance), 0., 1.)
         return dr.select(active, reflection * tint, 0.)
+
+    def eval_spec(self, si, active=True):
+        return self._weight(si, active, True)
+
+    def eval_color3(self, si, active=True):
+        return self._weight(si, active, False)
 
     def eval_3(self, si, active=True):
         return mi.Color3f(self.eval_color3(si, active))

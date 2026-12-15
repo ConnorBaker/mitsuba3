@@ -60,9 +60,9 @@ def test_window_limits(key, value):
         load_materialx(doc)
 
 
-def test_cuda_window_spectral_guard(variant_cuda_ad_spectral):
+def test_cuda_window_polarization_guard(variant_cuda_ad_spectral_polarized):
     doc, _ = _window()
-    with pytest.raises(MaterialXError, match='unpolarized RGB'):
+    with pytest.raises(MaterialXError, match='unpolarized'):
         load_materialx(doc)
 
 
@@ -92,11 +92,12 @@ def test_cuda_window_tint_field(variant_cuda_ad_rgb):
 
 
 @pytest.mark.parametrize('mu', [1., .6, .1])
-def test_cuda_window_flux(variant_cuda_ad_rgb, mu):
+@pytest.mark.parametrize('variant', ['variant_cuda_ad_rgb', 'variant_cuda_ad_spectral'])
+def test_cuda_window_flux(request, variant, mu):
+    request.getfixturevalue(variant)
     import drjit as dr
     import mitsuba as mi
 
-    assert mi.variant() == 'cuda_ad_rgb'
     doc, shader = _window()
     shader.setInputValue('specular_ior', 1.5)
     bsdf = mi.load_dict(load_materialx(doc)['bsdf'])
@@ -106,16 +107,25 @@ def test_cuda_window_flux(variant_cuda_ad_rgb, mu):
     f = .5 * (rs**2 + rp**2)
     # Sum the actual slab series instead of using the closed form.
     reflected, transmitted = [], []
-    for tint, color in zip((.7, .2, 1.), (.1, .8, .5)):
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    if mi.is_spectral:
+        si.wavelengths = mi.Spectrum(415., 483., 537., 669.)
+
+    def channels(rgb):
+        if not mi.is_spectral:
+            return rgb
+        field = mi.load_dict({'type': 'srgb', 'color': mi.ScalarColor3f(*rgb)})
+        return [component[0] for component in field.eval(si)]
+
+    for tint, color in zip(channels((.7, .2, 1.)), channels((.1, .8, .5))):
         a = color**(1. / ct)
         r = f + sum((1. - f)**2 * f**(2*i+1) * a**(2*i+2) for i in range(256))
         t = sum((1. - f)**2 * f**(2*i) * a**(2*i+1) for i in range(256))
         assert r + t < 1.
         reflected.append(r * tint)
         transmitted.append(t)
-    reflected, transmitted = mi.Color3f(*reflected), mi.Color3f(*transmitted)
+    reflected, transmitted = mi.Spectrum(*reflected), mi.Spectrum(*transmitted)
     for side in (-1., 1.):
-        si = dr.zeros(mi.SurfaceInteraction3f)
         si.n = mi.Normal3f(0., 0., 1.)
         si.sh_frame = mi.Frame3f(si.n)
         si.wi = mi.Vector3f(math.sqrt(1. - mu**2), 0., mu * side)

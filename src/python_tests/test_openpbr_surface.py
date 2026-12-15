@@ -203,13 +203,188 @@ def test_anisotropic_white_metal(variant_cuda_ad_rgb, r, a, mu, phi):
     dr.assert_allclose(energy, 1., atol=.012)
 
 
-def test_no_implicit_spectral_profile(variant_cuda_ad_spectral):
-    with pytest.raises((ValueError, RuntimeError), match='RGB'):
-        mi.load_dict({'type': 'open_pbr_surface'})
+def _spectrum(values='0.23 0.54 0.78 0.36'):
+    return {'type': 'regular', 'wavelength_min': 400., 'wavelength_max': 700.,
+            'values': values}
+
+
+def _spectral_eval(bsdf, si, wo):
+    value, pdf = bsdf.eval_pdf(mi.BSDFContext(), si, wo)
+    assert dr.all(dr.isfinite(value), axis=None)
+    assert dr.all(dr.isfinite(pdf))
+    return value, pdf
+
+
+@pytest.mark.parametrize('profile,paired', [
+    ('diffuse', False), ('diffuse', True),
+    ('dielectric', False), ('dielectric', True),
+    ('glass', False), ('glass', True),
+    ('metal', False), ('metal', True), ('anisotropic_metal', True),
+    ('coat', True), ('fuzz', True), ('coat_fuzz_metal', True),
+    ('cycles_coat_fuzz', False), ('cycles_coat_fuzz', True),
+    ('blender_coat_fuzz', False), ('blender_coat_fuzz', True),
+    ('glass_notch', True), ('thin_subsurface', True),
+])
+def test_sampled_wavelength_reflectance(variant_cuda_ad_spectral, profile, paired):
+    color = _spectrum()
+    tint = _spectrum('0.88 0.55 0.25 0.70')
+    params = {'cycles_tables': paired, 'base_color': color, 'specular_roughness': .4}
+    if profile == 'diffuse':
+        params['specular_weight'] = 0.
+    if profile == 'dielectric':
+        params.update(base_weight=0., specular_color=tint)
+    if profile in ('glass', 'glass_notch'):
+        if profile == 'glass_notch':
+            color = _spectrum('0.0 0.0 0.8 0.36')
+        params.update(transmission_weight=1., transmission_color=color, specular_color=tint)
+    if profile in ('metal', 'anisotropic_metal', 'coat_fuzz_metal'):
+        params.update(base_metalness=1., specular_color=tint)
+    if profile == 'anisotropic_metal':
+        params['specular_roughness_anisotropy'] = .7
+    if profile in ('coat', 'coat_fuzz_metal', 'cycles_coat_fuzz'):
+        params.update(layer_model='openpbr_coat', coat_weight=.8, coat_color=tint,
+                      coat_roughness=.43)
+    if profile in ('fuzz', 'coat_fuzz_metal', 'cycles_coat_fuzz'):
+        params.update(layer_model='openpbr_coat', fuzz_weight=.6, fuzz_color=tint,
+                      fuzz_roughness=.44)
+    if profile == 'cycles_coat_fuzz':
+        params['layer_model'] = 'cycles'
+    if profile == 'thin_subsurface':
+        params.update(geometry_thin_walled=True, subsurface_weight=.8,
+                      subsurface_color=tint, subsurface_scatter_anisotropy=.3)
+    if profile == 'blender_coat_fuzz':
+        bsdf = mi.load_dict({'type': 'blender_principled', 'cycles_tables': paired,
+                             'base_color': color, 'spec_tint': tint, 'sheen': .45,
+                             'sheen_tint': tint, 'clearcoat': .8, 'clearcoat_tint': color,
+                             'clearcoat_roughness': .3})
+    else:
+        bsdf = mi.load_dict({'type': 'open_pbr_surface', **params})
+    si = _interaction()
+    wavelengths = (430., 500., 610., 690.)
+    outgoing = [dr.normalize(mi.Vector3f(-.16, -.11, .98))]
+    if profile in ('glass', 'thin_subsurface'):
+        outgoing.append(-outgoing[0])
+    for wo in outgoing:
+        si.wavelengths = mi.Spectrum(*wavelengths)
+        value, pdf = _spectral_eval(bsdf, si, wo)
+        assert dr.min(value)[0] > 0.
+        assert (dr.max(value) - dr.min(value))[0] > 1e-4
+        assert pdf[0] > 0.
+        for lane, wavelength in enumerate(wavelengths):
+            si.wavelengths = mi.Spectrum(wavelength)
+            mono, _ = _spectral_eval(bsdf, si, wo)
+            # All four channels at the same wavelength have the same value.
+            dr.assert_allclose(mono, value[lane], atol=2e-6, rtol=3e-5)
+        si.wavelengths = mi.Spectrum(*reversed(wavelengths))
+        reverse, reverse_pdf = _spectral_eval(bsdf, si, wo)
+        dr.assert_allclose(reverse, mi.Spectrum(*reversed(tuple(value))), atol=2e-6)
+        dr.assert_allclose(reverse_pdf, pdf, atol=2e-6, rtol=3e-5)
+
+    u1 = mi.Float([.13, .30, .49, .60, .78, .93])
+    u2 = mi.Point2f(mi.Float([.07, .21, .33, .48, .62, .83]),
+                    mi.Float([.14, .29, .47, .61, .75, .88]))
+    si.wavelengths = mi.Spectrum(*wavelengths)
+    sample, weight = bsdf.sample(mi.BSDFContext(), si, u1, u2)
+    assert dr.any(sample.pdf > 0.)
+    assert dr.all(dr.isfinite(weight), axis=None)
+    si.wavelengths = mi.Spectrum(*reversed(wavelengths))
+    permuted, permuted_weight = bsdf.sample(mi.BSDFContext(), si, u1, u2)
+    assert dr.all(permuted.sampled_type == sample.sampled_type)
+    dr.assert_allclose(permuted.wo, sample.wo, atol=3e-6)
+    dr.assert_allclose(permuted.pdf, sample.pdf, atol=3e-6, rtol=3e-5)
+    dr.assert_allclose(permuted_weight, mi.Spectrum(*reversed(tuple(weight))),
+                       atol=3e-6, rtol=3e-5)
+
+
+def test_native_spectrum_transmission_tint_and_sampling(variant_cuda_ad_spectral):
+    from mitsuba.python.ad.bsdfs import cycles_ggx
+
+    params = {'type': 'open_pbr_surface', 'transmission_weight': 1.,
+              'specular_roughness': .28, 'specular_ior': 1.5}
+    color = _spectrum()
+    glass = mi.load_dict({**params, 'transmission_color': color})
+    untinted = mi.load_dict(params)
+    si = _interaction()
+    si.wavelengths = mi.Spectrum(400., 500., 600., 700.)
+    expected = mi.Spectrum(.23, .54, .78, .36)
+    ctx = mi.BSDFContext()
+    ctx.type_mask = +mi.BSDFFlags.GlossyTransmission
+    for side in (1., -1.):
+        si.wi = dr.normalize(mi.Vector3f(.17, .09, side))
+        sample, weight = glass.sample(ctx, si, .73, mi.Point2f(.26, .47))
+        assert sample.pdf[0] > 0. and sample.wo.z[0] * side < 0.
+        assert sample.sampled_type[0] == +mi.BSDFFlags.GlossyTransmission
+        value, pdf = glass.eval_pdf(ctx, si, sample.wo)
+        reference, _ = untinted.eval_pdf(ctx, si, sample.wo)
+        eta = 1.5 if side > 0. else 1. / 1.5
+        scale = cycles_ggx.transmission(mi.Float(.28), dr.abs(si.wi.z),
+                                       mi.Float(eta), expected)
+        white_scale = cycles_ggx.transmission(mi.Float(.28), dr.abs(si.wi.z),
+                                             mi.Float(eta), 1.)
+        dr.assert_allclose(value / reference, expected * scale / white_scale, atol=2e-6, rtol=3e-5)
+        dr.assert_allclose(pdf, sample.pdf, atol=2e-6, rtol=3e-5)
+        dr.assert_allclose(weight * pdf, value, atol=2e-6, rtol=3e-5)
+
+
+def test_spectral_diffuse_known_reflectance(variant_cuda_ad_spectral):
+    bsdf = mi.load_dict({'type': 'open_pbr_surface', 'base_color': _spectrum(),
+                         'base_weight': .7, 'specular_weight': 0.})
+    si = _interaction()
+    si.wavelengths = mi.Spectrum(400., 500., 600., 700.)
+    wo = mi.Vector3f(0., 0., 1.)
+    value, pdf = _spectral_eval(bsdf, si, wo)
+    dr.assert_allclose(value, .7 * mi.Spectrum(.23, .54, .78, .36) / math.pi, atol=2e-6)
+    dr.assert_allclose(pdf, 1. / math.pi, atol=2e-6)
+
+
+@pytest.mark.parametrize('explicit', [False, True])
+def test_rgb_transmission_boundary(variant_cuda_ad_spectral, explicit):
+    si = _interaction()
+    si.wavelengths = mi.Spectrum(430., 500., 610., 690.)
+    params = {'type': 'open_pbr_surface', 'transmission_weight': 1.}
+    graph = {'type': 'math', 'expr': 'hsv_to_rgb(rgb_to_hsv(rgb(0.2,0.5,0.8)))'}
+    if explicit:
+        color = {'type': 'blender_rgb_reflectance', 'color': graph}
+    else:
+        color = {'type': 'rawconstant', 'value': mi.ScalarVector3f(.2, .5, .8)}
+    glass = mi.load_dict({**params, 'transmission_color': color})
+    ref = mi.load_dict({**params, 'transmission_color': _color(.2, .5, .8)})
+    wo = dr.normalize(mi.Vector3f(-.2, -.13, -.96))
+    value, pdf = _spectral_eval(glass, si, wo)
+    expected, expected_pdf = _spectral_eval(ref, si, wo)
+    assert dr.min(value)[0] > 0.
+    dr.assert_allclose(value, expected, atol=2e-6, rtol=3e-5)
+    dr.assert_allclose(pdf, expected_pdf, atol=2e-6, rtol=3e-5)
+
+
+@pytest.mark.parametrize('name,params', [
+    ('transmission_depth', {'transmission_depth': 1.}),
+    ('transmission_dispersion_scale', {'transmission_dispersion_scale': .1}),
+    ('thin_film_weight', {'thin_film_weight': 1.}),
+    ('emission_luminance', {'emission_luminance': 1.}),
+    ('subsurface_weight', {'subsurface_weight': .5}),
+    ('specular_ior', {'specular_ior': _spectrum()}),
+    ('coat_ior', {'layer_model': 'cycles', 'coat_weight': 1., 'coat_ior': _spectrum()}),
+])
+def test_explicit_spectral_limits(variant_cuda_ad_spectral, name, params):
+    with pytest.raises((ValueError, RuntimeError), match=name):
+        mi.load_dict({'type': 'open_pbr_surface', **params})
+
+
+def test_spatial_nondispersive_spectral_ior(variant_cuda_ad_spectral):
+    lo = {'type': 'rawconstant', 'value': 1.3}
+    hi = {'type': 'rawconstant', 'value': 1.5}
+    bsdf = mi.load_dict({'type': 'open_pbr_surface', 'transmission_weight': 1.,
+                         'specular_ior': _checkers(lo, hi)})
+    si = _interaction()
+    si.wavelengths = mi.Spectrum(400., 500., 600., 700.)
+    for u, eta in ((.25, 1.3), (.75, 1.5)):
+        si.uv = mi.Point2f(u, .25)
+        dr.assert_allclose(bsdf.fetch_attributes(si, True).eta, eta, atol=1e-6)
 
 
 def test_no_implicit_polarized_profile(variant_cuda_ad_spectral_polarized):
-    with pytest.raises((ValueError, RuntimeError), match='RGB'):
+    with pytest.raises((ValueError, RuntimeError), match='unpolarized'):
         mi.load_dict({'type': 'open_pbr_surface'})
 
 

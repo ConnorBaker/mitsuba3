@@ -9,8 +9,9 @@ from . import cycles_ggx
 
 
 def sheen_transmission(weight, tint, energy):
-    """bsdf_sheen_setup uses the largest channel for neutral attenuation."""
-    return dr.clip(1. - weight * energy * dr.max(tint), 0., 1.)
+    """Use Cycles' neutral attenuation in RGB and per-wavelength attenuation in spectral."""
+    albedo = tint if mi.is_spectral else dr.max(tint)
+    return dr.clip(1. - weight * energy * albedo, 0., 1.)
 
 
 def coat_albedo(roughness, mu, eta):

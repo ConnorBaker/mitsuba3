@@ -5,15 +5,19 @@ import mitsuba as mi
 
 from ._base import TextureBase
 from ...ad.bsdfs import cycles_ggx, cycles_layers, microfiber
-from ...ad.bsdfs.common import is_active
+from ...ad.bsdfs.common import is_active, spectral_color
 
 
 class LayeredEmission(TextureBase):
     def __init__(self, props):
         super().__init__(props)
-        if not mi.is_rgb or mi.is_polarized:
-            raise ValueError('blender_layered_emission requires an unpolarized RGB variant.')
+        if mi.is_polarized or not (mi.is_rgb or mi.is_spectral):
+            raise ValueError('blender_layered_emission requires an unpolarized RGB or spectral variant.')
         self.radiance = props.get_emissive_texture('radiance')
+        if mi.is_spectral and self.radiance.out_type() not in (
+                mi.FieldValueType.Float, mi.FieldValueType.Spectrum):
+            raise ValueError('Layered emission requires spectral radiance or an explicit '
+                             'RGB radiance reconstruction field.')
         self.mesh_normal = (props.get_texture('mesh_normal')
                             if 'mesh_normal' in props else None)
         self.correct = props.get('bump_map_correction', True)
@@ -30,12 +34,21 @@ class LayeredEmission(TextureBase):
         if self.coat:
             if self.openpbr_fuzz:
                 raise ValueError('Native OpenPBR coat attenuation of emission is unsupported.')
+            ior = props.get('clearcoat_ior', 1.5)
+            if mi.is_spectral and isinstance(ior, mi.Field) and ior.out_type() != mi.FieldValueType.Float:
+                raise ValueError('Spectral layered emission requires a scalar clearcoat_ior.')
             cycles_ggx.prepare(schlick=True)
             self.inputs.update(
                 clearcoat=props.get_unbounded_texture('clearcoat'),
                 clearcoat_ior=props.get_unbounded_texture('clearcoat_ior', 1.5),
                 clearcoat_tint=props.get_unbounded_texture('clearcoat_tint', 1.),
                 clearcoat_roughness=props.get_texture('clearcoat_roughness', 0.))
+
+    def out_type(self):
+        return mi.FieldValueType.Spectrum if mi.is_spectral else mi.FieldValueType.Color3
+
+    def out_dim(self):
+        return dr.size_v(mi.UnpolarizedSpectrum) if mi.is_spectral else 3
 
     def traverse(self, callback):
         callback.put('radiance', self.radiance, mi.ParamFlags.Differentiable)
@@ -44,7 +57,7 @@ class LayeredEmission(TextureBase):
         for name, value in self.inputs.items():
             callback.put(name, value, mi.ParamFlags.Differentiable)
 
-    def eval_color3(self, si, active=True):
+    def _shading_query(self, si, active):
         # Area's light sampling uses the geometric frame. A direct hit
         # supplies the mesh's interpolated frame. Reconstruct the same
         # world-space shading normal for both strategies from the optional
@@ -59,17 +72,20 @@ class LayeredEmission(TextureBase):
         query = mi.SurfaceInteraction3f(si)
         query.sh_frame = mi.Frame3f(normal)
         query.wi = query.to_local(view)
+        return query, view
+
+    def _apply_layers(self, result, query, view, active):
+        geom = mi.Vector3f(query.n)
         sign = dr.dot(view, geom)
-        normal = dr.mulsign(normal, sign)
+        normal = dr.mulsign(mi.Vector3f(query.sh_frame.n), sign)
         mu = dr.dot(view, normal)
 
         def scalar(key):
             return dr.maximum(self.inputs[key].eval_1(query, active), 0.)
 
         def color(key):
-            return dr.maximum(self.inputs[key].eval(query, active), 0.)
+            return dr.maximum(spectral_color(self.inputs[key], query, active), 0.)
 
-        result = self.radiance.eval(query, active)
         if self.sheen:
             coverage = scalar('sheen')
             energy = microfiber.lookup(mu, scalar('sheen_roughness'),
@@ -90,14 +106,33 @@ class LayeredEmission(TextureBase):
                 scalar('clearcoat'), color('clearcoat_tint'), eta, mu, reflectance)
         return dr.select(active, result, 0.)
 
+    def eval_spec(self, si, active=True):
+        query, view = self._shading_query(si, active)
+        return self._apply_layers(self.radiance.eval(query, active), query, view, active)
+
+    def eval_color3(self, si, active=True):
+        if mi.is_spectral:
+            raise ValueError('Spectral layered emission provides sampled radiance through eval().')
+        return mi.Color3f(self.eval_spec(si, active))
+
     def eval_3(self, si, active=True):
-        return mi.Color3f(self.eval_color3(si, active))
+        return self.eval_color3(si, active)
 
     def eval_1(self, si, active=True):
-        return mi.luminance(self.eval_3(si, active))
+        value = self.eval_spec(si, active)
+        return dr.mean(value) if mi.is_spectral else mi.luminance(value)
 
     def sample_spectrum(self, si, sample, active=True):
-        return si.wavelengths, self.eval_color3(si, active)
+        if not mi.is_spectral:
+            return si.wavelengths, self.eval_color3(si, active)
+        query, view = self._shading_query(si, active)
+        wavelengths, weight = self.radiance.sample_spectrum(query, sample, active)
+        query.wavelengths = wavelengths
+        return wavelengths, self._apply_layers(weight, query, view, active)
+
+    def pdf_spectrum(self, si, active=True):
+        query, _ = self._shading_query(si, active)
+        return self.radiance.pdf_spectrum(query, active)
 
     def is_spatially_varying(self):
         return (self.mesh_normal is not None or self.radiance.is_spatially_varying() or

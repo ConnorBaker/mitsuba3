@@ -619,10 +619,14 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Ensure attenuation factor is in [0, 1]
         sanitize = lambda x: dr.select(dr.isfinite(x), dr.clip(x, 0, 1), 0)
-        layering = lambda albedo, weight, attenuation: sanitize(
-            attenuation * (1.0 - dr.max(albedo * weight /
-                                          dr.select(attenuation > 0., attenuation, 1.)))
-        )
+
+        def layering(albedo, weight, attenuation):
+            fraction = albedo * weight / dr.select(attenuation > 0., attenuation, 1.)
+            # Cycles' maximum is an RGB rule. A wavelength's throughput
+            # must be independent of the other wavelengths in its packet.
+            if not mi.is_spectral:
+                fraction = dr.max(fraction)
+            return sanitize(attenuation * (1.0 - fraction))
 
         # Sheen lobe
         if self.has_sheen:
@@ -728,10 +732,10 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 if self.cycles_tables:
                     # Cycles uses the transmission color for colored glass.
                     # A black transmission tint leaves a reflective closure.
-                    fss = dr.select(
-                        dr.max(attr.glass_tint) > 0., attr.glass_tint,
-                        generalized_schlick_Fss(glass_f0, glass_eta),
-                    )
+                    has_tint = (attr.glass_tint > 0. if mi.is_spectral
+                                else dr.max(attr.glass_tint) > 0.)
+                    fss = dr.select(has_tint, attr.glass_tint,
+                                    generalized_schlick_Fss(glass_f0, glass_eta))
                     _ms_glass = cycles_ggx.transmission(r, mu, glass_eta, fss)
                 else:
                     _ms_glass = ggx_energy_compensation(
@@ -854,7 +858,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 # multiscatter darkening and the remaining layer budget.
                 # Reducing their product instead leaks the strongest tint
                 # into all three channels, even under a neutral substrate.
-                spent = weights.specular * darkening * dr.max(albedos.specular)
+                albedo = albedos.specular if mi.is_spectral else dr.max(albedos.specular)
+                spent = weights.specular * darkening * albedo
                 attenuation = dr.minimum(dr.maximum(attenuation - spent, 0.), attenuation)
             else:
                 attenuation = layering(effective_albedo, weights.specular, attenuation)

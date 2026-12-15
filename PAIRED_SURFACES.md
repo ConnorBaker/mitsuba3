@@ -1,6 +1,6 @@
 # Blender and OpenPBR surfaces
 
-This branch adds Python plugins for unpolarized JIT RGB rendering. The
+The paired surfaces support unpolarized JIT RGB and spectral rendering. The
 examples use the paired source build with CUDA, OptiX and `cuda_ad_rgb`.
 Select the variant before loading a scene. XML files that use these plugins
 also need the Python environment when reloaded. Direct use of the BSDFs
@@ -21,14 +21,15 @@ paint = mi.load_dict({
 })
 ```
 
-The [OpenPBR 1.1 subset](src/python/python/ad/bsdfs/openpbr.py) covers RGB
-base, rough diffuse, GGX, F82, opacity, tangent normal maps and zero-depth
+The [OpenPBR 1.1 subset](src/python/python/ad/bsdfs/openpbr.py) covers
+base color, rough diffuse, GGX, F82, opacity, tangent normal maps and zero-depth
 transmission. Map `specular_ior` and `specular_weight` independently.
 Both reflection and refraction use the adjusted IOR. Unit IOR and zero
 weight allow straight-through transmission. Bulk interiors attach to a
 shape through MaterialX. Uncoated thin sheets support diffuse scattering
-and two-sided emission. OpenPBR thin glass, dispersion, interference
-and custom tangents are unsupported.
+and two-sided emission. A smooth, fully transmitting uncoated MaterialX
+sheet uses a thin dielectric with absorption on every traversal. Rough thin
+glass, material dispersion, interference and custom tangents need other models.
 
 Anisotropic base and coat GGX use the OpenPBR widths and [directional
 reflection tables](src/python/python/ad/bsdfs/tables/precompute_openpbr.py).
@@ -50,8 +51,7 @@ Active layers require an explicit choice.
 
 Install the native [MaterialX](https://github.com/AcademySoftwareFoundation/MaterialX)
 Python bindings and standard libraries for the active Python version.
-The tested definitions are from MaterialX 1.39.4 and include the OpenPBR
-1.1 NodeDef. The optional dependency is imported when converting the file.
+The paired builds use MaterialX 1.39.4–1.39.6 with OpenPBR 1.1 definitions. The optional dependency is imported when converting the file.
 
 ```python
 from mitsuba.python.materialx import load_materialx
@@ -75,7 +75,18 @@ adjustment graphs. Secondary UVs and non-affine image maps fail. Choose
 approximate translator with `translate_standard_surface=True`. Emission
 requires a positive `luminance_scale` in radiance per nit. Bulk surfaces
 emit outwards with clamped opacity. HDR inputs remain unbounded above.
-Layered emission, displacement and explicit volume shaders require separate handling.
+Emission under an unmapped Cycles coat, sheen or native OpenPBR fuzz uses
+the same angular attenuation at light samples and direct hits. Native
+OpenPBR coat emission, mapped layer normals on emitters, displacement
+and explicit volume shaders require separate handling.
+
+Select `cuda_ad_spectral` before calling `load_materialx`. When exporting
+from RGB for a spectral renderer, pass `reconstruct_rgb_spectra=True`.
+Filtering and color math stay in linear RGB. At the final socket these
+graphs become smooth reflectance or D65-modulated radiance. Direct
+spectral fields keep their sampled values. Reconstruction cannot recover
+metamers. The BSDF evaluates attenuation separately at each wavelength.
+Surface IOR stays scalar.
 
 For solids with positive transmission depth or full subsurface weight,
 pass `scene_units_per_meter=1`
@@ -84,7 +95,13 @@ a closed, outward-facing shape in a `volpath` scene. Untagged distances use
 centimeters. The [interior](src/python/python/openpbr_volume.py) applies
 constant RGB attenuation and scattering. Its color floor of 0.001 and
 asymmetry limit of 0.999 follow the [Adobe reference](https://github.com/adobe/openpbr-bsdf/blob/c91aad1d1ce1693e803f039d7c92c2965c4eb013/impl/openpbr_volume_utils.h).
-Zero depth keeps the tint on the surface.
+Zero depth keeps the tint on the surface. Spectral MaterialX interiors
+support pure absorption. The adapter reconstructs transmittance before
+applying the Beer–Lambert logarithm. For a measured spectrum pass a
+`regular` or `irregular` field to `spectral_absorption_medium(depth,
+transmittance)`. Depth is in scene units. Set surface transmission to
+white and use the returned medium as the shape's interior. Colored RGB
+scatter and bulk subsurface radii have no spectral interpretation here.
 
 `subsurface_model="van_de_hulst"` opts into the [OpenPBR albedo
 fit](https://academysoftwarefoundation.github.io/OpenPBR/#model/basesubstrate/subsurface).
