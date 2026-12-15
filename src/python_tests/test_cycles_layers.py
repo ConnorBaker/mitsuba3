@@ -117,3 +117,124 @@ def test_colored_specular_budget(variant_cuda_ad_rgb, ior, r, mu, ggx, multi, mu
         value, pdf = bsdf.eval_pdf(ctx, _interaction(side * mu), mi.Vector3f(0., 0., side))
         dr.assert_allclose(value * math.pi, expected, atol=2.e-6)
         dr.assert_allclose(pdf, 1. / math.pi, atol=1.e-6)
+
+
+def _regular(values):
+    return {'type': 'regular', 'wavelength_min': 400., 'wavelength_max': 700.,
+            'values': values}
+
+
+@pytest.mark.parametrize('profile', ['plain', 'coat_sheen', 'openpbr_fuzz'])
+def test_spectral_layered_emission_packets(variant_cuda_ad_spectral, profile):
+    from mitsuba.python.ad.bsdfs import microfiber
+
+    radiance = _regular('2.0 1.0 0.25 1.5')
+    sheen_tint = _regular('0.2 0.6 0.05 0.45')
+    coat_tint = _regular('0.5 0.2 0.8 0.3')
+    inputs = {'type': 'blender_layered_emission', 'radiance': radiance}
+    if profile == 'coat_sheen':
+        inputs.update(sheen=.8, sheen_tint=sheen_tint, clearcoat=.5,
+                      clearcoat_ior=1.5, clearcoat_tint=coat_tint)
+    elif profile == 'openpbr_fuzz':
+        inputs.update(sheen=.8, openpbr_fuzz=True)
+    field = mi.load_dict(inputs)
+    source = mi.load_dict(radiance)
+    sheen_source = mi.load_dict(sheen_tint)
+    coat_source = mi.load_dict(coat_tint)
+    assert field.out_type() == mi.FieldValueType.Spectrum
+    wavelengths = (430., 500., 610., 690.)
+    for mu in (1., .25, -.7):
+        si = _interaction(mu)
+        si.wavelengths = mi.Spectrum(*wavelengths)
+        actual = field.eval(si)
+        if profile == 'plain':
+            dr.assert_allclose(actual, source.eval(si), atol=1e-6)
+        if profile == 'coat_sheen' and mu == 1.:
+            _, _, albedo = microfiber.lookup(mi.Float(1.), mi.Float(.5))
+            expected = source.eval(si) * (1. - .8 * albedo * sheen_source.eval(si))
+            expected *= .5 + .5 * .96 * coat_source.eval(si)
+            dr.assert_allclose(actual, expected, atol=1e-6, rtol=3e-5)
+        if profile == 'openpbr_fuzz':
+            _, _, energy = microfiber.lookup(mi.Float(abs(mu)), mi.Float(.5), openpbr=True)
+            dr.assert_allclose(actual, source.eval(si) * (1. - .8 * energy), atol=1e-6)
+        for lane, wavelength in enumerate(wavelengths):
+            si.wavelengths = mi.Spectrum(wavelength)
+            dr.assert_allclose(field.eval(si), actual[lane], atol=1e-6, rtol=3e-5)
+        si.wavelengths = mi.Spectrum(*reversed(wavelengths))
+        dr.assert_allclose(field.eval(si), mi.Spectrum(*reversed(tuple(actual))), atol=1e-6)
+        assert dr.all(field.eval(si, False) == 0., axis=None)
+
+        u = mi.Spectrum(.07, .28, .53, .89)
+        generated, weighted = field.sample_spectrum(si, u)
+        expected_wavelengths, _ = source.sample_spectrum(si, u)
+        dr.assert_allclose(generated, expected_wavelengths, atol=1e-5)
+        si.wavelengths = generated
+        proposal = field.pdf_spectrum(si)
+        assert dr.all(proposal > 0., axis=None)
+        dr.assert_allclose(proposal, source.pdf_spectrum(si), atol=1e-7)
+        dr.assert_allclose(weighted * proposal, field.eval(si), atol=2e-6, rtol=3e-5)
+
+
+@pytest.mark.parametrize('mapped', [False, True])
+def test_spectral_layered_area_proposals(variant_cuda_ad_spectral, mapped):
+    radiance = _regular('2.0 1.0 0.25 1.5')
+    field = {'type': 'blender_layered_emission', 'radiance': radiance, 'sheen': .8,
+             'sheen_tint': _regular('0.9 0.2 0.7 0.3'), 'clearcoat': .7,
+             'clearcoat_tint': _regular('0.62 0.21 0.5 0.83')}
+    if mapped:
+        field['mesh_normal'] = {'type': 'rawconstant',
+                                'value': mi.ScalarVector3f(.25, .0, .96)}
+    source = mi.load_dict(radiance)
+    scene = mi.load_dict({'type': 'scene', 'panel': {
+        'type': 'rectangle', 'emitter': {'type': 'area', 'twosided': True,
+                                         'radiance': field}}})
+    light, = scene.emitters()
+    for mu in (.74, -.74):
+        view = mi.Vector3f(math.sqrt(1. - mu**2), 0., mu)
+        it = dr.zeros(mi.Interaction3f)
+        it.p = mi.Point3f(view * 2.)
+        it.wavelengths = mi.Spectrum(430., 500., 610., 690.)
+        ray = mi.Ray3f(it.p, -view)
+        ray.wavelengths = it.wavelengths
+        si = scene.ray_intersect(ray)
+        direct = light.eval(si)
+        ds, weight = light.sample_direction(it, [.5, .5])
+        assert ds.pdf[0] > 0.
+        dr.assert_allclose(light.eval_direction(it, ds), direct, atol=3e-6)
+        dr.assert_allclose(weight * ds.pdf, direct, atol=3e-6)
+
+    for u in (.13, .25, .56, .79):
+        ray, weight = light.sample_ray(0., .46, [.5, .5], [u, .31])
+        reverse = mi.Ray3f(ray.o + ray.d, -ray.d)
+        reverse.wavelengths = ray.wavelengths
+        si = scene.ray_intersect(reverse)
+        assert dr.all(si.is_valid())
+        dr.assert_allclose(weight * source.pdf_spectrum(si),
+                           light.eval(si) * (8. * math.pi), rtol=3e-5, atol=1e-5)
+
+
+def test_spectral_layered_explicit_rgb_radiance(variant_cuda_ad_spectral):
+    color = {'type': 'rawconstant', 'value': mi.ScalarVector3f(.8, .3, .2)}
+    params = {'type': 'blender_layered_emission', 'radiance': color}
+    with pytest.raises((ValueError, RuntimeError), match='explicit RGB radiance'):
+        mi.load_dict(params)
+    radiance = {'type': 'blender_rgb_radiance', 'color': color}
+    layer = mi.load_dict({**params, 'radiance': radiance})
+    direct = mi.load_dict(radiance)
+    si = _interaction(.75)
+    si.wavelengths = mi.Spectrum(430., 500., 610., 690.)
+    dr.assert_allclose(layer.eval(si), direct.eval(si), atol=1e-6)
+
+
+@pytest.mark.parametrize('params,error', [
+    ({'openpbr_fuzz': True, 'clearcoat': .5}, 'coat attenuation'),
+    ({'clearcoat': .5, 'clearcoat_ior': _regular('1.2 1.4 1.5 1.6')}, 'scalar clearcoat_ior'),
+])
+def test_spectral_layered_limits(variant_cuda_ad_spectral, params, error):
+    with pytest.raises((ValueError, RuntimeError), match=error):
+        mi.load_dict({'type': 'blender_layered_emission', 'radiance': 1., **params})
+
+
+def test_layered_emission_polarization_rejection(variant_cuda_ad_spectral_polarized):
+    with pytest.raises((ValueError, RuntimeError), match='unpolarized'):
+        mi.load_dict({'type': 'blender_layered_emission', 'radiance': 1.})

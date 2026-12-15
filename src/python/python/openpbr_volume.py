@@ -71,6 +71,41 @@ def transmission_medium(depth, color, scatter=(0., 0., 0.), anisotropy=0.):
     return _homogeneous([t / depth for t in extinction], albedo, g)
 
 
+def spectral_absorption_medium(depth, transmittance):
+    """Lower a constant transmittance spectrum to a pure-absorption interior.
+
+    The field is sampled before the Beer–Lambert logarithm. A scalar is
+    achromatic. An RGB triple is reconstructed as transmittance by Mitsuba,
+    while a regular or irregular spectrum supplies its measured samples.
+    The depth is in scene units and interface transmission is white.
+    """
+    if isinstance(transmittance, dict):
+        if transmittance.get('type') not in ('regular', 'irregular'):
+            raise ValueError('OpenPBR spectral transmittance requires a uniform sampled spectrum.')
+        color = transmittance
+    else:
+        if isinstance(transmittance, (int, float)):
+            transmittance = (transmittance,) * 3
+        red, green, blue = _rgb(transmittance, 'spectral transmittance')
+        if red == green == blue:
+            return transmission_medium(depth, transmittance)
+        color = _spectrum(transmittance)
+
+    if not isinstance(depth, (int, float)) or not math.isfinite(depth) or depth <= 0.:
+        raise ValueError('OpenPBR transmission_depth must be a positive constant.')
+    # Normalize by the largest optical depth after the existing 0.001 floor.
+    scale = math.log(1000.0) / depth
+    if not 1.17549435e-38 <= scale <= 3.40282346e38:
+        raise ValueError('OpenPBR extinction is outside the finite float32 scale range.')
+    return {
+        'type': 'homogeneous', 'scale': scale, 'albedo': 0.,
+        'sigma_t': {'type': 'constvolume', 'value': {
+            'type': 'math', 'in0': color,
+            'expr': '-log(clip(in[0], 0.001, 1.0)) / log(1000.0)',
+        }},
+    }
+
+
 def subsurface_medium(radius, radius_scale, color, anisotropy=0.):
     """Full-weight OpenPBR 1.1 subsurface slab, van de Hulst approximation.
 

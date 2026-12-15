@@ -70,10 +70,65 @@ def test_rgb_to_spectral_export(variant_cuda_ad_rgb):
     assert rgb == load_materialx(doc, luminance_scale=3.)
 
 
-def test_spectral_bulk_guard(variant_cuda_ad_spectral):
+def test_spectral_absorbing_solid(variant_cuda_ad_spectral):
     doc, surface = _material()
     surface.setInputValue('transmission_weight', 1.)
     surface.setInputValue('transmission_color', mx.Color3(.1, .8, .5))
     surface.setInputValue('transmission_depth', 1.)
-    with pytest.raises(MaterialXError, match='spectral medium'):
-        load_materialx(doc, scene_units_per_meter=1.)
+    result = load_materialx(doc, scene_units_per_meter=2.)
+    assert result['bsdf']['transmission_color'] == 1.
+    medium = mi.load_dict(result['interior'])
+    mei = dr.zeros(mi.MediumInteraction3f)
+    mei.wavelengths = mi.Spectrum(430., 481., 590., 680.)
+    _, _, sigma = medium.get_scattering_coefficients(mei)
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.wavelengths = mei.wavelengths
+    value = mi.load_dict({'type': 'srgb', 'color': mi.ScalarColor3f(.1, .8, .5)})
+    # The default MaterialX length unit for OpenPBR is one centimetre.
+    dr.assert_allclose(dr.exp(-.02 * sigma), dr.clip(value.eval(si), .001, 1.), atol=2.e-6)
+    surface.setInputValue('transmission_scatter', mx.Color3(.1, .1, .1))
+    with pytest.raises(MaterialXError, match='transmission_scatter'):
+        load_materialx(doc, scene_units_per_meter=2.)
+
+
+@pytest.mark.parametrize('textured', [False, True])
+def test_spectral_emission_below_coat(variant_cuda_ad_spectral, textured):
+    doc, surface = _material()
+    surface.setInputValue('coat_weight', .5)
+    surface.setInputValue('coat_color', mx.Color3(.32, .45, .81))
+    surface.setInputValue('coat_ior', 1.5)
+    surface.setInputValue('coat_roughness', 0.)
+    surface.setInputValue('emission_luminance', 4.)
+    if textured:
+        checker = doc.addNode('checkerboard', 'Pattern', 'color3')
+        checker.setInputValue('color1', mx.Color3(.5, .1, .9))
+        checker.setInputValue('color2', mx.Color3(.3, .8, .2))
+        surface.setConnectedNode('emission_color', checker)
+        surface.setConnectedNode('coat_color', checker)
+    else:
+        surface.setInputValue('emission_color', mx.Color3(.8, .5, .7))
+    params = load_materialx(doc, layer_model='cycles', luminance_scale=2.)
+    graph = params['emitter']['radiance']
+    assert graph['type'] == 'blender_layered_emission'
+    if textured:
+        assert graph['radiance']['type'] == 'blender_rgb_radiance'
+        assert graph['clearcoat_tint']['type'] == 'blender_rgb_reflectance'
+    surface.setInputValue('coat_weight', 0.)
+    bare = load_materialx(doc, layer_model='cycles', luminance_scale=2.)
+    coated = mi.load_dict(params['emitter'])
+    source = mi.load_dict(bare['emitter'])
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.uv = mi.Point2f(.18, .35)
+    si.wi = mi.Vector3f(0., 0., 1.)
+    si.n = mi.Normal3f(0., 0., 1.)
+    si.sh_frame = mi.Frame3f(si.n)
+    si.wavelengths = mi.Spectrum(430., 500., 610., 690.)
+    if textured:
+        tint = mi.load_dict(graph['clearcoat_tint']).eval(si)
+    else:
+        color = mi.ScalarColor3f(.32, .45, .81)
+        tint = mi.load_dict({'type': 'srgb', 'color': color}).eval(si)
+    # At normal incidence .04 reflects. Half the source has no coating.
+    expected = source.eval(si) * (.5 + .5 * .96 * tint)
+    assert dr.all(expected > 0., axis=None)
+    dr.assert_allclose(coated.eval(si), expected, atol=3.e-6, rtol=1.e-5)

@@ -824,7 +824,7 @@ def _distance_in_meters(shader, name, depth):
         raise MaterialXError(f'Unsupported {name} unit {unit!r}.') from exc
 
 
-def _apply_transmission_volume(result, shader, value, scene_units_per_meter):
+def _apply_transmission_volume(result, shader, value, scene_units_per_meter, reconstruct):
     depth = value('transmission_depth')
     if not depth:
         return
@@ -836,13 +836,17 @@ def _apply_transmission_volume(result, shader, value, scene_units_per_meter):
     if value('geometry_opacity') != 1.:
         raise MaterialXError('OpenPBR transmission_depth requires geometry_opacity=1 '
                              'on the entire boundary.')
-    from .openpbr_volume import transmission_medium
-    depth_m = _distance_in_meters(shader, 'transmission_depth', depth)
+    from .openpbr_volume import spectral_absorption_medium, transmission_medium
+    distance = _distance_in_meters(shader, 'transmission_depth', depth) * scene_units_per_meter
+    color, scatter = value('transmission_color'), value('transmission_scatter')
+    if reconstruct and scatter != (0., 0., 0.):
+        raise MaterialXError('Spectral MaterialX transmission requires zero transmission_scatter.')
     try:
-        medium = transmission_medium(depth_m * scene_units_per_meter,
-                                     value('transmission_color'),
-                                     value('transmission_scatter'),
-                                     value('transmission_scatter_anisotropy'))
+        if reconstruct:
+            medium = spectral_absorption_medium(distance, color)
+        else:
+            medium = transmission_medium(distance, color, scatter,
+                                         value('transmission_scatter_anisotropy'))
     except ValueError as exc:
         raise MaterialXError(str(exc)) from exc
     # At positive depth both interfaces transmit without an extra color
@@ -988,6 +992,9 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     with ``reconstruct_rgb_spectra=True``, reconstruct linear RGB graphs
     at their color sockets. IOR stays nondispersive. RGB light graphs
     use the D65 convention. No inverse can recover measured spectra.
+    Pure absorption applies the Beer–Lambert logarithm to reconstructed
+    transmittance. Scattering and bulk subsurface models need additional
+    spectral data.
     Select
     ``layer_model='openpbr_coat'`` for albedo-scaled opaque coat and fuzz, or
     ``layer_model='cycles'`` for Cycles coat/fuzz attenuation. Emission below
@@ -1023,9 +1030,10 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
     geometry, visibility and rendering properties. Documents stay unchanged.
     """
     import mitsuba as mi
-    if getattr(mi, 'is_polarized', False):
-        raise MaterialXError('MaterialX OpenPBR requires unpolarized transport.')
-    reconstruct = reconstruct_rgb_spectra or getattr(mi, 'is_spectral', False)
+    # A document can be converted under a different variant than the
+    # eventual scene. The BSDF validates the actual transport at load time.
+    reconstruct = reconstruct_rgb_spectra or (
+        getattr(mi, 'is_spectral', False) and not mi.is_polarized)
     if reconstruct and opaque_film:
         raise MaterialXError('Opaque film requires unpolarized RGB.')
     if scene_units_per_meter is not None and (
@@ -1116,6 +1124,10 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
         raise MaterialXError("OpenPBR specular_ior must be finite and positive.")
     result = {'bsdf': params}
     if thin and value('transmission_weight'):
+        # A clear window lowers to a built-in dielectric that would
+        # otherwise bypass the OpenPBR plugin's polarization guard.
+        if getattr(mi, 'is_polarized', False):
+            raise MaterialXError('MaterialX thin windows require unpolarized transport.')
         result['bsdf'] = _thin_window(params, value, reconstruct)
     elif thin:
         # Radius and radius_scale have no effect for an infinitesimal sheet.
@@ -1124,17 +1136,16 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
             for key in ('subsurface_weight', 'subsurface_color', 'subsurface_scatter_anisotropy'):
                 params[key] = _field(value(key))
     elif subsurface:
+        if reconstruct:
+            raise MaterialXError('Spectral bulk subsurface requires spectral mean free paths.')
         _apply_subsurface(result, shader, value, scene_units_per_meter)
     else:
-        _apply_transmission_volume(result, shader, value, scene_units_per_meter)
-    if reconstruct:
-        if 'interior' in result:
-            raise MaterialXError('MaterialX RGB bulk coefficients require a spectral medium model.')
-        if result['bsdf'] is params:
-            for key in ('base_color', 'specular_color', 'transmission_color',
-                        'coat_color', 'fuzz_color', 'subsurface_color'):
-                if key in params:
-                    params[key] = _reconstruct_color(params[key])
+        _apply_transmission_volume(result, shader, value, scene_units_per_meter, reconstruct)
+    if reconstruct and result['bsdf'] is params:
+        for key in ('base_color', 'specular_color', 'transmission_color',
+                    'coat_color', 'fuzz_color', 'subsurface_color'):
+            if key in params:
+                params[key] = _reconstruct_color(params[key])
     intensity = _emissive('emission_luminance', value('emission_luminance'))
     if intensity:
         if layered and ((coat and layer_model != 'cycles')
@@ -1152,8 +1163,6 @@ def load_materialx(source, material=None, *, geometry=None, look=None,
         # leaving a bulk surface towards the interior. Sheets emit on both sides.
         radiance = _field(emission)
         if reconstruct:
-            if layered:
-                raise MaterialXError('Layered MaterialX emission requires unpolarized RGB.')
             radiance = _reconstruct_color(radiance, radiance=True)
         if layered:
             radiance = {'type': 'blender_layered_emission', 'radiance': radiance}
