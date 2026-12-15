@@ -384,6 +384,11 @@
         "spectrum": "Spectrum<Float, 4>"
     },
 
+    "cuda_ad_spectral_1": {
+        "float": "dr::DiffArray<JitBackend::CUDA, float>",
+        "spectrum": "Spectrum<Float, 1>"
+    },
+
     "cuda_ad_spectral_double": {
         "float": "dr::DiffArray<JitBackend::CUDA, double>",
         "spectrum": "Spectrum<Float, 4>"

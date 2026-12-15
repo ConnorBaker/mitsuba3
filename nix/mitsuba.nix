@@ -136,10 +136,13 @@ let
   # backend, then the optional `ad` feature (JIT backends only -- the template
   # defines no scalar_ad_* variants), then a color representation, then the
   # optional `polarized` and `double` features, in that order. This
-  # enumeration is exactly the 60 variant names the template defines;
+  # enumeration includes the single-wavelength CUDA variant for dispersive rays.
   # `MI_DEFAULT_VARIANTS` can only select among defined names, so anything
   # outside this list would fail the build much later with a far worse error.
-  validVariants =
+  validVariants = [
+    "cuda_ad_spectral_1"
+  ]
+  ++
     lib.concatMap
       (
         backend:
@@ -194,7 +197,8 @@ assert lib.assertMsg (unknownVariants == [ ]) ''
   mitsubaVariants contains unknown variant name(s): ${lib.concatStringsSep ", " unknownVariants}
   A variant is <backend>[_ad]_<color>[_polarized][_double] with backend one of
   scalar/llvm/cuda (ad requires llvm or cuda) and color one of
-  mono/rgb/spectral -- see resources/mitsuba.conf.template.
+  mono/rgb/spectral. The single-wavelength variant is cuda_ad_spectral_1.
+  See resources/mitsuba.conf.template.
 '';
 assert lib.assertMsg (lib.elem "scalar_rgb" mitsubaVariants) ''
   mitsubaVariants must include "scalar_rgb": Mitsuba's plugin registry and

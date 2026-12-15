@@ -6,7 +6,8 @@ import numpy as np
 
 def spectral_si():
     si = dr.zeros(mi.SurfaceInteraction3f)
-    si.wavelengths = type(si.wavelengths)(450., 550., 600., 650.)
+    samples = [450., 550., 600., 650.]
+    si.wavelengths = [mi.Float(samples)] if mi.MI_WAVELENGTH_SAMPLES == 1 else samples
     return si
 
 

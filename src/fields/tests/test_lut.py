@@ -186,7 +186,8 @@ def test10_spectral_color_map(variants_all_spectral):
     """RGB entries of a color map are upsampled and interpolated as spectra"""
     tex = make(table([1, 0, 0], [0, 0, 1]), input=0.25)
     si = si_at()
-    si.wavelengths = type(si.wavelengths)(450, 500, 600, 650)
+    samples = [450, 500, 600, 650]
+    si.wavelengths = [mi.Float(samples)] if mi.MI_WAVELENGTH_SAMPLES == 1 else samples
 
     a = mi.load_dict({ 'type': 'srgb', 'color': [1, 0, 0] }).eval(si)
     b = mi.load_dict({ 'type': 'srgb', 'color': [0, 0, 1] }).eval(si)
@@ -215,7 +216,8 @@ def test11_spectral_color_map_grad(variants_all_ad_spectral):
     params.update()
 
     si = si_at()
-    si.wavelengths = type(si.wavelengths)(450, 500, 600, 650)
+    samples = [450, 500, 600, 650]
+    si.wavelengths = [mi.Float(samples)] if mi.MI_WAVELENGTH_SAMPLES == 1 else samples
     dr.backward(dr.sum(tex.eval(si)))
     grad = dr.grad(params['data']).numpy()
     assert np.all(np.isfinite(grad)) and np.all(np.abs(grad).reshape(2, 3).sum(1) > 0)
@@ -226,7 +228,8 @@ def test12_spectral_curves(variants_all_spectral):
     color = { 'type': 'srgb', 'color': [0.5, 0.5, 0.5] }
     tex = make(table(0, 2), curve=True, input=color)
     si = si_at()
-    si.wavelengths = type(si.wavelengths)(450, 500, 600, 650)
+    samples = [450, 500, 600, 650]
+    si.wavelengths = [mi.Float(samples)] if mi.MI_WAVELENGTH_SAMPLES == 1 else samples
     dr.assert_allclose(tex.eval(si), 2 * mi.load_dict(color).eval(si), atol=1e-6)
 
     tex = make(table([0, 0, 0], [1, 0.5, 2]), curve=True, input=color)
