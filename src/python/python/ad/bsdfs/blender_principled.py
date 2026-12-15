@@ -185,13 +185,19 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         self._initialize_lobes()
 
-        # Ensure pre-computed tables are fetched outside of rendering kernel
+        # Keep references to the shared lookup data on the BSDF. A frozen
+        # render traverses instance attributes, while module caches are hidden.
         if self.cycles_tables:
-            cycles_ggx.prepare(glass=self.has_transmission, schlick=True)
-        elif self.has_clearcoat or self.has_specular or self.has_sheen:
-            fetch_table("ggx_gen_schlick_ior_s")
+            self._ggx_tables = cycles_ggx.prepare(glass=self.has_transmission, schlick=True)
+        else:
+            names = ["ggx_gen_schlick_ior_s"]
+            if self.multiscatter:
+                names.extend(("ggx_E", "ggx_Eavg"))
+                if self.has_transmission:
+                    names.extend(("ggx_glass_E", "ggx_glass_inv_E"))
+            self._ggx_tables = tuple(fetch_table(name) for name in names)
         if self.has_sheen:
-            microfiber.prepare()
+            self._sheen_coefficients = microfiber.prepare()
 
     def traverse(self, cb):
         F = mi.ParamFlags

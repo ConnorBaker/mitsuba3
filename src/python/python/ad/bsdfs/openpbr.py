@@ -218,7 +218,7 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
 
     def _prepare_ggx(self):
         if self.cycles_tables and (self.has_anisotropic or self.has_clearcoat_anisotropic):
-            openpbr_ggx.prepare()
+            self._anisotropic_tables = openpbr_ggx.prepare()
 
     def _reflection_compensation(self, attr, wi, fresnel_avg):
         if attr.specular_axes is not None:

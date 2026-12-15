@@ -17,8 +17,7 @@ def _average():
 
 def prepare():
     """Load Dr.Jit textures outside any symbolic recording."""
-    _directional()
-    _average()
+    return _directional(), _average()
 
 
 def _texel(x, size):
