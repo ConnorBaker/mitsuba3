@@ -120,13 +120,9 @@ Medium<Float, Spectrum>::sample_interaction(const Ray3f &ray, Float sample,
     maxt = dr::minimum(ray.maxt, maxt);
 
     auto combined_extinction = get_majorant(mei, active);
-    Float m                  = combined_extinction[0];
-    if constexpr (is_rgb_v<Spectrum>) { // Handle RGB rendering
-        dr::masked(m, channel == 1u) = combined_extinction[1];
-        dr::masked(m, channel == 2u) = combined_extinction[2];
-    } else {
-        DRJIT_MARK_USED(channel);
-    }
+    Float m = combined_extinction[0];
+    for (size_t i = 1; i < dr::size_v<UnpolarizedSpectrum>; ++i)
+        dr::masked(m, channel == i) = combined_extinction[i];
 
     Float sampled_t = dr::select(m > 0.f, mint - dr::log(1 - sample) / dr::select(m > 0.f, m, 1.f),
                                  dr::Infinity<Float>);

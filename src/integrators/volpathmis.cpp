@@ -158,8 +158,10 @@ public:
         WeightMatrix p_over_f_nee = dr::full<WeightMatrix>(1.f);
 
         UInt32 channel = 0;
-        if (is_rgb_v<Spectrum>) {
-            uint32_t n_channels = (uint32_t) dr::size_v<Spectrum>;
+        if constexpr (is_rgb_v<Spectrum> || (is_spectral_v<Spectrum> && SpectralMis)) {
+            // Pathwise MIS averages the density of the complete path under
+            // all wavelength proposals. Pick that wavelength once per path.
+            constexpr uint32_t n_channels = dr::size_v<UnpolarizedSpectrum>;
             channel = (UInt32) dr::minimum(sampler->next_1d(active) * n_channels, n_channels - 1);
         }
 
