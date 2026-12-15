@@ -103,6 +103,15 @@ transmittance)`. Depth is in scene units. Set surface transmission to
 white and use the returned medium as the shape's interior. Colored RGB
 scatter and bulk subsurface radii have no spectral interpretation here.
 
+For a homogeneous medium with measured scattering and extinction, use
+`mitsuba.python.spectral_volume.measured_scattering_medium(wavelengths_nm,
+sigma_s, sigma_t, g=0.)` in `cuda_ad_spectral` with `volpathmis` and spectral
+MIS enabled. Both coefficients are per scene unit. They interpolate linearly
+before the albedo division. Supply a common increasing grid covering the
+detector, since both vanish outside the table. A single Henyey–Greenstein
+anisotropy applies to all wavelengths. Zero extinction everywhere returns
+`None` so the caller can omit the interior.
+
 `subsurface_model="van_de_hulst"` opts into the [OpenPBR albedo
 fit](https://academysoftwarefoundation.github.io/OpenPBR/#model/basesubstrate/subsurface).
 It assumes an index-matched boundary. Surface IOR and roughness can
