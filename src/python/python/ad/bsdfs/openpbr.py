@@ -1,6 +1,7 @@
-"""OpenPBR 1.1 surface inputs on the fork's RGB GGX and rough diffuse lobes.
+"""OpenPBR 1.1 surface inputs on the fork's GGX and rough diffuse lobes.
 
 This implementation covers surface reflection and zero-depth transmission.
+Unpolarized spectral variants use a sampled packet with nondispersive IOR.
 The model uses the paired renderer's microfacet sampling, energy tables and
 shading-frame corrections. It does not claim equivalence to a particular
 reference renderer. Choose the published albedo-scaling approximation for
@@ -15,7 +16,7 @@ import mitsuba as mi
 
 from . import cycles_ggx, openpbr_ggx
 from .blender_principled import BlenderPrincipledBSDF
-from .common import is_active
+from .common import is_active, spectral_color
 from .lobes import eta_to_r0, fresnel_dielectric
 
 
@@ -51,9 +52,8 @@ _UNSUPPORTED = ('transmission_depth',
 
 
 def _validate(props):
-    if not mi.is_rgb or mi.is_polarized:
-        raise ValueError("open_pbr_surface requires a JIT RGB variant. "
-                         "Spectral and polarization semantics are unsupported.")
+    if mi.is_polarized or not (mi.is_rgb or mi.is_spectral):
+        raise ValueError("open_pbr_surface requires an unpolarized RGB or spectral variant.")
     for key in _UNSUPPORTED:
         if key in props and is_active(props, key):
             raise ValueError(f"open_pbr_surface does not support active '{key}'.")
@@ -96,6 +96,11 @@ def _validate(props):
         eta = float(eta)
     elif not paired or not isinstance(eta, mi.Field):
         raise ValueError("A spatial specular_ior requires a Field and cycles_tables=True.")
+    if mi.is_spectral:
+        for key, value in (('specular_ior', eta), ('coat_ior', props.get('coat_ior', 1.6))):
+            if isinstance(value, mi.Field) and value.out_type() != mi.FieldValueType.Float:
+                raise ValueError(f"Spectral open_pbr_surface requires a scalar '{key}'. "
+                                 "Wavelength-dependent indices are unsupported.")
     if not paired and is_active(props, 'transmission_weight'):
         weight = props.get('specular_weight', 1.0)
         if eta == 1.0 or not isinstance(weight, (int, float)) or weight <= 0:
@@ -176,7 +181,7 @@ def coat_scaling(a, cos_i, cos_o):
 
 
 class OpenPBRSurface(BlenderPrincipledBSDF):
-    """RGB surface subset with independent diffuse, metallic and glass colors."""
+    """Surface subset with independent diffuse, metallic and glass colors."""
 
     supports_spatial_indices = True
 
@@ -280,7 +285,7 @@ class OpenPBRSurface(BlenderPrincipledBSDF):
             a.coat_base_roughness = dr.lerp(1., a.roughness, dr.lerp(f0, 1., a.metallic))
         if self.has_transmission:
             a.transmission = dr.clip(a.transmission, 0.0, 1.0)
-            a.glass_tint = dr.clip(self.transmission_color.eval(si, active), 0.0, 1.0)
+            a.glass_tint = dr.clip(spectral_color(self.transmission_color, si, active), 0.0, 1.0)
             # OpenPBR 1.1, Dielectric base. An internal reflection cannot
             # receive the initial highlight tint. The incident direction
             # here still has its original sign, before two-sided evaluation.
