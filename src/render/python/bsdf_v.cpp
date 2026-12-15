@@ -97,6 +97,14 @@ public:
         NB_OVERRIDE(eval_pdf, ctx, si, wo, active);
     }
 
+    std::tuple<Spectrum, Float, BSDFSample3f, Spectrum>
+    eval_pdf_sample(const BSDFContext &ctx,
+                    const SurfaceInteraction3f &si,
+                    const Vector3f &wo, Float sample1, const Point2f &sample2,
+                    Mask active) const override {
+        NB_OVERRIDE(eval_pdf_sample, ctx, si, wo, sample1, sample2, active);
+    }
+
     Spectrum eval_null(const SurfaceInteraction3f &si,
                        Mask active) const override {
         NB_OVERRIDE(eval_null, si, active);
