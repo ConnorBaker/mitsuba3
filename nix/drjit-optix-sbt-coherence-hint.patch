@@ -1,0 +1,223 @@
+--- a/ext/drjit-core/include/drjit-core/optix.h
++++ b/ext/drjit-core/include/drjit-core/optix.h
+@@ -188,14 +188,11 @@
+   * remaining queries entirely.
+   *
+   * Shader execution reordering can be requested by using the \c reorder flag.
+-  * When the flag is set, the reordering will use the interesected shape's ID
+-  * as a sorting key. In addtion, an extra reordering hint can be passed in the
+-  * \c reorder_hit argument of which only the the last \c reorder_hint_num_bits
+-  * will be used (starting from the lowest signifcant bit). The hint will serve
+-  * as an extra sorting level for threads that intersected the same shape. The
+-  * hint is optional, it can be discared by setting \c reorder_hint_num_bits to
+-  * 0. If you wish to completely ignore the intersected shape's ID for the
+-  * reordering, \ref jit_reorder is more appropriate. Finally, if some threads
++  * An optional coherence hint can be passed in the \c reorder_hint array.
++  * The lowest \c reorder_hint_num_bits bits are used after the hit object's
++  * shader ID and before the hit object's spatial information. Set the bit
++  * count to zero to omit the hint. Use \ref jit_reorder to reorder without
++  * considering the current hit object. Finally, if some threads
+   * are masked with \c mask, they will still take part in the reordering and
+   * will be grouped together. Note that if \c JitFlag::ShaderExecutionReordering
+   * is not set, the \c reorder flag will be ignored.
+@@ -242,6 +239,25 @@
+     int invoke, uint32_t mask, uint32_t pipeline, uint32_t sbt);
+
++#define DRJIT_OPTIX_SBT_HINT 1
++
+ /**
++ * \brief Trace and reorder using a coherence hint stored in the hit record.
++ *
++ * Like \ref jit_optix_ray_trace with reordering enabled, but obtains the
++ * hint from one UInt32 at \c hint_byte_offset within the SBT record's
++ * application data, after the OptiX record header. The offset must be aligned
++ * and fit in every hit record. The lowest \c hint_num_bits bits are used
++ * (between one and 16). Missed and masked lanes receive a zero hint. The
++ * existing ShaderExecutionReordering flag still controls whether reordering
++ * takes place. The hint affects lane scheduling only.
++ */
++extern JIT_EXPORT void jit_optix_ray_trace_with_sbt_hint(
++    uint32_t n_args, uint32_t *args, uint32_t n_hit_object_field,
++    const OptixHitObjectField *hit_object_fields, uint32_t *hit_object_out,
++    uint32_t hint_byte_offset, uint32_t hint_num_bits, int invoke,
++    uint32_t mask, uint32_t pipeline, uint32_t sbt);
++
++/**
+  * \brief Read data from \c OptixHitObjectField::SBTDataPointer
+  *
+  * When querying the OptixHitObjectField::SBTDataPointer field during a
+--- a/ext/drjit-core/src/optix.h
++++ b/ext/drjit-core/src/optix.h
+@@ -56,7 +56,8 @@
+     uint32_t n_args, uint32_t *args, uint32_t n_hit_object_field,
+     const OptixHitObjectField *hit_object_fields, uint32_t *hit_object_out,
+     int reorder, uint32_t reorder_hint, uint32_t reorder_hint_num_bits,
+-    int invoke, uint32_t mask, uint32_t pipeline, uint32_t sbt);
++    int invoke, uint32_t mask, uint32_t pipeline, uint32_t sbt,
++    uint32_t reorder_hint_sbt_offset = UINT32_MAX);
+
+ // Read data from the SBT data buffer
+ extern uint32_t jitc_optix_sbt_data_load(uint32_t sbt_data_ptr, VarType type,
+--- a/ext/drjit-core/src/api.cpp
++++ b/ext/drjit-core/src/api.cpp
+@@ -1489,6 +1489,19 @@
+     jitc_optix_ray_trace(n_args, args, n_hit_object_field, hit_object_fields,
+                          hit_object_out, reorder, reorder_hint,
+                          reorder_hint_num_bits, invoke, mask, pipeline, sbt);
++}
++
++void jit_optix_ray_trace_with_sbt_hint(
++    uint32_t n_args, uint32_t *args, uint32_t n_hit_object_field,
++    const OptixHitObjectField *hit_object_fields, uint32_t *hit_object_out,
++    uint32_t hint_byte_offset, uint32_t hint_num_bits, int invoke,
++    uint32_t mask, uint32_t pipeline, uint32_t sbt) {
++    lock_guard guard(state.lock);
++    if (hint_num_bits == 0 || hint_num_bits > 16 || hint_byte_offset == UINT32_MAX)
++        jitc_raise("jit_optix_ray_trace_with_sbt_hint(): invalid coherence hint!");
++    jitc_optix_ray_trace(n_args, args, n_hit_object_field, hit_object_fields,
++                        hit_object_out, 1, 0, hint_num_bits, invoke, mask,
++                        pipeline, sbt, hint_byte_offset);
+ }
+
+ uint32_t jit_optix_sbt_data_load(uint32_t sbt_data_ptr, VarType type,
+--- a/ext/drjit-core/src/trace.h
++++ b/ext/drjit-core/src/trace.h
+@@ -11,6 +11,7 @@
+     bool reorder;
+     uint32_t reorder_hint;
+     uint32_t reorder_hint_num_bits;
++    uint32_t reorder_hint_sbt_offset;
+ #endif
+
+     ~TraceData() {
+--- a/ext/drjit-core/src/optix_core.cpp
++++ b/ext/drjit-core/src/optix_core.cpp
+@@ -656,7 +656,7 @@
+                           uint32_t *hit_object_out, int reorder,
+                           uint32_t reorder_hint, uint32_t reorder_hint_num_bits,
+                           int invoke, uint32_t mask, uint32_t pipeline,
+-                          uint32_t sbt) {
++                          uint32_t sbt, uint32_t reorder_hint_sbt_offset) {
+     VarType types[]{ VarType::UInt64,  VarType::Float32, VarType::Float32,
+                      VarType::Float32, VarType::Float32, VarType::Float32,
+                      VarType::Float32, VarType::Float32, VarType::Float32,
+@@ -721,9 +721,18 @@
+         if (reorder_hint_num_bits > 16)
+             jitc_fail("jit_optix_ray_trace(): a maximum of 16 bits can be used for "
+                       "the reordering key!");
+-        if ((VarType) jitc_var(reorder_hint)->type != VarType::UInt32)
++        if (reorder_hint_sbt_offset != UINT32_MAX) {
++            const auto *table = (const OptixShaderBindingTable *) jitc_var(sbt)->literal;
++            uint64_t word_end = (uint64_t) OPTIX_SBT_RECORD_HEADER_SIZE +
++                                reorder_hint_sbt_offset + sizeof(uint32_t);
++            if (!table || reorder_hint_sbt_offset % alignof(uint32_t) ||
++                word_end > table->hitgroupRecordStrideInBytes)
++                jitc_raise("jit_optix_ray_trace_with_sbt_hint(): "
++                           "the UInt32 hint does not fit in the SBT payload!");
++        } else if ((VarType) jitc_var(reorder_hint)->type != VarType::UInt32) {
+             jitc_raise("jit_optix_ray_trace(): 'reorder_hint' must be an "
+                        "unsigned 32-bit array.");
++        }
+     }
+
+     // Potentially apply any masks on the mask stack
+@@ -742,6 +751,7 @@
+     td->reorder = reorder;
+     td->reorder_hint = reorder_hint;
+     td->reorder_hint_num_bits = reorder_hint_num_bits;
++    td->reorder_hint_sbt_offset = reorder_hint_sbt_offset;
+     td->indices.reserve(n_args);
+     for (uint32_t i = 0; i < n_args; ++i) {
+         uint32_t id = args[i];
+@@ -760,7 +770,8 @@
+     Variable *v = jitc_var(index);
+     v->optix = 1;
+
+-    if (reorder && reorder_hint_num_bits > 0) {
++    if (reorder && reorder_hint_num_bits > 0 &&
++        reorder_hint_sbt_offset == UINT32_MAX) {
+         v->dep[3] = reorder_hint;
+         jitc_var_inc_ref(reorder_hint);
+     }
+--- a/ext/drjit-core/src/cuda_eval.cpp
++++ b/ext/drjit-core/src/cuda_eval.cpp
+@@ -1606,12 +1606,15 @@
+     // +infinity, the rest to zero). Masked lanes branch over the trace and
+     // missed lanes branch out at the is_hit early-out below, so both keep these.
+     size_t n_fields = td->hit_object_fields.size();
+-    int hit_field = -1;
++    int hit_field = -1, sbt_field = -1;
+     for (uint32_t i = 0; i < n_fields; ++i) {
+         OptixHitObjectField f = (OptixHitObjectField) td->hit_object_fields[i];
+         const char *ty = "u32", *zero = "0";
+         if (f == OptixHitObjectField::RayTMax) { ty = "f32"; zero = "0f7f800000"; }
+-        else if (f == OptixHitObjectField::SBTDataPointer) ty = "b64";
++        else if (f == OptixHitObjectField::SBTDataPointer) {
++            ty = "b64";
++            sbt_field = (int) i;
++        }
+         if (f == OptixHitObjectField::IsHit) hit_field = (int) i;
+         fmt("    .reg.$s $v_out_$u;\n    mov.$s $v_out_$u, $s;\n",
+             ty, v, 32 + i, ty, v, 32 + i, zero);
+@@ -1669,6 +1672,7 @@
+     // =====================================================
+     // 2. Reorder
+     // =====================================================
++    bool sbt_hint = false;
+     if (td->reorder && jit_flag(JitFlag::ShaderExecutionReordering)) {
+         if (some_masked)
+             fmt("\nl_reorder_$u:\n"
+@@ -1676,7 +1680,30 @@
+                 v->reg_index,
+                 valid);
+
+-        if (td->reorder_hint_num_bits == 0) {
++        sbt_hint = td->reorder_hint_sbt_offset != UINT32_MAX;
++        if (sbt_hint) {
++            // A caller may omit either field. Reuse the returned registers when
++            // available and keep the remaining queries on the original path.
++            uint32_t hit = hit_field >= 0 ? (uint32_t) hit_field : (uint32_t) n_fields,
++                     record = sbt_field >= 0 ? (uint32_t) sbt_field : (uint32_t) n_fields + 1;
++            if (hit_field < 0)
++                fmt("    .reg.u32 $v_out_$u;\n", v, 32 + hit);
++            if (sbt_field < 0)
++                fmt("    .reg.b64 $v_out_$u;\n", v, 32 + record);
++
++            jitc_cuda_render_trace_field(v, hit, (uint32_t) OptixHitObjectField::IsHit);
++            fmt("    .reg.pred $v_hint_hit;\n"
++                "    .reg.u32 $v_hint, $v_hint_bits;\n"
++                "    mov.u32 $v_hint, 0;\n"
++                "    mov.u32 $v_hint_bits, $u;\n"
++                "    setp.ne.u32 $v_hint_hit, $v_out_$u, 0;\n"
++                "    @$v_hint_hit call ($v_out_$u), _optix_hitobject_get_sbt_data_pointer, ();\n"
++                "    @$v_hint_hit ld.global.nc.u32 $v_hint, [$v_out_$u+$u];\n"
++                "    call (), _optix_hitobject_reorder, ($v_hint, $v_hint_bits);\n",
++                v, v, v, v, v, td->reorder_hint_num_bits, v, v, 32 + hit,
++                v, v, 32 + record, v, v, v, 32 + record, td->reorder_hint_sbt_offset,
++                v, v);
++        } else if (td->reorder_hint_num_bits == 0) {
+             fmt("    call (), _optix_hitobject_reorder, ($v_z, $v_z);\n", v, v);
+         } else {
+             fmt("    .reg .u32 $v_hint_bits;\n"
+@@ -1698,8 +1725,9 @@
+     // remaining queries (only valid when the invoke below does not run).
+     bool miss_skip = hit_field >= 0 && !td->invoke;
+     if (miss_skip) {
+-        jitc_cuda_render_trace_field(v, (uint32_t) hit_field,
+-                                     td->hit_object_fields[hit_field]);
++        if (!sbt_hint)
++            jitc_cuda_render_trace_field(v, (uint32_t) hit_field,
++                                         td->hit_object_fields[hit_field]);
+         fmt("    .reg.pred $v_hit_p;\n"
+             "    setp.ne.u32 $v_hit_p, $v_out_$u, 0;\n"
+             "    @!$v_hit_p bra l_masked_$u;\n",
+@@ -1708,7 +1736,8 @@
+     }
+
+     for (uint32_t i = 0; i < n_fields; ++i) {
+-        if (miss_skip && (int) i == hit_field)
++        if (((miss_skip || sbt_hint) && (int) i == hit_field) ||
++            (sbt_hint && (int) i == sbt_field))
+             continue;
+         jitc_cuda_render_trace_field(v, i, td->hit_object_fields[i]);
+     }

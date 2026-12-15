@@ -78,6 +78,7 @@ buildPythonPackage (finalAttrs: {
     ./drjit-core-xxhash-memcpy.patch
     ./drjit-import-error.patch
     ./drjit-filtered-texture-grad.patch
+    ./drjit-optix-sbt-coherence-hint.patch
   ];
 
   build-system = [

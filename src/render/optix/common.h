@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <mitsuba/render/optix_api.h>
 
@@ -7,9 +8,14 @@
 struct OptixHitGroupData {
     /// Shape id in Dr.Jit's pointer registry
     uint32_t shape_registry_id;
+    /// Dense scene-local BSDF key. Zero denotes no material.
+    uint32_t material_key;
     /// Data block of the shape's recorded intersection routine (see jit_isect_bind())
     void* data;
 };
+
+static_assert(offsetof(OptixHitGroupData, material_key) == 4);
+static_assert(offsetof(OptixHitGroupData, data) == 8);
 
 template <typename T>
 struct alignas(OPTIX_SBT_RECORD_ALIGNMENT) SbtRecord {

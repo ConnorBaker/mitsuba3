@@ -55,11 +55,11 @@ inline uint32_t optix_pg_slot(ShapeIR::Kind kind) {
  * `prepare_ias()` assigns. ``pg_index`` maps the slots of ``optix_pg_slot()``
  * to entries of ``pg``.
  *
- * The records of custom shapes (those with a ``ShapeIR::isect_func``) only
- * receive their registry id: Dr.Jit writes their header and data pointer for
- * the bound intersection routine before each launch (see jit_isect_bind()).
+ * Custom shape records receive the shape and material IDs here. Dr.Jit
+ * writes their header and intersection data pointer before launch.
+ * Returns the number of distinct material IDs assigned.
  */
-extern MI_EXPORT_LIB void
+extern MI_EXPORT_LIB uint32_t
 fill_hitgroup_records(const std::vector<BlasEntry> &blases,
                       HitGroupSbtRecord *out,
                       const OptixProgramGroup *pg,

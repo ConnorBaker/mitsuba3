@@ -11,6 +11,7 @@
 #include <drjit-core/optix.h> // jit_malloc/free, jit_optix_check, jit_cuda_stream, ...
 
 #include <array>
+#include <tsl/robin_map.h>
 
 NAMESPACE_BEGIN(mitsuba)
 
@@ -20,7 +21,7 @@ MiOptixAccelData::~MiOptixAccelData() {
             jit_free(h.buffer);
 }
 
-void fill_hitgroup_records(const std::vector<BlasEntry> &blases,
+uint32_t fill_hitgroup_records(const std::vector<BlasEntry> &blases,
                            HitGroupSbtRecord *out,
                            const OptixProgramGroup *pg,
                            const uint32_t *pg_index) {
@@ -30,15 +31,21 @@ void fill_hitgroup_records(const std::vector<BlasEntry> &blases,
     // carries the hit shape's registry id (jit_registry_id(g.ctx)), recovered as
     // pi.shape on the device. Custom shapes leave the header and data pointer
     // to Dr.Jit, which writes them for the bound intersection routine.
+    tsl::robin_map<const void *, uint32_t> material_keys;
     for (const BlasEntry &b : blases) {
         for (const ShapeIR &g : b.geoms) {
-            HitGroupSbtRecord rec{ { jit_registry_id(g.ctx), nullptr } };
+            uint32_t material_key = 0;
+            if (g.material)
+                material_key = material_keys.try_emplace(
+                    g.material, (uint32_t) material_keys.size() + 1).first->second;
+            HitGroupSbtRecord rec{ { jit_registry_id(g.ctx), material_key, nullptr } };
             if (!g.isect_func)
                 jit_optix_check(optixSbtRecordPackHeader(
                     pg[pg_index[optix_pg_slot(g.kind)]], &rec));
             *out++ = rec;
         }
     }
+    return (uint32_t) material_keys.size();
 }
 
 /**

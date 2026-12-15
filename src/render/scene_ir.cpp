@@ -77,6 +77,8 @@ SceneIR SceneIRBuilder<Float, Spectrum>::build(Scene<Float, Spectrum> *scene) {
     // JIT variants intersect custom shapes through their recorded routines
     auto describe = [&](const Shape<Float, Spectrum> *shape, ShapeIR &g) {
         shape->describe(g);
+        if constexpr (dr::is_cuda_v<Float>)
+            g.material = shape->bsdf();
         if constexpr (dr::is_jit_v<Float>) {
             if (g.kind == ShapeIR::Kind::Custom) {
                 g.isect_func = record_intersection(shape);

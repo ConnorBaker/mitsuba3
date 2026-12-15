@@ -1,5 +1,11 @@
 # The hsr port stack
 
+The optional CUDA scene parameter `material_thread_reordering` groups rays by
+the hit material when OptiX thread reordering is requested. The Nix build
+applies `nix/drjit-optix-sbt-coherence-hint.patch` to the pinned Dr.Jit sources.
+Other builds need the same patch and a rebuilt Dr.Jit to enable this option.
+The default trace path uses the original Dr.Jit API.
+
 Stacked branches, bottom to top (`git config rebase.updateRefs` is ON in this
 repo, so a rebase of an upper branch drags every stacked ref below it):
 

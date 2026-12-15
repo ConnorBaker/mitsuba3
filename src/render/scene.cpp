@@ -29,6 +29,7 @@ NAMESPACE_BEGIN(mitsuba)
 MI_VARIANT Scene<Float, Spectrum>::Scene(const Properties &props)
     : JitObject<Scene>(props.id()) {
     m_thread_reordering = props.get<bool>("allow_thread_reordering", true);
+    m_material_thread_reordering = props.get<bool>("material_thread_reordering", false);
     m_compact_accel = props.get<bool>("compact_accel", true);
     m_compact_accel_auto = !props.has_property("compact_accel");
     m_portal_data.weight = props.get<ScalarFloat>("portal_weight", .5f);
@@ -1334,6 +1335,7 @@ Scene<Float, Spectrum>::invert_silhouette_sample(const SilhouetteSample3f &ss,
 
 MI_VARIANT void Scene<Float, Spectrum>::traverse(TraversalCallback *cb) {
     cb->put("allow_thread_reordering", m_thread_reordering, ParamFlags::NonDifferentiable);
+    cb->put("material_thread_reordering", m_material_thread_reordering, ParamFlags::NonDifferentiable);
     for (auto& child : m_children) {
         std::string_view id = child->id();
         if (id.empty() || string::starts_with(id, "_unnamed_"))
