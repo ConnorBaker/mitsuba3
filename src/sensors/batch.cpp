@@ -314,12 +314,7 @@ public:
         if (cb.role != dr::TraverseRole::Freeze)
             return;
 
-        Object::traverse_cb(payload, cb);
-        size_t i = 0;
-        dr::traverse_1(this->traverse_cb_fields_(), [&](auto &x) {
-            dr::traverse_fn(x, payload, cb, this->traverse_cb_names_[i++]);
-        });
-
+        Base::traverse_cb(payload, cb);
         dr::traverse_fn(m_sensors_dr, payload, cb, "m_sensors_dr");
         dr::traverse_fn(m_sensors, payload, cb, "m_sensors");
     }
