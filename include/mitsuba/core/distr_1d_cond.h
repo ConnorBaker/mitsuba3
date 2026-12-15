@@ -2,12 +2,24 @@
 
 #include <drjit/dynamic.h>
 #include <drjit/tensor.h>
+#include <mitsuba/core/distr_1d.h>
 #include <mitsuba/core/logger.h>
 #include <mitsuba/core/math.h>
 #include <mitsuba/core/vector.h>
 #include <drjit/traversable_base.h>
 
 NAMESPACE_BEGIN(mitsuba)
+
+namespace detail {
+
+/// At an exact conditional knot, one interpolation weight vanishes while
+/// its derivative still needs the neighboring row's density and integral.
+template <typename Value>
+MI_INLINE dr::mask_t<Value> active_weight(const Value &weight) {
+    return dr::grad_enabled(weight) ? weight >= 0.f : weight > 0.f;
+}
+
+} // namespace detail
 
 /**
  * Conditional 1D irregular distribution
@@ -311,7 +323,9 @@ private:
         if (length > 1) {
             Value b0 = dr::gather<Value>(*data, bin_index, active);
             Value b1 = dr::gather<Value>(*data, bin_index + 1, active);
-            w1       = dr::clip((cond - b0) * dr::rcp(b1 - b0), 0.f, 1.f);
+            Value u = (cond - b0) * dr::rcp(b1 - b0);
+            w1 = detail::snap_linear(
+                u, dr::select(cond == b1, 1.f, dr::clip(u, 0.f, 1.f)));
         } else {
             w1 = 0.f;
         }
@@ -367,7 +381,7 @@ private:
         Index bin_index = dr::binary_search<Index>(
             0, (uint32_t) length, [&](Index index) DRJIT_INLINE_LAMBDA {
                 return dr::gather<Value>(*data, index,
-                                         active & (weight_ > 0.f)) < cond;
+                                         active & detail::active_weight(weight_)) < cond;
             });
 
         bin_index =
@@ -387,12 +401,17 @@ private:
         Value w0, w1;
         if (length > 1) {
             Value b0 =
-                dr::gather<Value>(*data, bin_index, active & (weight_ > 0.f));
+                dr::gather<Value>(*data, bin_index, active & detail::active_weight(weight_));
             Value b1 = dr::gather<Value>(*data, bin_index + 1,
-                                         active & (weight_ > 0.f));
-            w1       = dr::clip((cond - b0) / (b1 - b0), 0.f, 1.f);
-            w0       = 1.0f - w1;
+                                         active & detail::active_weight(weight_));
+            Value u = (cond - b0) / (b1 - b0);
+            w1 = detail::snap_linear(
+                dr::select((cond >= b0) && (cond <= b1), u, 0.f),
+                dr::select(cond == b1, 1.f, dr::clip(u, 0.f, 1.f)));
+            w0 = 1.0f - w1;
         } else {
+            // A singleton axis has no second row, even in an AD gather.
+            index2 = index1;
             w0 = 1.f;
             w1 = 0.f;
         }
@@ -413,7 +432,7 @@ private:
             cond = cond +
                    u * weight_res_array_[i] *
                        dr::gather<Value>(m_integral, index_res_array_[i],
-                                         active & (weight_res_array_[i] > 0.f));
+                                         active & detail::active_weight(weight_res_array_[i]));
         }
 
         // This is the length of the CDF, which has one element less than the
@@ -431,7 +450,7 @@ private:
                             dr::gather<Value>(
                                 m_cdf,
                                 index + Index(index_res_array_[i] * length_cdf),
-                                active & (weight_res_array_[i] > 0.f));
+                                active & detail::active_weight(weight_res_array_[i]));
                 }
                 return val < cond;
             });
@@ -450,27 +469,21 @@ private:
             y0 = y0 +
                  weight_res_array_[i] *
                      dr::gather<Value>(m_pdf.array(), index_tmp,
-                                       active & (weight_res_array_[i] > 0.f));
+                                       active & detail::active_weight(weight_res_array_[i]));
             y1 = y1 +
                  weight_res_array_[i] *
                      dr::gather<Value>(m_pdf.array(), index_tmp + 1,
-                                       active & (weight_res_array_[i] > 0.f));
+                                       active & detail::active_weight(weight_res_array_[i]));
 
             Index c0_index = index_res_array_[i] * length_cdf + bin_index;
             c0             = c0 + weight_res_array_[i] *
                           dr::gather<Value>(m_cdf, c0_index - 1,
                                             active & (bin_index > 0) &
-                                                (weight_res_array_[i] > 0.f));
+                                                detail::active_weight(weight_res_array_[i]));
         }
 
-        Value w     = x1 - x0;
-        Value value = (cond - c0) / w;
-
-        Value t_linear =
-            (y0 - dr::safe_sqrt(dr::square(y0) + 2.f * value * (y1 - y0))) /
-            (y0 - y1);
-        Value t_const = value / y0;
-        Value t       = dr::select(y0 == y1, t_const, t_linear);
+        Value w = x1 - x0;
+        Value t = detail::invert_linear_segment(y0, y1, cond - c0, u, cond, w);
 
         Value integral = 0.0;
         if (normalize) {
@@ -478,12 +491,12 @@ private:
                 integral +=
                     weight_res_array_[i] *
                     dr::gather<Value>(m_integral, index_res_array_[i],
-                                      active & (weight_res_array_[i] > 0.f));
+                                      active & detail::active_weight(weight_res_array_[i]));
             }
         }
 
-        return { dr::fmadd(t, w, x0),
-                 dr::fmadd(t, y1 - y0, y0) * dr::rcp(integral) };
+        return { detail::linear_position(t, w, x0, x1),
+                 detail::linear_density(y0, y1, t) * dr::rcp(integral) };
     }
 
     void compute_cdf() {
@@ -931,7 +944,7 @@ private:
 
         uint32_t size_nodes;
         Float inv_interval;
-        Vector2f range_nodes;
+        ScalarVector2f range_nodes;
         Value value;
         if (dim == m_range_cond.size()) {
             size_nodes   = m_size_nodes;
@@ -945,7 +958,10 @@ private:
             value        = cond_[dim];
         }
 
-        Value new_x = (value - range_nodes.x()) * inv_interval;
+        Float step = (range_nodes.y() - range_nodes.x()) / ScalarFloat(size_nodes - 1);
+        Value new_x = detail::linear_coordinate(value, step, inv_interval,
+                                                 range_nodes.x(), range_nodes.y(),
+                                                 size_nodes - 1);
         Index index =
             dr::clip(Index(dr::floor(new_x)), 0u, uint32_t(size_nodes - 2));
         Value w1 = new_x - Value(index);
@@ -998,10 +1014,13 @@ private:
 
         Value cond           = cond_[dim];
         uint32_t size_nodes  = m_size_cond[dim];
-        Vector2f range_nodes = m_range_cond[dim];
+        ScalarVector2f range_nodes = m_range_cond[dim];
         Float inv_interval   = m_inv_interval_cond[dim];
 
-        Value new_x = (cond - range_nodes.x()) * inv_interval;
+        Float step = (range_nodes.y() - range_nodes.x()) / ScalarFloat(size_nodes - 1);
+        Value new_x = detail::linear_coordinate(cond, step, inv_interval,
+                                                 range_nodes.x(), range_nodes.y(),
+                                                 size_nodes - 1);
         Index bin_index =
             dr::clip(Index(dr::floor(new_x)), 0u, uint32_t(size_nodes - 2));
 
@@ -1034,7 +1053,7 @@ private:
             cond = cond +
                    u * weight_res_array_[i] *
                        dr::gather<Value>(m_integral, index_res_array_[i],
-                                         active & (weight_res_array_[i] > 0.f));
+                                         active & detail::active_weight(weight_res_array_[i]));
         }
 
         // This is the length of the CDF, which has one element less than the
@@ -1052,7 +1071,7 @@ private:
                             dr::gather<Value>(
                                 m_cdf,
                                 index + Index(index_res_array_[i] * length_cdf),
-                                active & (weight_res_array_[i] > 0.f));
+                                active & detail::active_weight(weight_res_array_[i]));
                 }
                 return val < cond;
             });
@@ -1066,38 +1085,33 @@ private:
             y0              = y0 +
                  weight_res_array_[i] *
                      dr::gather<Value>(m_pdf.array(), index_tmp,
-                                       active & (weight_res_array_[i] > 0.f));
+                                       active & detail::active_weight(weight_res_array_[i]));
             y1 = y1 +
                  weight_res_array_[i] *
                      dr::gather<Value>(m_pdf.array(), index_tmp + 1,
-                                       active & (weight_res_array_[i] > 0.f));
+                                       active & detail::active_weight(weight_res_array_[i]));
 
             Index c0_index = index_res_array_[i] * length_cdf + bin_index;
             c0             = c0 + weight_res_array_[i] *
                           dr::gather<Value>(m_cdf, c0_index - 1,
                                             active & (bin_index > 0) &
-                                                (weight_res_array_[i] > 0.f));
+                                                detail::active_weight(weight_res_array_[i]));
         }
 
-        Value sample = (cond - c0) * m_inv_interval;
-
-        Value t_linear =
-                  (y0 -
-                   dr::safe_sqrt(dr::fmadd(y0, y0, 2.f * sample * (y1 - y0)))) *
-                  dr::rcp(y0 - y1),
-              t_const = sample / y0,
-              t       = dr::select(y0 == y1, t_const, t_linear);
+        Value t = detail::invert_linear_segment(y0, y1, cond - c0, u, cond,
+                                                Value(m_interval));
 
         Value integral = 0.0;
         for (ScalarUInt32 i = 0; i < index_res_array_.size(); i++) {
             integral +=
                 weight_res_array_[i] *
                 dr::gather<Value>(m_integral, index_res_array_[i],
-                                  active & (weight_res_array_[i] > 0.f));
+                                  active & detail::active_weight(weight_res_array_[i]));
         }
 
-        return { dr::fmadd(Value(bin_index) + t, m_interval, m_range.x()),
-                 dr::fmadd(t, y1 - y0, y0) * dr::rcp(integral) };
+        return { detail::linear_position(Value(bin_index) + t, m_interval,
+                                         m_range.x(), m_range.y(), m_size_nodes - 1),
+                 detail::linear_density(y0, y1, t) * dr::rcp(integral) };
     }
 
     void compute_cdf() {

@@ -591,3 +591,77 @@ def test16_integral_regular(variants_vec_backends_once_spectral, type_str):
 
     execute_test(d)
     execute_test(d_tensor)
+
+
+@pytest.mark.parametrize("irregular", [False, True])
+def test_near_uniform_conditional(variants_all_backends_once, irregular):
+    values = [1., 1. + 2.**-23] * 2
+    if irregular:
+        d = mi.ConditionalIrregular1D([400., 700.], values, [[0., 1.]])
+    else:
+        d = mi.ConditionalRegular1D(values, [400., 700.], [[0., 1.]], [2])
+    x, pdf = d.sample_pdf(.125, [.5])
+    assert dr.allclose(x, 437.5, rtol=0., atol=2.e-4)
+    assert dr.allclose(pdf, 1. / 300., rtol=3.e-6, atol=0.)
+
+
+@pytest.mark.parametrize("irregular", [False, True])
+def test_conditional_endpoint(variants_all_backends_once, irregular):
+    values = [1., 1.e-9] * 2
+    if irregular:
+        d = mi.ConditionalIrregular1D([400., 788.], values, [[0., 1.]])
+    else:
+        d = mi.ConditionalRegular1D(values, [400., 788.], [[0., 1.]], [2])
+    x, pdf = d.sample_pdf(1., [.5])
+    assert dr.allclose(x, 788., rtol=0., atol=2.e-4)
+    assert dr.allclose(pdf, 1.e-9 / 194., rtol=2.e-6, atol=0.)
+    assert dr.allclose(d.eval_pdf(788., [.5]), 1.e-9, rtol=2.e-6, atol=0.)
+
+
+@pytest.mark.parametrize("irregular", [False, True])
+def test_conditional_parameter_knot(variants_all_backends_once, irregular):
+    values = [2., 0., 1.e-9, 1.e-9]
+    if irregular:
+        d = mi.ConditionalIrregular1D([400., 700.], values, [[400., 788.]])
+    else:
+        d = mi.ConditionalRegular1D(values, [400., 700.], [[400., 788.]], [2])
+    assert dr.allclose(d.eval_pdf(550., [788.]), 1.e-9, rtol=2.e-6, atol=0.)
+    x, pdf = d.sample_pdf(.25, [788.])
+    assert dr.allclose(x, 475., rtol=0., atol=2.e-4)
+    assert dr.allclose(pdf, 1. / 300., rtol=2.e-6, atol=0.)
+
+
+@pytest.mark.parametrize("step,k", [(30., 3), (41., 1)])
+def test_conditional_interior_knot(variants_all_backends_once, step, k):
+    # Multiplication by the rounded reciprocal lands on opposite sides
+    # of the exact knot in these two cases.
+    domain = [400., 400. + 4 * step]
+    knot = 400. + k * step
+    values = [1.] * 5
+    values[k] = 1.e-9
+    d = mi.ConditionalRegular1D(values * 2, domain, [[0., 1.]], [2])
+    dr.assert_allclose(d.eval_pdf(knot, [.5]), 1.e-9, rtol=2.e-6, atol=0.)
+
+    rows = [2., 0.] * 5
+    rows[2*k:2*k+2] = [1.e-9, 1.e-9]
+    d = mi.ConditionalRegular1D(rows, [400., 700.], [domain], [5])
+    dr.assert_allclose(d.eval_pdf(400., [knot]), 1.e-9, rtol=2.e-6, atol=0.)
+    x, pdf = d.sample_pdf(.25, [knot])
+    dr.assert_allclose(x, 475., rtol=0., atol=2.e-4)
+    dr.assert_allclose(pdf, 1. / 300., rtol=2.e-6, atol=0.)
+
+
+@pytest.mark.parametrize("irregular", [False, True])
+def test_conditional_argument_gradient(variants_all_ad_spectral, irregular):
+    # At the central condition c=490, the density is uniform on [400,700].
+    # The normalized CDF is t + (c-490)/240 * (t-t*t) with t=(x-400)/300.
+    data = [v for i in range(5) for v in (1. + (i-3)/8., 1. - (i-3)/8.)]
+    if irregular:
+        d = mi.ConditionalIrregular1D([400., 700.], data, [[400., 430., 460., 490., 520.]])
+    else:
+        d = mi.ConditionalRegular1D(data, [400., 700.], [[400., 520.]], [5])
+    for index, expected in enumerate([-.234375, .5 / (240. * 300.)]):
+        c = mi.Float(490.)
+        dr.enable_grad(c)
+        dr.backward(d.sample_pdf(.25, [c])[index])
+        dr.assert_allclose(dr.grad(c), expected, rtol=3.e-6, atol=0.)
