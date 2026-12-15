@@ -204,8 +204,9 @@ def test04_backface_sample_pdf_agrees_and_the_control_fails():
     cls = type(ts)
     real = cls._eval_pdf_impl
 
-    def broken(self, attr, ctx, si, wo_, active, is_eval=True, wiz0=None):
-        return real(self, attr, ctx, si, wo_, active, is_eval=is_eval, wiz0=None)
+    def broken(self, attr, ctx, si, wo_, active, **kwargs):
+        kwargs["wiz0"] = None
+        return real(self, attr, ctx, si, wo_, active, **kwargs)
 
     cls._eval_pdf_impl = broken
     try:

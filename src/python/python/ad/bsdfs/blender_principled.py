@@ -1019,7 +1019,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         dp_du = si.to_local(dp_du)
         return tangent_frame(n_out, dp_du)
 
-    def _bump_shadowing(self, si, frame, wo, is_eval, reference=None):
+    def _bump_shadowing(self, frame, wo, reference=None):
         """Cycles' `bump_shadowing_term` (`kernel/closure/bsdf.h`).
 
         Returns `(keep, soft)`: a mask that rejects light leaking through the geometry, and
@@ -1042,7 +1042,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
           surface, i.e. when normal mapping has let light through the back of geometry that
           is supposed to be opaque. Cycles applies it to every closure on eval and to
           diffuse ones only when sampling -- so that a sampled specular direction is not
-          killed outright -- and `is_eval` carries that distinction here.
+          killed outright. The caller handles the selected lobe separately.
         * `soft` is a GGX shadowing-masking term standing in for the microsurface the normal
           map implies, and Cycles applies it to DIFFUSE-range closures only. That range
           includes sheen (`CLOSURE_BSDF_SHEEN_ID` sits between `CLOSURE_BSDF_DIFFUSE_ID` and
@@ -1078,9 +1078,6 @@ class BlenderPrincipledBSDF(mi.BSDF):
         cos_ns_n = n_c.z if reference is None else dr.dot(reference, n_c)
         cos_n_i = dr.dot(n_c, wo)            # dot(N', I)
 
-        # `is_eval` is not consumed here: the kernel's `(is_eval || is_diffuse)` narrows
-        # WHICH CLOSURES the rejection reaches, not the test itself, and the caller owns the
-        # per-lobe masks. It stays in the signature so the call site reads like the kernel.
         keep = (cos_ns_i * cos_ns_n * cos_n_i) >= 0.0
 
         if not self.bump_map_correction:
@@ -1108,7 +1105,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             soft = dr.select(dr.squared_norm(reference - n_c) == 0., 1., soft)
         return keep, soft
 
-    def _eval_pdf_impl(self, attr, ctx, si, wo_, active, is_eval=True, wiz0=None):
+    def _eval_pdf_impl(self, attr, ctx, si, wo_, active, selected=None, wiz0=None):
         # Two-sided
         wo_ = mi.Vector3f(wo_)
         si = mi.SurfaceInteraction3f(si)
@@ -1257,39 +1254,41 @@ class BlenderPrincipledBSDF(mi.BSDF):
             # respectively. Otherwise no sampled microfacet can produce wo.
             masks.trans_refract &= (dr.dot(wi_g, wh_g) > 0.) & (dr.dot(wo_g, wh_g) < 0.)
 
-        # Cycles' bump-map correction. `bump_keep` rejects light leaking through the
-        # smoothed geometry; `bump_soft` is the GGX shadowing factor, which Cycles applies
-        # to DIFFUSE-RANGE closures only -- diffuse and sheen here. See `_bump_shadowing`.
-        bump_keep, bump_soft = self._bump_shadowing(si, frame, wo_, is_eval,
-                                                    attr.bump_reference)
-        masks.diffuse &= bump_keep
-        if sheen_frame is frame:
-            sheen_keep, sheen_soft = bump_keep, bump_soft
-        else:
-            sheen_keep, sheen_soft = self._bump_shadowing(
-                si, sheen_frame, wo_, is_eval, attr.bump_reference)
-        masks.sheen &= sheen_keep
+        # Cycles samples one closure and evaluates every other closure, even
+        # during a BSDF continuation. Only the picked closure keeps its
+        # sampled PDF across the bump horizon. Diffuse-range samples also
+        # lose their value there; glossy samples retain it. A type flag alone
+        # cannot distinguish, for example, base specular from clearcoat.
+        def support(lobe, visible):
+            return visible if selected is None else visible | selected[lobe]
+
+        reference = attr.bump_reference
+        bump_keep, bump_soft = self._bump_shadowing(frame, wo_, reference)
+        bump_soft = dr.select(bump_keep, bump_soft, 0.)
+        masks.diffuse &= support("diffuse", bump_soft > 0.)
+        if self.has_sheen:
+            sheen_soft = bump_soft
+            if sheen_frame is not frame:
+                keep, soft = self._bump_shadowing(sheen_frame, wo_, reference)
+                sheen_soft = dr.select(keep, soft, 0.)
+            masks.sheen &= support("sheen", sheen_soft > 0.)
         if self.has_thin_subsurface:
-            masks.thin_reflect &= reflect_geom & outgoing_above_shading & bump_keep
-            masks.thin_transmit &= refract_geom & (wo.z < 0.) & bump_keep
-        if is_eval:
-            # On eval the rejection covers every closure; when sampling it does not, so a
-            # sampled specular direction survives. The glossy lobes' rejection tests
-            # THEIR closure normal -- `bump_shadowing_term(sd, sc, ...)` reads `sc->N`,
-            # which piece 3 just corrected -- so it comes from the corrected frame.
-            bump_keep_g, _ = self._bump_shadowing(si, g_frame, wo_, is_eval,
-                                                  attr.bump_reference)
-            if self.has_clearcoat and (self.bump_reference is not None or
-                    (self.cycles_tables and (self.has_normalmap or self.has_clearcoat_normalmap))):
-                coat_keep, _ = self._bump_shadowing(si, cc_frame, wo_, is_eval,
-                                                    attr.bump_reference)
-                masks.clearcoat &= coat_keep
-            else:
-                masks.clearcoat &= bump_keep
-            masks.metallic &= bump_keep_g
-            masks.specular &= bump_keep_g
-            masks.trans_reflect &= bump_keep_g
-            masks.trans_refract &= bump_keep_g
+            masks.thin_reflect &= (reflect_geom & outgoing_above_shading
+                                   & support("thin_reflect", bump_soft > 0.))
+            masks.thin_transmit &= (refract_geom & (wo.z < 0.)
+                                    & support("thin_transmit", bump_soft > 0.))
+
+        glossy_keep, _ = self._bump_shadowing(g_frame, wo_, reference)
+        if self.has_clearcoat:
+            coat_keep = bump_keep
+            if self.bump_reference is not None or (
+                    self.cycles_tables and (self.has_normalmap or self.has_clearcoat_normalmap)):
+                coat_keep, _ = self._bump_shadowing(cc_frame, wo_, reference)
+            masks.clearcoat &= support("clearcoat", coat_keep)
+        masks.metallic &= support("metallic", glossy_keep)
+        masks.specular &= support("specular", glossy_keep)
+        masks.trans_reflect &= support("trans_reflect", glossy_keep)
+        masks.trans_refract &= support("trans_refract", glossy_keep)
 
         # Initializing the output PDF and BSDF values
         pdf = mi.Float(0.0)
@@ -1694,11 +1693,10 @@ class BlenderPrincipledBSDF(mi.BSDF):
             b.eta = 1.0
             bs[masks.null] = b
 
-        # Compute corresponding PDF and BSDF value
-        # `is_eval=False`: Cycles does not reject a SAMPLED non-diffuse direction,
-        # only an evaluated one (`bsdf_sample` passes `false`).
+        # Pass the exact lobe choice to the mixed evaluation. Invalid
+        # directions retain a zero type and cannot launch a continuation.
         value, bs.pdf = self._eval_pdf_impl(attr, ctx, si, bs.wo, active,
-                                            is_eval=False, wiz0=null_wi.z)
+                                            selected=masks, wiz0=null_wi.z)
         if self.cycles_tables:
             same_frame = dr.squared_norm(g_frame.n - cc_frame.n) == 0.
             if self.openpbr_coat:

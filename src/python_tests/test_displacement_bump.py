@@ -100,8 +100,8 @@ def test_closure_and_reference_normals(variant_cuda_ad_rgb, override):
     # A ray above the mesh but below the auto-bumped normal fails the
     # terminator check of an explicit flat normal.
     wo = dr.normalize(mi.Vector3f(1., 0., .25))
-    keep, soft = bsdf._bump_shadowing(si, mi.Frame3f(mi.Normal3f(base)),
-                                      wo, True, attr.bump_reference)
+    keep, soft = bsdf._bump_shadowing(mi.Frame3f(mi.Normal3f(base)),
+                                      wo, attr.bump_reference)
     assert bool(dr.all(keep)) != override
     if not override:
         dr.assert_allclose(soft, 1.)
@@ -125,3 +125,33 @@ def test_geometry_and_layer_weight(variant_cuda_ad_rgb):
 def test_ambiguous_displacement_is_refused(variant_cuda_ad_rgb, kwargs, reason):
     with pytest.raises((ValueError, RuntimeError), match=reason):
         mi.load_dict(_params(**kwargs))
+
+
+def test_only_selected_glossy_lobe_can_bypass_bump_horizon(variant_cuda_ad_rgb):
+    # SetNormal tilts the reference toward -X. The material explicitly
+    # uses a flat closure normal. A direction toward +X may lie above the
+    # mesh and the closure yet below the displaced surface.
+    bsdf = mi.load_dict({
+        'type': 'blender_principled', 'cycles_tables': True,
+        'bump_reference': _params(),
+        'normalmap': {'type': 'rgb', 'value': [.5, .5, 1.]},
+        'roughness': .8, 'spec_ior_level': .5
+    })
+    si = _hit()
+    ctx = mi.BSDFContext()
+    i = dr.arange(mi.UInt32, 4096)
+    u = mi.Point2f((mi.Float(i % 64) + .5) / 64,
+                   (mi.Float(i // 64) + .5) / 64)
+    for choice, kind in [(0., mi.BSDFFlags.DiffuseReflection),
+                         (.99999, mi.BSDFFlags.GlossyReflection)]:
+        bs, weight = bsdf.sample(ctx, si, mi.Float(choice), u)
+        dark = ((bs.sampled_type == +kind) & (bs.wo.x > bs.wo.z + .01)
+                & (bs.wo.z > .01))
+        assert dr.any(dark)
+        value, pdf = bsdf.eval_pdf(ctx, si, bs.wo)
+        assert dr.all(~dark | ((pdf == 0.) & (dr.max(value) == 0.)))
+        assert dr.all(~dark | (bs.pdf > 0.))
+        if kind == mi.BSDFFlags.DiffuseReflection:
+            assert dr.all(~dark | (dr.max(weight) == 0.))
+        else:
+            assert dr.all(~dark | (dr.min(weight) > 0.))
