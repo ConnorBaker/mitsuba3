@@ -155,3 +155,28 @@ def test_only_selected_glossy_lobe_can_bypass_bump_horizon(variant_cuda_ad_rgb):
             assert dr.all(~dark | (dr.max(weight) == 0.))
         else:
             assert dr.all(~dark | (dr.min(weight) > 0.))
+
+
+@pytest.mark.parametrize('side', [1., -1.])
+@pytest.mark.parametrize('metallic', [0., 1.])
+def test_sample_rejects_crossing_the_mesh_but_eval_uses_shading_normal(
+        variant_cuda_ad_rgb, side, metallic):
+    bsdf = mi.load_dict({'type': 'blender_principled', 'cycles_tables': True,
+                         'roughness': .8, 'metallic': metallic, 'spec_ior_level': 0.})
+    si = _hit()
+    si.wi.z = side
+    ctx = mi.BSDFContext()
+    i = dr.arange(mi.UInt32, 4096)
+    u = mi.Point2f((mi.Float(i % 64) + .5) / 64,
+                   (mi.Float(i // 64) + .5) / 64)
+    flat, _ = bsdf.sample(ctx, si, mi.Float(.3), u)
+    # Retain the smooth frame. Only the triangle's normal changes.
+    si.n = dr.normalize(mi.Normal3f(1., 0., 1.))
+    crossed = (flat.pdf > 0.) & (side * dr.dot(si.n, flat.wo) < -.01)
+    above = (flat.pdf > 0.) & (side * dr.dot(si.n, flat.wo) > .01)
+    assert dr.any(crossed) and dr.any(above)
+    value, density = bsdf.eval_pdf(ctx, si, flat.wo)
+    assert dr.all(~crossed | ((density > 0.) & (dr.max(value) > 0.)))
+    sample, weight = bsdf.sample(ctx, si, mi.Float(.3), u)
+    assert dr.all(~crossed | ((sample.pdf == 0.) & (dr.max(weight) == 0.)))
+    assert dr.all(~above | ((sample.pdf > 0.) & (dr.max(weight) > 0.)))

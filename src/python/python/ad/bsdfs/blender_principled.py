@@ -562,18 +562,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Only lobes with non-zero weights are considered as active
         masks = dotdict({k: (dr.mean(v) > 0.0) for k, v in weights.items()})
 
-        # NO SIDE MASK ON ANY LOBE'S BUDGET. There used to be one: a geometric
-        # `front_side` test zeroed clearcoat/metallic/specular here (it replaced an
-        # earlier SHADING-horizon test, whose removal was the strong-bump deficit fix --
-        # the shading-horizon rejection lives on in `_eval_pdf_impl` as
-        # `incoming_above_shading`, on evaluation alone). But a side mask on the budget
-        # has no Cycles analogue at all: `shader_setup_from_ray` flips `sd->N`/`sd->Ng`
-        # on every backfacing hit, so every closure is built and layered on the flipped
-        # frame -- there IS no back side by the time the closures exist. The callers now
-        # mirror unconditionally, so `sh_wi` here is always on the incident side and the
-        # cascade below is Cycles' layering verbatim on both sides of a surface.
-        # History (the measured strong-bump ladder, the metal-turned-Lambertian budget
-        # bug, the interior-hit budget destruction and its stopgap re-route): git log.
+        # Cycles face-forwards the hit before constructing closures.
+        # Layer the whole budget on that frame. Check the outgoing
+        # hemisphere later, when the actual direction is known.
 
         # Fresnel coefficient for the main specular. `glass_eta`, not `attr.eta`: this
         # split plays the role of the fresnel INSIDE Cycles' glass closure, which reads
@@ -966,6 +957,13 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         return weights, sampling_weights, masks
 
+    @staticmethod
+    def _oriented_geometric_normal(si, wiz0):
+        """Express Cycles' face-forward Ng in the mirrored shading frame."""
+        ng = si.to_local(mi.Vector3f(si.n))
+        ng.z = dr.mulsign(ng.z, wiz0)
+        return dr.mulsign(ng, dr.dot(ng, si.wi))
+
     def _valid_reflection_frame(self, si, frame, wiz0, attr, use_rot=True):
         """Cycles' `maybe_ensure_valid_specular_reflection` (`kernel/closure/bsdf_util.h`),
         as a FRAME for the glossy lobes -- piece 3 of the bump-map correction.
@@ -1001,15 +999,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         """
         n = mi.Vector3f(frame.n)
 
-        ng = si.to_local(mi.Vector3f(si.n))
-        # Mirror into the same reflected local space the unconditional mirror put
-        # `si.wi` in (the mirror negates z only), then flip onto the incident side --
-        # Cycles' backfacing flip of `sd->Ng`.
-        ng.z = dr.mulsign(ng.z, wiz0)
-        wi = si.wi
-        ng = dr.mulsign(ng, dr.dot(ng, wi))
-
-        n_out = cycles_layers.valid_reflection_normal(n, ng, wi)
+        ng = self._oriented_geometric_normal(si, wiz0)
+        n_out = cycles_layers.valid_reflection_normal(n, ng, si.wi)
 
         # Rebuild the frame exactly as `compute_normalmap_frame` does, tangent included,
         # so the anisotropic rotation survives the correction.
@@ -1178,68 +1169,21 @@ class BlenderPrincipledBSDF(mi.BSDF):
         if self.openpbr_coat:
             self._coat_underlayer(attr, weights, cc_wi.z, cc_frame.to_local(wo_).z)
 
-        # Shading and geometric horizon validity flags
-        reflect_geom = is_reflection(si.wi, wo_)
-        refract_geom = is_refraction(si.wi, wo_)
-        reflect_shading = is_reflection(wi, wo)
-        refract_shading = is_refraction(wi, wo)
-        # The glossy lobes test their OWN (corrected) closure normal, exactly as Cycles'
-        # `bsdf_microfacet_eval` tests `sc->N` after `bsdf->N = valid_reflection_N`.
-        reflect_shading_g = is_reflection(wi_g, wo_g)
-        refract_shading_g = is_refraction(wi_g, wo_g)
-
-        # THE DIFFUSE-RANGE LOBES TEST ONLY THE OUTGOING DIRECTION against the closure
-        # normal. Cycles' `bsdf_diffuse_eval` and `bsdf_sheen_eval` both declare their
-        # incident direction as `const float3 /*wi*/` -- unnamed, unused -- and return
-        # `max(dot(N', wo), 0)`; `bsdf_oren_nayar_eval` gates on `cosNO > 0` and CLAMPS the
-        # view term rather than rejecting on it. Only the MICROFACET lobes reject
-        # `cos_NI <= 0` (`bsdf_microfacet_eval`), so only they keep the two-direction test.
-        #
-        # THIS CHANGE ON ITS OWN IS A MEASURED NO-OP, and it is written down that way because
-        # the opposite was nearly written down. Relaxing these two masks was tried FIRST, as
-        # a fix for the strong-bump deficit, and the panel came back BIT-IDENTICAL: the
-        # hypothesis was right about the mechanism and wrong about the site, because
-        # `_lobe_weights` had already zeroed `weights.diffuse` and `weights.sheen` through
-        # its own `&= front_side`, so a relaxed mask here had nothing left to admit. The
-        # parity numbers belong to that fix and are recorded beside it. Both edits are
-        # required and neither moves a pixel alone -- which is exactly why the no-op result
-        # must not be read as "this line was already correct".
-        #
-        # `reflect_geom` stays. It is Cycles' smooth-surface condition, which that engine
-        # applies through `bump_shadowing_term` rather than in the closure.
-        outgoing_above_shading = mi.Frame3f.cos_theta(wo) > 0.0
-        # EVERY microfacet closure tests the view against the closure normal:
-        # `bsdf_microfacet_eval` opens with `cos_NI <= 0 -> zero_spectrum()`, commented
-        # "Incoming direction has to be in the upper hemisphere (Cycles convention)", and it
-        # is the shared entry for the reflective, refractive AND glass closures alike. That
-        # test used to live in `_lobe_weights` as `&= front_side`, where it also silently
-        # governed the layering budget; it is here now so it governs evaluation and nothing
-        # else.
-        #
-        # NOT a bare `cos_theta(wi) > 0`. The Cycles convention holds because
-        # `shader_setup_from_ray` FLIPS `sd->N` (and `sd->Ng`) on a backfacing hit, so
-        # `cos_NI > 0` there describes the side the ray actually arrived from. Mitsuba keeps
-        # the un-flipped frame for a one-sided BSDF, so the faithful transcription is the
-        # SAME-SIGN test below: the closure normal and the geometric normal must agree about
-        # which side the view is on. Spelling it `cos_theta(wi) > 0` would reject every
-        # interior hit on a glass material -- which is not a normal-map case at all, and
-        # would have been a much larger regression than the one being fixed.
-        #
-        # `reflect_shading` is not a substitute: it compares `wi` against `wo`, so it admits
-        # the case where BOTH sit below the closure horizon on a geometrically front-facing
-        # hit, which Cycles rejects outright.
-        incoming_above_shading = (mi.Frame3f.cos_theta(wi)
-                                  * mi.Frame3f.cos_theta(si.wi)) > 0.0
-        incoming_above_shading_g = (mi.Frame3f.cos_theta(wi_g)
-                                    * mi.Frame3f.cos_theta(si.wi)) > 0.0
-        masks.diffuse &= reflect_geom & outgoing_above_shading
+        # Cycles checks the mesh normal only when sampling. During
+        # evaluation the closure normal controls the hemisphere, and
+        # bump_shadowing_term tests the unperturbed shading normal below.
+        # Diffuse-range lobes admit grazing views. Microfacets require
+        # the incident ray to be above their corrected normal.
+        outgoing_above_shading = wo.z > 0.
+        masks.diffuse &= outgoing_above_shading
         if self.has_clearcoat:
-            masks.clearcoat &= reflect_geom & (cc_wi.z > 0.0) & (cc_frame.to_local(wo_).z > 0)
-        masks.sheen &= reflect_geom & (sheen_wo.z > 0.)
-        masks.metallic &= reflect_geom & reflect_shading_g & incoming_above_shading_g
-        masks.specular &= reflect_geom & reflect_shading_g & incoming_above_shading_g
-        masks.trans_reflect &= reflect_geom & reflect_shading_g & incoming_above_shading_g
-        masks.trans_refract &= refract_geom & refract_shading_g & incoming_above_shading_g
+            masks.clearcoat &= (cc_wi.z > 0.) & (cc_frame.to_local(wo_).z > 0.)
+        masks.sheen &= sheen_wo.z > 0.
+        glossy_reflection = (wi_g.z > 0.) & (wo_g.z > 0.)
+        masks.metallic &= glossy_reflection
+        masks.specular &= glossy_reflection
+        masks.trans_reflect &= glossy_reflection
+        masks.trans_refract &= (wi_g.z > 0.) & (wo_g.z < 0.)
         if self.cycles_tables:
             # A Dirac mass has zero density in the solid-angle measure.
             masks.clearcoat &= ~attr.sharp_coat
@@ -1257,7 +1201,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Cycles samples one closure and evaluates every other closure, even
         # during a BSDF continuation. Only the picked closure keeps its
         # sampled PDF across the bump horizon. Diffuse-range samples also
-        # lose their value there; glossy samples retain it. A type flag alone
+        # lose their value there. Glossy samples retain it. A type flag alone
         # cannot distinguish, for example, base specular from clearcoat.
         def support(lobe, visible):
             return visible if selected is None else visible | selected[lobe]
@@ -1273,9 +1217,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 sheen_soft = dr.select(keep, soft, 0.)
             masks.sheen &= support("sheen", sheen_soft > 0.)
         if self.has_thin_subsurface:
-            masks.thin_reflect &= (reflect_geom & outgoing_above_shading
+            masks.thin_reflect &= (outgoing_above_shading
                                    & support("thin_reflect", bump_soft > 0.))
-            masks.thin_transmit &= (refract_geom & (wo.z < 0.)
+            masks.thin_transmit &= ((wo.z < 0.)
                                     & support("thin_transmit", bump_soft > 0.))
 
         glossy_keep, _ = self._bump_shadowing(g_frame, wo_, reference)
@@ -1577,7 +1521,9 @@ class BlenderPrincipledBSDF(mi.BSDF):
             masks[k] &= (sample1 >= cum) & (sample1 < cum + w)
             cum += w
 
-        # BSDF sampling data-structure to fill in
+        # Test the picked direction against the actual mesh. The local
+        # frame can interpolate a different normal on a smooth triangle.
+        ng = self._oriented_geometric_normal(si, null_wi.z)
         bs = dr.zeros(mi.BSDFSample3f)
 
         # Diffuse lobe sampling
@@ -1590,7 +1536,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             reflected = masks.diffuse
             if self.has_thin_subsurface:
                 reflected = reflected | masks.thin_reflect
-            bs[reflected & is_reflection(si.wi, b.wo)] = b
+            bs[reflected & (dr.dot(ng, b.wo) > 0.)] = b
 
         if self.has_thin_subsurface:
             b = dr.zeros(mi.BSDFSample3f)
@@ -1600,7 +1546,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             b.sampled_component = self.components_mapping.thin_transmit
             b.sampled_type = +mi.BSDFFlags.DiffuseTransmission
             b.eta = 1.
-            bs[masks.thin_transmit & is_refraction(si.wi, b.wo)] = b
+            bs[masks.thin_transmit & (dr.dot(ng, b.wo) < 0.)] = b
 
         # Cycles classifies microfiber as a diffuse reflection.
         if self.has_sheen:
@@ -1610,7 +1556,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             b.sampled_component = self.components_mapping.diffuse
             b.sampled_type = +mi.BSDFFlags.DiffuseReflection
             b.eta = 1.0
-            bs[masks.sheen & is_reflection(si.wi, b.wo)] = b
+            bs[masks.sheen & (dr.dot(ng, b.wo) > 0.)] = b
 
         # Clearcoat reflection sampling
         if self.has_clearcoat:
@@ -1621,7 +1567,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
             if self.cycles_tables:
                 cc_wh = dr.select(attr.sharp_coat, mi.Vector3f(0, 0, 1), cc_wh)
             b = dr.zeros(mi.BSDFSample3f)
-            b.wo = cc_frame.to_world(microfacet_reflect(cc_wi, cc_wh))
+            cc_wo = microfacet_reflect(cc_wi, cc_wh)
+            b.wo = cc_frame.to_world(cc_wo)
             b.sampled_component = self.components_mapping.clearcoat
             if self.cycles_tables:
                 b.sampled_roughness_squared = attr.coat_alpha_squared
@@ -1631,7 +1578,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 b.sampled_roughness_squared = dr.square(cc_alpha)
             b.sampled_type = +mi.BSDFFlags.GlossyReflection
             b.eta = 1.0
-            bs[masks.clearcoat & is_reflection(si.wi, b.wo)] = b
+            valid = (dr.dot(ng, b.wo) > 0.) & (cc_wi.z > 0.) & (cc_wo.z > 0.)
+            bs[masks.clearcoat & valid] = b
 
         # A zero roughness sentinel asks the ray differential code to
         # assume a fully rough lobe. Match the native microfacet plugins.
@@ -1645,12 +1593,13 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # Reflection
         if self.has_specular:
             b = dr.zeros(mi.BSDFSample3f)
-            b.wo = g_frame.to_world(microfacet_reflect(wi_g, wh_g))
+            wo_g = microfacet_reflect(wi_g, wh_g)
+            b.wo = g_frame.to_world(wo_g)
             b.sampled_component = self.components_mapping.specular
             b.sampled_roughness_squared = alpha_squared
             b.sampled_type = +mi.BSDFFlags.GlossyReflection
             b.eta = 1.0
-            valid = is_reflection(si.wi, b.wo)
+            valid = (dr.dot(ng, b.wo) > 0.) & (wi_g.z > 0.) & (wo_g.z > 0.)
             bs[(masks.specular | masks.metallic) & valid] = b
 
         # Transmission
@@ -1666,7 +1615,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             # Reject the sampled event before evaluating the mixture. If a
             # reflection crosses the horizon, the opposite lobe could assign it
             # a positive transmission density and a spurious transport weight.
-            valid = is_reflection(si.wi, b.wo) & is_reflection(wi_g, wo_g)
+            valid = (dr.dot(ng, b.wo) > 0.) & (wi_g.z > 0.) & (wo_g.z > 0.)
             bs[masks.trans_reflect & valid] = b
 
             # Refraction
@@ -1682,7 +1631,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             b.sampled_roughness_squared = alpha_squared
             b.sampled_type = +mi.BSDFFlags.GlossyTransmission
             b.eta = mi.Float(glass_eta)
-            valid = is_refraction(si.wi, b.wo) & is_refraction(wi_g, wo_g)
+            valid = (dr.dot(ng, b.wo) < 0.) & (wi_g.z > 0.) & (wo_g.z < 0.)
             bs[masks.trans_refract & valid] = b
 
         if self.has_alpha:
@@ -1708,6 +1657,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
             value[masks.null] = 1.0 - attr.alpha
             bs.pdf[masks.null] = dr.detach(sampling_weights.null)
 
+        # A rejected event cannot be rescued by another closure.
+        bs.pdf = dr.select(bs.sampled_type != 0, bs.pdf, 0.)
         active &= bs.pdf > 0.0
 
         # Compute sampling weight
