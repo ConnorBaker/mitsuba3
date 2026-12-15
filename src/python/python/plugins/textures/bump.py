@@ -158,20 +158,12 @@ class Bump(TextureBase):
        nonlinear. Recover a full-pixel footprint here by undoing that
        scale, leaving filtered bitmap lookups at their native sample size.
 
-    3. Cycles' footprint is ISOTROPIC, and this turned out NOT to be the level error --
-       recorded because the wrong diagnosis is the useful part. `svm_node_set_bump` reads
-       `differential_from_compact(sd->Ng, sd->dP)`, and `sd->dP` is the COMPACTED SCALAR
-       `0.5*(|dP.dx| + |dP.dy|)` (`differential_make_compact`); `differential_from_compact`
-       rebuilds an isotropic orthonormal pair `(r*ex, r*ey)` from `make_orthonormals(Ng)`.
-       So the footprint is a CIRCLE of radius r, not the screen-space parallelogram. The
-       argument for why that MUST matter was clean -- `det` is the parallelogram AREA, so at
-       grazing incidence the true differential has `det << r^2` while `|surfgrad|` does not
-       shrink with it, and the second term of `N'` should run away. Measured, it does not:
-       switching to the isotropic reconstruction moved the same ladder to
-       0.5829 / 0.6853 / 0.7532 / 0.8333, i.e. nothing at 80/160/320 and slightly WORSE at
-       40. It is kept anyway, on the only ground that survives -- it is what Cycles
-       computes, verified against a transcription of the kernel to 3e-12 -- and not on the
-       ground that it fixed a brightness error, which it did not.
+    3. The scalar differential travels along the ray. Cycles evaluates
+       'ray_dP + t * ray_dD' before reconstructing an isotropic pair on Ng
+       (kernel/util/differential.h). The two UV footprint columns have
+       already been projected onto the surface along that ray. Their
+       lengths overestimate the scalar differential at oblique hits.
+       Recover the two transverse diameters before rebuilding the pair.
 
     Everything else is Cycles' line for line: FORWARD differences (`h_x - h_c`, not a
     central difference), `Rx`/`Ry`/`det` built from `normal_in` rather than from `Ng` (they
@@ -298,15 +290,23 @@ class Bump(TextureBase):
         return True
 
     def _radius(self, si):
-        """Mean length of the two full-pixel cone diameters in world space."""
+        """Full-pixel cone diameter in the plane perpendicular to the ray."""
         scale = si.footprint_scale
         inv = dr.rcp(dr.select(scale > 0.0, scale, 1.0))
         dx = mi.Vector2f(si.footprint[0, 0], si.footprint[1, 0]) * inv
         dy = mi.Vector2f(si.footprint[0, 1], si.footprint[1, 1]) * inv
         have = (dr.abs(dx.x) + dr.abs(dx.y) + dr.abs(dy.x) + dr.abs(dy.y)) > 0.0
         dp_du, dp_dv = mi.Vector3f(si.dp_du), mi.Vector3f(si.dp_dv)
-        r_diff = 0.5 * (dr.norm(dp_du * dx.x + dp_dv * dx.y) +
-                        dr.norm(dp_du * dy.x + dp_dv * dy.y))
+        wi = si.to_world(si.wi)
+
+        def diameter(offset):
+            # compute_footprint adds a multiple of the unit ray direction.
+            # A cross product removes it, even for skewed or mirrored UVs.
+            # Synthetic interactions without a ray supply planar widths.
+            v = dp_du * offset.x + dp_dv * offset.y
+            return dr.norm(dr.select(dr.squared_norm(wi) > 0., dr.cross(wi, v), v))
+
+        r_diff = 0.5 * (diameter(dx) + diameter(dy))
         r_texel = 0.5 * (dr.norm(dp_du) * self.step_u + dr.norm(dp_dv) * self.step_v)
         return dr.select(have, r_diff, r_texel)
 
