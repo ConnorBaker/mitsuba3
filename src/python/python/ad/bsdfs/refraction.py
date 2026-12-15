@@ -10,6 +10,7 @@ and still spends a bounce, as distinct from a Transparent BSDF.
 import drjit as dr
 import mitsuba as mi
 
+from .common import spectral_color
 from .lobes import visible_transmission
 
 
@@ -17,8 +18,8 @@ class RefractionBSDF(mi.BSDF):
     def __init__(self, props, *, cycles=False):
         super().__init__(props)
         self.cycles = cycles
-        if cycles and (not mi.is_rgb or mi.is_polarized):
-            raise ValueError('blender_refraction requires an unpolarized JIT RGB variant.')
+        if cycles and (mi.is_polarized or not (mi.is_rgb or mi.is_spectral)):
+            raise ValueError('blender_refraction requires unpolarized RGB or spectral transport.')
         name = str(props.get('distribution', 'ggx' if cycles else 'beckmann'))
         distributions = {'ggx': mi.MicrofacetType.GGX, 'beckmann': mi.MicrofacetType.Beckmann}
         if name not in distributions:
@@ -51,7 +52,8 @@ class RefractionBSDF(mi.BSDF):
     def _weight(self, ctx, si, eta, factor, live):
         if not self.cycles and ctx.mode == mi.TransportMode.Radiance:
             factor /= dr.square(eta)
-        value = dr.select(live, self.color.eval(si, live) * factor, mi.UnpolarizedSpectrum(0.))
+        color = spectral_color(self.color, si, live) if self.cycles else self.color.eval(si, live)
+        value = dr.select(live, color * factor, mi.UnpolarizedSpectrum(0.))
         return mi.mueller.depolarizer(value) if mi.is_polarized else value
 
     def sample(self, ctx, si, sample1, sample2, active=True):

@@ -13,6 +13,7 @@ import mitsuba as mi
 
 from . import cycles_ggx
 from .blender_reflection import BlenderReflection
+from .common import spectral_color
 from .lobes import eta_to_r0
 
 
@@ -40,8 +41,8 @@ def transmission_alpha(alpha, eta):
 class BlenderThinGlass(mi.BSDF):
     def __init__(self, props):
         super().__init__(props)
-        if not mi.is_rgb or mi.is_polarized:
-            raise ValueError('blender_thin_glass requires an unpolarized JIT RGB variant.')
+        if mi.is_polarized or not (mi.is_rgb or mi.is_spectral):
+            raise ValueError('blender_thin_glass requires unpolarized RGB or spectral transport.')
         self.color = props.get_unbounded_texture('color', 1.)
         self.spec_tint = props.get_unbounded_texture('spec_tint', 1.)
         self.roughness = props.get_unbounded_texture('roughness', .5)
@@ -62,8 +63,8 @@ class BlenderThinGlass(mi.BSDF):
 
     def _slab(self, si, active):
         eta = dr.maximum(self.ior.eval_1(si, active), 1e-5)
-        color = dr.clip(self.color.eval(si, active), 0., 1.)
-        tint = dr.maximum(self.spec_tint.eval(si, active), 0.)
+        color = dr.clip(spectral_color(self.color, si, active), 0., 1.)
+        tint = dr.maximum(spectral_color(self.spec_tint, si, active), 0.)
         alpha = dr.square(dr.clip(self.roughness.eval_1(si, active), 0., 1.))
         r, t = slab_fresnel(dr.abs(si.wi.z), eta, color, tint)
         return r, t, tint, alpha, transmission_alpha(alpha, eta)

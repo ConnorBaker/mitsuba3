@@ -3,6 +3,16 @@ from __future__ import annotations  # Delayed parsing of type annotations
 import drjit as dr
 import mitsuba as mi
 
+from ...fields.common import _rgb_reflectance
+
+
+def spectral_color(field, si, active):
+    # Blender nodes compose in scene-linear RGB. Reconstruct a smooth
+    # reflectance only at a color socket, never on coordinates or normals.
+    if mi.is_spectral and field.out_type() == mi.FieldValueType.Color3:
+        return _rgb_reflectance(mi, field.eval_3(si, active), si.wavelengths)
+    return field.eval(si, active)
+
 
 def is_active(props, name):
     """

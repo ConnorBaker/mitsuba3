@@ -88,3 +88,26 @@ def test_colored_null_preserves_absorption(variant_cuda_ad_rgb):
     assert dr.all(~bs.is_null() & bs.is_delta())
     dr.assert_allclose(bs.wo, -si.wi)
     dr.assert_allclose(weight, [.04, .16, .64], atol=2e-6)
+
+
+@pytest.mark.parametrize('roughness', [0., .45])
+def test_spectral_slab_transmission(variant_cuda_ad_spectral, roughness):
+    si, ctx = _hit(), mi.BSDFContext()
+    si.wavelengths = mi.Spectrum(400., 500., 600., 700.)
+    sheet = _thin(roughness=roughness,
+                  color={'type': 'regular', 'wavelength_min': 400., 'wavelength_max': 700.,
+                         'values': '.2,.6,.4,.8'},
+                  spec_tint={'type': 'regular', 'wavelength_min': 400., 'wavelength_max': 700.,
+                             'values': '.85,.3,.64,.2'})
+    sample, weight = sheet.sample(ctx, si, .99, [.35, .52])
+    assert dr.all((sample.pdf > 0.) & (sample.wo.z < 0.))
+    if roughness == 0.:
+        assert dr.all(sample.is_delta())
+        for channel, (a, t) in enumerate(zip([.2, .6, .4, .8], [.85, .3, .64, .2])):
+            f = .04 * t
+            transmission = a * (1. - f) ** 2 / (1. - (a * f) ** 2)
+            dr.assert_allclose(weight[channel] * sample.pdf, transmission, atol=2.e-5)
+    else:
+        val, pdf = sheet.eval_pdf(ctx, si, sample.wo)
+        dr.assert_allclose(val, weight * sample.pdf, rtol=1.e-4)
+        dr.assert_allclose(pdf, sample.pdf, rtol=1.e-4)

@@ -10,7 +10,7 @@ controls have different meanings in Cycles, as do their Fresnel curves.
 import drjit as dr
 import mitsuba as mi
 
-from .common import is_active
+from .common import is_active, spectral_color
 from . import cycles_ggx
 from .lobes import fresnel_f82_average, fresnel_f82_tint, microfacet_shadow_masking
 
@@ -18,8 +18,10 @@ from .lobes import fresnel_f82_average, fresnel_f82_tint, microfacet_shadow_mask
 class BlenderReflection(mi.BSDF):
     def __init__(self, props, *, metallic, glass=False):
         super().__init__(props)
-        if not mi.is_rgb or mi.is_polarized:
-            raise ValueError('Blender reflective closures require unpolarized JIT RGB.')
+        if mi.is_polarized or not (mi.is_rgb or mi.is_spectral):
+            raise ValueError('Blender reflective closures require unpolarized RGB or spectral transport.')
+        if mi.is_spectral and metallic:
+            raise ValueError('Standalone Blender Metallic requires RGB parameters.')
         self.metallic = metallic
         distribution = str(props.get('distribution', 'multi_ggx' if metallic else 'ggx'))
         if distribution not in ('ggx', 'multi_ggx', 'beckmann'):
@@ -99,7 +101,10 @@ class BlenderReflection(mi.BSDF):
 
     def _color(self, si, mu, roughness2, active):
         def read(name):
-            return self.inputs[name].eval_3(si, active)
+            field = self.inputs[name]
+            if mi.is_spectral:
+                return spectral_color(field, si, active)
+            return field.eval_3(si, active)
 
         if self.fresnel == 'constant':
             color = average = read('color')

@@ -347,7 +347,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
                               self.film_ior.eval_1(si, active), self.film_table)
         attr.diffuse_roughness = self.diffuse_roughness.eval_1(si, active)
         attr.diffuse = 1.0
-        attr.base_color = self.base_color.eval(si, active)
+        attr.base_color = spectral_color(self.base_color, si, active)
         # The Blender profile ties glass tint and metallic reflectance
         # to base_color. OpenPBR exposes independent inputs.
         if self.cycles_tables:
@@ -361,7 +361,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             # Cycles uses clamped Base Color. OpenPBR supplies a separate
             # subsurface color, independent of base_weight and base_color.
             attr.thin_color = (attr.metal_color if self.thin_subsurface_color is None else
-                               dr.clip(self.thin_subsurface_color.eval(si, active), 0., 1.))
+                               dr.clip(spectral_color(self.thin_subsurface_color, si, active), 0., 1.))
             attr.thin_weight = dr.clip(self.thin_subsurface.eval_1(si, active), 0., 1.)
             g = self.thin_subsurface_anisotropy.eval_1(si, active)
             attr.thin_forward = dr.clip(.5 * (1. + g), 0., 1.)
@@ -369,7 +369,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         attr.glass_tint = dr.sqrt(dr.maximum(attr.metal_color, 0.0)) if self.has_transmission else None
         attr.sheen = self.sheen.eval_1(si, active) if self.has_sheen else mi.Float(0.0)
         attr.sheen_tint = (
-            self.sheen_tint.eval(si, active)
+            spectral_color(self.sheen_tint, si, active)
             if self.has_sheen_tint
             else mi.UnpolarizedSpectrum(1.0)  # HSR: neutral tint is 1; see __init__
         )
@@ -393,7 +393,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
             else mi.Float(0.0)
         )
         attr.spec_tint = (
-            self.spec_tint.eval(si, active)
+            spectral_color(self.spec_tint, si, active)
             if self.has_spec_tint
             else mi.UnpolarizedSpectrum(0.0)
         )
@@ -415,7 +415,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         attr.clearcoat_roughness = self.clearcoat_roughness.eval_1(si, active)
         attr.clearcoat_anisotropic = 0.
         attr.clearcoat_ior = self.clearcoat_ior.eval_1(si, active)
-        attr.clearcoat_tint = self.clearcoat_tint.eval(si, active)
+        attr.clearcoat_tint = spectral_color(self.clearcoat_tint, si, active)
         if self.cycles_tables:
             attr.metallic = dr.clip(attr.metallic, 0., 1.)
             attr.transmission = dr.clip(attr.transmission, 0., 1.)
