@@ -118,7 +118,22 @@ class BlenderImage(TextureBase):
             if matrix.shape != (4, 4) or not np.allclose(matrix[3], [0, 0, 0, 1]):
                 raise ValueError('blender_image requires an affine 4x4 to_uv.')
             self.uv_rows = matrix[:2, [0, 1, 3]].tolist()
-        if self.output == 'Alpha':
+        self.unassociate_srgb = bool(props.get('unassociate_srgb', False))
+        self.pixel = mi.Color3f
+        if self.unassociate_srgb:
+            # Cycles stores associated bytes (util/image_metadata.cpp).
+            # The Image Texture node divides by filtered alpha before sRGB
+            # decoding, when both the Color and Alpha outputs are used.
+            if (raw or self.output != 'Color'
+                    or bmp.pixel_format() != mi.Bitmap.PixelFormat.RGBA
+                    or bmp.component_format() != mi.Struct.Type.UInt8):
+                raise ValueError('unassociate_srgb requires an sRGB byte RGBA Color image')
+            rgba = np.array(bmp, dtype=np.uint16)
+            rgba[..., :3] *= rgba[..., 3:4]
+            rgba[..., :3] //= 255
+            arr = rgba.astype(np.float32) / 255.
+            self.pixel = mi.Vector4f
+        elif self.output == 'Alpha':
             # Alpha is never gamma-encoded, so nothing is decoded here: the convert is asked
             # to KEEP whatever gamma flag the source has, making it a channel re-layout and
             # not a colour transform. An image with no alpha is opaque, which is what Blender
@@ -148,18 +163,23 @@ class BlenderImage(TextureBase):
             arr = np.array(bmp, copy=True).astype(np.float32)   # (H, W, 3), row 0 = top
         self.height, self.width = int(arr.shape[0]), int(arr.shape[1])
         self.data = mi.Float(arr.ravel())
-        self._mean = mi.Float(float(arr.mean()))
+        rgb = arr[..., :3]
+        if self.unassociate_srgb:
+            # Match the decoded mean at texel centres, including zero alpha.
+            rgb = rgb / np.where(arr[..., 3:4] > 0., arr[..., 3:4], 1.)
+            rgb = np.where(rgb <= .04045, rgb / 12.92, ((rgb + .055) / 1.055) ** 2.4)
+        self._mean = mi.Float(float(rgb.mean()))
 
     # ------------------------------------------------------------------ lookups
 
     def _read(self, ix, iy, active):
         '''Cycles' `read`: no bounds check, the caller has already wrapped.'''
-        return dr.gather(mi.Color3f, self.data, iy * self.width + ix, active)
+        return dr.gather(self.pixel, self.data, iy * self.width + ix, active)
 
     def _read_clip(self, ix, iy, active):
         '''Cycles' `read_clip`: transparent black outside the image.'''
         inside = (ix >= 0) & (ix < self.width) & (iy >= 0) & (iy < self.height)
-        return dr.select(inside, self._read(ix, iy, active & inside), mi.Color3f(0.0))
+        return dr.select(inside, self._read(ix, iy, active & inside), self.pixel(0.0))
 
     def _wrap(self, x, w):
         if self.extension == 'REPEAT':
@@ -207,9 +227,9 @@ class BlenderImage(TextureBase):
         v = _cubic_weights(ty)
         # Cycles reads the already-wrapped taps through `read_clip` too, which is a no-op
         # once they are in range -- so one path covers all four extensions.
-        out = mi.Color3f(0.0)
+        out = self.pixel(0.0)
         for col in range(4):
-            row = mi.Color3f(0.0)
+            row = self.pixel(0.0)
             for k in range(4):
                 row += u[k] * self._read_clip(xs[k], ys[col], active)
             out += v[col] * row
@@ -224,10 +244,15 @@ class BlenderImage(TextureBase):
         x = u * self.width
         y = v * self.height
         if self.interpolation == 'Closest':
-            return self._interp_closest(x, y, active)
-        if self.interpolation == 'Linear':
-            return self._interp_linear(x, y, active)
-        return self._interp_cubic(x, y, active)
+            value = self._interp_closest(x, y, active)
+        elif self.interpolation == 'Linear':
+            value = self._interp_linear(x, y, active)
+        else:
+            value = self._interp_cubic(x, y, active)
+        if self.unassociate_srgb:
+            rgb = mi.Color3f(value.x, value.y, value.z)
+            return dr.srgb_to_linear(rgb / dr.select(value.w > 0., value.w, 1.))
+        return value
 
     # ------------------------------------------------------------------ mi.Texture
 

@@ -28,3 +28,24 @@ def test_uv_mapping_and_clip(variant_cuda_ad_rgb, interpolation, tmp_path):
     si = dr.zeros(mi.SurfaceInteraction3f)
     si.uv = mi.Point2f([.5, .5, 2], [.25, .75, .5])
     assert dr.allclose(texture.eval_1(si), [.75, .25, 0.0], atol=1e-5)
+
+
+@pytest.mark.parametrize('interpolation', ['Closest', 'Linear', 'Cubic'])
+def test_srgb_straight_color_alpha(variant_cuda_ad_rgb, tmp_path, interpolation):
+    # Fully transparent green must contribute neither green nor darkness.
+    # Blue tests the truncating integer multiply at partial alpha.
+    data = np.array([[[255, 0, 65, 128], [0, 255, 0, 0]]], np.uint8)
+    path = tmp_path / 'straight.png'
+    mi.Bitmap(data).write(str(path))
+    obj = {'type': 'blender_image', 'filename': str(path), 'extension': 'CLIP',
+           'interpolation': interpolation, 'output': 'Color', 'unassociate_srgb': True}
+    color = mi.load_dict(obj)
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.uv = mi.Point2f([.25, .49, -2.], [.5, .5, .5])
+    decoded = ((32. / 128. + .055) / 1.055) ** 2.4
+    dr.assert_allclose(color.mean(), (1. + decoded) / 6., atol=2e-6)
+    dr.assert_allclose(color.eval_3(si),
+                       mi.Color3f([1., 1., 0.], 0., [decoded, decoded, 0.]),
+                       atol=2e-6)
+    with pytest.raises(RuntimeError, match='unassociate_srgb'):
+        mi.load_dict({**obj, 'raw': True})
