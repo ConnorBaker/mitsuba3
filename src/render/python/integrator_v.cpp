@@ -416,6 +416,8 @@ MI_PY_EXPORT(Integrator) {
 
     auto sampling_integrator = MI_PY_TRAMPOLINE_CLASS(PySamplingIntegrator, SamplingIntegrator, Integrator)
         .def(nb::init<const Properties &>())
+        .def_prop_rw("footprint_sample_count", &SamplingIntegrator::footprint_sample_count,
+                     &SamplingIntegrator::set_footprint_sample_count)
         .def(
             "sample",
             [](const SamplingIntegrator *integrator, const Scene *scene,

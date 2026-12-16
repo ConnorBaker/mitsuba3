@@ -177,6 +177,7 @@ MI_VARIANT SamplingIntegrator<Float, Spectrum>::SamplingIntegrator(const Propert
         m_block_size = block_size;
     }
 
+    m_footprint_sample_count = props.get<uint32_t>("footprint_sample_count", 0);
     m_samples_per_pass = props.get<uint32_t>("samples_per_pass", (uint32_t) -1);
     if (m_samples_per_pass != (uint32_t) -1) {
         Log(Warn, "The 'samples_per_pass' is deprecated, as a poor choice of "
@@ -544,8 +545,10 @@ SamplingIntegrator<Float, Spectrum>::render_sample(const Scene *scene,
 
     // With N jittered samples per pixel, each ray only needs to filter 1/N
     // of the pixel area, i.e. 1/sqrt(N) of its linear extent
-    if (jitter)
-        ray.cone = ray.cone.scale(dr::rsqrt((ScalarFloat) sampler->sample_count()));
+    if (jitter) {
+        uint32_t filtering_spp = m_footprint_sample_count ? m_footprint_sample_count : sampler->sample_count();
+        ray.cone = ray.cone.scale(dr::rsqrt((ScalarFloat) filtering_spp));
+    }
 
     // The sample weight (if stored) follows the channels written here
     Float *end = sample_channels(scene, sensor, sampler, ray, ray_weight,

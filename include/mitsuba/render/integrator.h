@@ -362,6 +362,12 @@ public:
     /// Destructor
     ~SamplingIntegrator();
 
+    /// Read the total spp used to scale camera ray cones (0 uses the sampler).
+    uint32_t footprint_sample_count() const { return m_footprint_sample_count; }
+
+    /// Set the footprint for renders accumulated across separate launches.
+    void set_footprint_sample_count(uint32_t count) { m_footprint_sample_count = count; }
+
     /**
      * Sample the incident radiance along a ray.
      *
@@ -474,6 +480,9 @@ protected:
      * If set to (uint32_t) -1, all the work is done in a single pass (default).
      */
     uint32_t m_samples_per_pass;
+
+    /// Optional total sample count for pixel filtering across separate render calls.
+    uint32_t m_footprint_sample_count;
 
     MI_TRAVERSE_CB(Base)
 };
