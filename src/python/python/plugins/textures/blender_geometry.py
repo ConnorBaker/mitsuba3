@@ -57,9 +57,9 @@ class BlenderGeometry(TextureBase):
             return mi.Vector3f(self.to_blender @ mi.Vector3f(si.n))
         if self.channel == 'Incoming':
             return mi.Vector3f(self.to_blender @ si.to_world(si.wi))
-        # Backfacing: Cycles reports the shading point's SD_BACKFACING flag, which is the
-        # viewer being on the far side of the shading normal.
-        return mi.Vector3f(dr.select(si.wi.z < 0.0, 1.0, 0.0))
+        # Cycles records SD_BACKFACING from the original geometric normal.
+        backfacing = dr.dot(si.to_world(si.wi), si.n) < 0.
+        return mi.Vector3f(dr.select(backfacing, 1.0, 0.0))
 
     def eval_color3(self, si, active=True):
         return mi.UnpolarizedSpectrum(self.eval_3(si, active))

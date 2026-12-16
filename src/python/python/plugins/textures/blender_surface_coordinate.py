@@ -19,9 +19,11 @@ class BlenderSurfaceCoordinate(TextureBase):
         self.channel = props.get('channel', '')
         if self.channel not in ('Normal', 'Reflection', 'Window'):
             raise ValueError(f'Unsupported surface coordinate {self.channel!r}')
-        if 'transform' not in props:
+        # The XML writer elides identity transforms. For a world-space
+        # Reflection coordinate this means the Blender and renderer axes agree.
+        if self.channel != 'Reflection' and 'transform' not in props:
             raise ValueError('A surface coordinate requires an explicit frame.')
-        self.transform = mi.Transform4f(_rows(props.get('transform')))
+        self.transform = mi.Transform4f(_rows(props.get('transform', None)))
         self.bump = None
         if self.channel == 'Window':
             self.perspective = props.get('perspective')
