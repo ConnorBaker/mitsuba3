@@ -341,10 +341,12 @@ public:
 
             // ---------------------- Emitter sampling ----------------------
 
-            // Defer the shadow query on CUDA RGB so the OptiX traversal
-            // follows BSDF evaluation. Keep the sampled direction and all
-            // PDFs and transmittance tests identical.
-            constexpr bool defer_visibility = dr::is_cuda_v<Float> && is_rgb_v<Spectrum>;
+            // Defer the shadow query until after BSDF evaluation. Keep the
+            // sampled direction, PDFs, and transmittance tests identical.
+            constexpr bool single_wavelength = is_spectral_v<Spectrum> &&
+                dr::size_v<Spectrum> == 1 && !is_polarized_v<Spectrum>;
+            constexpr bool defer_visibility =
+                dr::is_cuda_v<Float> && (is_rgb_v<Spectrum> || single_wavelength);
             bool limited = has_null && m_controls.transparent >= 0;
             Mask active_em = active_next && depth_ok &&
                              has_flag(bsdf_flags, BSDFFlags::Smooth);
