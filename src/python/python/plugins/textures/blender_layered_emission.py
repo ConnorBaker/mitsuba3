@@ -25,6 +25,10 @@ class LayeredEmission(TextureBase):
         self.sheen = is_active(props, 'sheen')
         self.coat = is_active(props, 'clearcoat')
         self.inputs = {}
+        if 'coverage' in props:
+            self.inputs['coverage'] = props.get_texture('coverage')
+            if self.inputs['coverage'].out_type() != mi.FieldValueType.Float:
+                raise ValueError('Layered emission coverage requires a scalar field.')
         if self.sheen:
             microfiber.prepare()
             self.inputs.update(sheen=props.get_unbounded_texture('sheen'),
@@ -86,6 +90,10 @@ class LayeredEmission(TextureBase):
         def color(key):
             return dr.maximum(spectral_color(self.inputs[key], query, active), 0.)
 
+        if 'coverage' in self.inputs:
+            # Evaluate the mask in the same interpolated frame on direct
+            # hits, sampled points and reverse-direction MIS queries.
+            result *= dr.minimum(1., scalar('coverage'))
         if self.sheen:
             coverage = scalar('sheen')
             energy = microfiber.lookup(mu, scalar('sheen_roughness'),
