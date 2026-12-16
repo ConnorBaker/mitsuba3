@@ -358,6 +358,12 @@ public:
         UInt32 reorder_hint = 0,
         uint32_t reorder_hint_bits = 0) const;
 
+    /// Camera and continuation query used by the surface path integrator.
+    /// The caller supplies a coarse primary/secondary mask and no Shadow bit.
+    PreliminaryIntersection3f ray_intersect_preliminary_surface_path(
+        const Ray3f &ray, Mask coherent, UInt32 ray_mask,
+        Mask active, bool reorder = false) const;
+
     /**
      * Ray intersection using a brute force search. Used in
      * unit tests to validate the kdtree-based ray tracer.
@@ -845,8 +851,8 @@ protected:
     /// Does the scene contain shapes with 'null' BSDFs?
     bool m_has_null_shapes = false;
 
-    // The acceleration mask and the per-lobe switches are independent.
-    bool m_has_ray_visibility = false;
+    // Union of event bits disabled on any shape or instance.
+    uint32_t m_ray_visibility_exclusions = 0;
     DynamicBuffer<UInt32> m_instance_visibility;
     /// Does any texture perform filtered lookups?
     bool m_has_filtered_textures = false;

@@ -746,7 +746,7 @@ Scene<Float, Spectrum>::ray_intersect_preliminary(const Ray3f &ray,
     dr::masked(coarse, (coarse == 0u) && (event != 0u)) =
         dr::select(event == +RayMask::Camera, UInt32(+RayMask::Primary),
                    UInt32(+RayMask::Secondary));
-    if (!m_has_ray_visibility)
+    if (m_ray_visibility_exclusions == 0)
         return m_accel.ray_intersect_preliminary(this, ray, coherent, reorder,
                                                  reorder_hint, reorder_hint_bits,
                                                  active, coarse);
@@ -820,13 +820,25 @@ Scene<Float, Spectrum>::ray_intersect_preliminary(const Ray3f &ray,
     return st.pi;
 }
 
+MI_VARIANT typename Scene<Float, Spectrum>::PreliminaryIntersection3f
+Scene<Float, Spectrum>::ray_intersect_preliminary_surface_path(
+    const Ray3f &ray, Mask coherent, UInt32 ray_mask, Mask active,
+    bool reorder) const {
+    // A surface path never carries the Shadow event. With only shadow
+    // exclusions, keep the ordinary trace and its OptiX reordering.
+    if (m_ray_visibility_exclusions == +RayMask::Shadow)
+        return m_accel.ray_intersect_preliminary(
+            this, ray, coherent, reorder, 0u, 0u, active, ray_mask & 0x3fu);
+    return ray_intersect_preliminary(ray, coherent, ray_mask, active, reorder);
+}
+
 MI_VARIANT typename Scene<Float, Spectrum>::Mask
 Scene<Float, Spectrum>::ray_test(const Ray3f &ray, Mask coherent,
                                  UInt32 ray_mask, Mask active) const {
     MI_MASKED_FUNCTION(ProfilerPhase::RayTest, active);
     DRJIT_MARK_USED(coherent);
 
-    if (m_has_ray_visibility)
+    if (m_ray_visibility_exclusions != 0)
         return ray_intersect_preliminary(ray, coherent, ray_mask, active).is_valid();
 
     UInt32 coarse = ray_mask & 0x3fu;
@@ -885,7 +897,7 @@ MI_VARIANT Spectrum Scene<Float, Spectrum>::ray_test_tr_limited(
     Mask active, int max_null) const {
     MI_MASKED_FUNCTION(ProfilerPhase::RayTest, active);
 
-    if (m_has_ray_visibility) {
+    if (m_ray_visibility_exclusions != 0) {
         // Keep the event tags on BOTH queries. Otherwise a hidden opaque
         // blocker or a hidden null pane still attenuates direct lighting.
         UInt32 opaque = ray_mask & ~uint32_t(RayMask::Null),
@@ -1427,11 +1439,11 @@ MI_VARIANT void Scene<Float, Spectrum>::static_accel_shutdown() {
 
 MI_VARIANT void Scene<Float, Spectrum>::clear_shapes_dirty() {
     bool has_null = false;
-    m_has_ray_visibility = false;
+    m_ray_visibility_exclusions = 0;
     for (auto &s : m_shapes) {
         s->m_dirty = false;
         has_null |= s->has_null();
-        m_has_ray_visibility |= s->visibility_mask() != +RayMask::All;
+        m_ray_visibility_exclusions |= +RayMask::All & ~s->visibility_mask();
     }
     for (auto &s : m_shapegroups) {
         s->m_dirty = false;
@@ -1440,11 +1452,11 @@ MI_VARIANT void Scene<Float, Spectrum>::clear_shapes_dirty() {
         for (auto &c : s->shapes()) {
             const_cast<Shape *>(c.get())->m_dirty = false;
             has_null |= c->has_null();
-            m_has_ray_visibility |= c->visibility_mask() != +RayMask::All;
+            m_ray_visibility_exclusions |= +RayMask::All & ~c->visibility_mask();
         }
     }
     m_has_null_shapes = has_null;
-    if (m_has_ray_visibility && !m_instances.empty()) {
+    if (m_ray_visibility_exclusions != 0 && !m_instances.empty()) {
         std::vector<uint32_t> masks{ +RayMask::All }; // 0 means uninstanced
         for (const Shape *instance : m_instances)
             masks.push_back(instance->visibility_mask());

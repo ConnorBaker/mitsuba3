@@ -225,10 +225,9 @@ public:
 
         // First bounce is usually coherent - don't reorder threads. The
         // camera mask hides emitters marked as invisible.
-        ls.pi = scene->ray_intersect_preliminary(ls.ray,
-                                                 /* coherent = */ true,
-                                                 +RayMask::Primary | +RayMask::Camera,
-                                                 ls.active);
+        ls.pi = scene->ray_intersect_preliminary_surface_path(
+            ls.ray, /* coherent = */ true, +RayMask::Primary | +RayMask::Camera,
+            ls.active);
 
         dr::tie(ls) = dr::while_loop(dr::make_tuple(ls),
             [](const LoopState& ls) { return ls.active; },
@@ -429,11 +428,9 @@ public:
                         (!rr_active || rr_continue) && (throughput_max != 0.f);
 
             // Reorder threads based on the shape they hit.
-            ls.pi = scene->ray_intersect_preliminary(ls.ray,
-                                                     /* coherent = */ false,
-                                                     ls.vertex.ray_mask,
-                                                     ls.active,
-                                                     /* reorder = */ jit_flag(JitFlag::LoopRecord));
+            ls.pi = scene->ray_intersect_preliminary_surface_path(
+                ls.ray, /* coherent = */ false, ls.vertex.ray_mask, ls.active,
+                /* reorder = */ jit_flag(JitFlag::LoopRecord));
         });
 
         return {
