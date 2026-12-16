@@ -313,6 +313,9 @@ public:
     /// Whether all next-event shadow connections honor EmitterFlags::NoShadow.
     virtual bool supports_shadowless_emitters() const { return false; }
 
+    /// Whether the integrator passes the scattering bounce to emitter sampling.
+    virtual bool supports_nee_bounce_limits() const { return false; }
+
     MI_DECLARE_PLUGIN_BASE_CLASS(Integrator)
 
 protected:

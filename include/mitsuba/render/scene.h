@@ -468,6 +468,8 @@ public:
      *         The shadow ray passes through surfaces with null transmission and
      *         the returned weight includes their transmittance (see `ray_test_tr()`).
      *
+     *     bounce: The number of real scattering events before the reference point.
+     *
      * Returns:
      *     A tuple ``(ds, spec)`` where
      *
@@ -485,7 +487,7 @@ public:
     sample_emitter_direction(const Interaction3f &ref,
                              const Point2f &sample,
                              bool test_visibility = true,
-                             Mask active = true) const;
+                             Mask active = true, UInt32 bounce = 0u) const;
 
     /**
      * Evaluate the PDF of direct illumination sampling
@@ -696,8 +698,12 @@ public:
     /// Return the list of emitters as a Dr.Jit array
     const DynamicBuffer<EmitterPtr> &emitters_dr() const { return m_emitters_dr; }
 
-    /// Reject an integrator that cannot trace shadowless emitter connections.
-    void validate_emitter_shadow_support(const Integrator *integrator) const;
+    /// Reject an integrator that cannot preserve the scene's emitter settings.
+    void validate_emitter_support(const Integrator *integrator) const;
+
+    void validate_emitter_shadow_support(const Integrator *integrator) const {
+        validate_emitter_support(integrator);
+    }
 
     /// Visibility of a next-event connection, respecting the selected light.
     Spectrum emitter_transmittance(const Interaction3f &ref, const DirectionSample3f &ds,
@@ -834,6 +840,7 @@ protected:
     /// Ordinary scenes can skip the per-lane emitter flag query.
     bool m_has_shadowless_emitters = false;
     bool m_has_nee_only_emitters = false;
+    bool m_has_nee_bounce_limits = false;
 
     std::vector<ref<Shape>> m_shapes;
     DynamicBuffer<ShapePtr> m_shapes_dr;

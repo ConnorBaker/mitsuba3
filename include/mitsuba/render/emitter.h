@@ -60,6 +60,9 @@ enum class EmitterFlags : uint32_t {
     /// Endpoint evaluation uses the distance since the previous real scatter.
     DistanceFalloff      = 0x00200,
 
+    /// Next-event sampling has an inclusive scattering-bounce limit.
+    NeeBounceLimit       = 0x00800,
+
     // =============================================================
     //                  Compound lobe attributes
     // =============================================================
@@ -103,8 +106,14 @@ public:
         bool visible = v == ShapeVisibility::Primary || v == ShapeVisibility::All;
         return m_flags | (visible && !m_nee_only ? 0u : (uint32_t) EmitterFlags::Invisible) |
                (m_cast_shadow ? 0u : (uint32_t) EmitterFlags::NoShadow) |
-               (m_nee_only ? (uint32_t) EmitterFlags::NoBsdfSampling : 0u);
+               (m_nee_only ? (uint32_t) EmitterFlags::NoBsdfSampling : 0u) |
+               (m_max_nee_bounces >= 0 ? (uint32_t) EmitterFlags::NeeBounceLimit : 0u);
     }
+
+    /// Sample a direction for next-event estimation at a specific bounce.
+    virtual std::pair<DirectionSample3f, Spectrum>
+    sample_direction_at_bounce(const Interaction3f &ref, const Point2f &sample,
+                               UInt32 bounce, Mask active) const;
 
     void traverse(TraversalCallback *callback) override;
 
@@ -136,6 +145,9 @@ protected:
     bool m_cast_shadow;
     bool m_nee_only;
 
+    /// Maximum eligible bounce for next-event sampling, or -1 when unbounded.
+    int32_t m_max_nee_bounces;
+
     /// True if the emitter's parameters have changed
     bool m_dirty = false;
 
@@ -155,6 +167,7 @@ NAMESPACE_END(mitsuba)
 DRJIT_CALL_TEMPLATE_BEGIN(mitsuba::Emitter)
     DRJIT_CALL_METHOD(sample_ray)
     DRJIT_CALL_METHOD(sample_direction)
+    DRJIT_CALL_METHOD(sample_direction_at_bounce)
     DRJIT_CALL_METHOD(pdf_direction)
     DRJIT_CALL_METHOD(eval_direction)
     DRJIT_CALL_METHOD(sample_position)

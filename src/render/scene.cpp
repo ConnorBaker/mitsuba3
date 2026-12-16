@@ -139,6 +139,7 @@ MI_VARIANT Scene<Float, Spectrum>::Scene(const Properties &props)
     }
 
     for (const Emitter *emitter : m_emitters) {
+        m_has_nee_bounce_limits |= has_flag(emitter->flags(), EmitterFlags::NeeBounceLimit);
         if (has_flag(emitter->flags(), EmitterFlags::NoShadow)) {
             if (!emitter->shape() || !has_flag(emitter->flags(), EmitterFlags::Surface))
                 Throw("Emitter \"%s\": 'cast_shadow=false' requires a surface emitter.",
@@ -147,7 +148,7 @@ MI_VARIANT Scene<Float, Spectrum>::Scene(const Properties &props)
         }
     }
     if (m_integrator)
-        validate_emitter_shadow_support(m_integrator);
+        validate_emitter_support(m_integrator);
 
     // Implement the deprecated "hide_emitters" flag by hiding every emitter
     // from camera rays before the acceleration data structures bake the
@@ -1184,11 +1185,13 @@ Scene<Float, Spectrum>::sample_emitter_ray(Float time, Float sample1,
     return { ray, weight, emitter };
 }
 
-MI_VARIANT void Scene<Float, Spectrum>::validate_emitter_shadow_support(
+MI_VARIANT void Scene<Float, Spectrum>::validate_emitter_support(
     const Integrator *integrator) const {
     if ((m_has_shadowless_emitters || m_has_nee_only_emitters) &&
         (!integrator || !integrator->supports_shadowless_emitters()))
         Throw("Emitters with 'cast_shadow=false' or 'nee_only=true' require the native path or direct integrator.");
+    if (m_has_nee_bounce_limits && (!integrator || !integrator->supports_nee_bounce_limits()))
+        Throw("Emitters with next-event bounce limits require the native path or direct integrator.");
 }
 
 MI_VARIANT Spectrum Scene<Float, Spectrum>::emitter_transmittance(
@@ -1216,7 +1219,7 @@ MI_VARIANT Float Scene<Float, Spectrum>::emitter_competing_bsdf_pdf(
 
 MI_VARIANT std::pair<typename Scene<Float, Spectrum>::DirectionSample3f, Spectrum>
 Scene<Float, Spectrum>::sample_emitter_direction(const Interaction3f &ref, const Point2f &sample_,
-                                                 bool test_visibility, Mask active) const {
+                                                 bool test_visibility, Mask active, UInt32 bounce) const {
     MI_MASKED_FUNCTION(ProfilerPhase::SampleEmitterDirection, active);
 
     Point2f sample(sample_);
@@ -1232,14 +1235,21 @@ Scene<Float, Spectrum>::sample_emitter_direction(const Interaction3f &ref, const
 
         // Sample a direction towards the emitter
         EmitterPtr emitter = dr::gather<EmitterPtr>(m_emitters_dr, index, active);
-        std::tie(ds, spec) = emitter->sample_direction(ref, sample, active);
+        // A rejected bounce still consumes this emitter's original PMF.
+        if (m_has_nee_bounce_limits)
+            std::tie(ds, spec) = emitter->sample_direction_at_bounce(ref, sample, bounce, active);
+        else
+            std::tie(ds, spec) = emitter->sample_direction(ref, sample, active);
 
         // Account for the discrete probability of sampling this emitter
         ds.pdf *= pdf_emitter(index, active);
         spec *= emitter_weight;
     } else if (emitter_count == 1) {
         // Sample a direction towards the (single) emitter
-        std::tie(ds, spec) = m_emitters[0]->sample_direction(ref, sample, active);
+        if (m_has_nee_bounce_limits)
+            std::tie(ds, spec) = m_emitters[0]->sample_direction_at_bounce(ref, sample, bounce, active);
+        else
+            std::tie(ds, spec) = m_emitters[0]->sample_direction(ref, sample, active);
     } else {
         return { dr::zeros<DirectionSample3f>(), Spectrum(0.f) };
     }

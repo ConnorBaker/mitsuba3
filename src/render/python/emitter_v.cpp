@@ -28,6 +28,12 @@ public:
         NB_OVERRIDE_PURE(sample_direction, it, sample, active);
     }
 
+    std::pair<DirectionSample3f, Spectrum>
+    sample_direction_at_bounce(const Interaction3f &it, const Point2f &sample,
+                               UInt32 bounce, Mask active) const override {
+        NB_OVERRIDE(sample_direction_at_bounce, it, sample, bounce, active);
+    }
+
     Float pdf_direction(const Interaction3f &it,
                         const DirectionSample3f &ds,
                         Mask active) const override {
@@ -106,6 +112,12 @@ template <typename Ptr, typename Cls> void bind_emitter_generic(Cls &cls) {
             },
             "it"_a, "sample"_a, "active"_a = true,
             D(Endpoint, sample_direction))
+    .def("sample_direction_at_bounce",
+            [](Ptr ptr, const Interaction3f &it, const Point2f &sample, UInt32 bounce, Mask active) {
+                return ptr->sample_direction_at_bounce(it, sample, bounce, active);
+            },
+            "it"_a, "sample"_a, "bounce"_a, "active"_a = true,
+            "Sample a next-event direction at the given scattering bounce.")
     .def("pdf_direction",
             [](Ptr ptr, const Interaction3f &it, const DirectionSample3f &ds, Mask active) {
                 return ptr->pdf_direction(it, ds, active);

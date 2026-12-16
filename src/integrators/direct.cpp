@@ -107,6 +107,7 @@ public:
     }
 
     bool supports_shadowless_emitters() const override { return true; }
+    bool supports_nee_bounce_limits() const override { return true; }
 
     std::pair<Spectrum, Mask> sample(const Scene *scene,
                                      Sampler *sampler,

@@ -16,5 +16,6 @@ MI_PY_EXPORT(EmitterExtras) {
         .value("NoShadow", EmitterFlags::NoShadow, "Unobstructed next-event shadow connection.")
         .value("NoBsdfSampling", EmitterFlags::NoBsdfSampling, "Continuous next-event emitter only.")
         .def_value(EmitterFlags, DistanceFalloff)
+        .def_value(EmitterFlags, NeeBounceLimit)
         .def_value(EmitterFlags, Delta);
 }

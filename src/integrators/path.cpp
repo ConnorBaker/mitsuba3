@@ -143,6 +143,7 @@ public:
     }
 
     bool supports_shadowless_emitters() const override { return true; }
+    bool supports_nee_bounce_limits() const override { return true; }
 
     std::pair<Spectrum, Bool> sample(const Scene *scene,
                                      Sampler *sampler,
@@ -359,7 +360,8 @@ public:
                 // Sample the emitter. The sample is detached, and its weight
                 // is attached to the emitter and to the motion of 'si'.
                 std::tie(ds, em_weight) = scene->sample_emitter_direction(
-                    si, ls.sampler->next_2d(), !defer_visibility && !limited, active_em);
+                    si, ls.sampler->next_2d(), !defer_visibility && !limited, active_em,
+                    ls.vertex.depth);
                 active_em &= (ds.pdf != 0.f);
                 if constexpr (!defer_visibility) {
                     if (limited && dr::any_or<true>(active_em)) {
