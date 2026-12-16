@@ -5,8 +5,10 @@
 #include <mitsuba/render/integrator.h>
 #include <mitsuba/render/records.h>
 #include "cycles_path.h"
+#include "skin_path_transport.h"
 
 #include <algorithm>
+#include <optional>
 
 NAMESPACE_BEGIN(mitsuba)
 
@@ -124,9 +126,16 @@ class PathIntegrator : public MonteCarloIntegrator<Float, Spectrum> {
 public:
     MI_IMPORT_BASE(MonteCarloIntegrator, m_max_depth, m_rr_depth,
                    m_clamp_direct, m_clamp_indirect, clamp_contribution)
-    MI_IMPORT_TYPES(Scene, Sampler, Medium, Emitter, EmitterPtr, BSDF, BSDFPtr)
+    MI_IMPORT_TYPES(Scene, Sampler, Medium, Emitter, EmitterPtr, BSDF, BSDFPtr, Shape, ShapePtr)
 
     PathIntegrator(const Properties &props) : Base(props), m_controls(props, false) {
+        if (props.has_property("skin_owner")) {
+            if constexpr (owner_local_skin) {
+                m_skin.emplace(props);
+            } else {
+                Throw("Owner-local Skin requires CUDA RGB");
+            }
+        }
         ScalarFloat reg_r0 = props.get<ScalarFloat>("regularize_roughness", 0.f);
         if (reg_r0 < 0.f)
             Throw("PathIntegrator: regularize_roughness must be non-negative (0 "
@@ -144,11 +153,12 @@ public:
 
     bool supports_shadowless_emitters() const override { return true; }
     bool supports_nee_bounce_limits() const override { return true; }
+    bool supports_owner_local_skin() const override { return owner_local_skin; }
 
     std::pair<Spectrum, Bool> sample(const Scene *scene,
                                      Sampler *sampler,
                                      const Ray3f &ray_,
-                                     const Medium * /* medium */,
+                                     const Medium *medium,
                                      Bool active) const override {
         MI_MASKED_FUNCTION(ProfilerPhase::SamplingIntegratorSample, active);
 
@@ -164,10 +174,19 @@ public:
         PreliminaryIntersection3f pi  = dr::zeros<PreliminaryIntersection3f>();
         Mask valid_ray                = false;
         BSDFContext bsdf_ctx;
+        const Shape *skin_owner = nullptr;
+        if constexpr (owner_local_skin) {
+            if (m_skin) {
+                if (medium)
+                    Throw("Owner-local Skin requires a vacuum exterior");
+                skin_owner = m_skin->find_owner(scene);
+            }
+        }
 
         // Null tests fold to literals in scenes without null shapes
         bool has_null = scene->has_null_shapes();
         const auto &emitters = scene->emitters();
+
         bool track_emitter_origin = has_null && std::any_of(
             emitters.begin(), emitters.end(), [](const Emitter *emitter) {
                 return has_flag(emitter->flags(), EmitterFlags::DistanceFalloff);
@@ -243,7 +262,7 @@ public:
 
         dr::tie(ls) = dr::while_loop(dr::make_tuple(ls),
             [](const LoopState& ls) { return ls.active; },
-            [this, scene, bsdf_ctx, has_null, track_emitter_origin, reg_alpha](LoopState& ls) {
+            [this, scene, bsdf_ctx, has_null, track_emitter_origin, reg_alpha, skin_owner](LoopState& ls) {
 
             // dr::while_loop implicitly masks all code in the loop using the
             // 'active' flag, so there is no need to pass it to every function
@@ -340,6 +359,22 @@ public:
                 return; // early exit for scalar mode
             }
 
+            typename SkinTransport::Exit skin_exit = {
+                dr::zeros<SurfaceInteraction3f>(), 0.f, 0.f, false
+            };
+            if constexpr (owner_local_skin) {
+                if (skin_owner) {
+                    Mask entry = active_next && depth_ok && ls.pi.instance_index == 0u &&
+                                 si.shape == ShapePtr(skin_owner);
+                    skin_exit = m_skin->walk(scene, ls.sampler, ls.ray, ls.pi, si,
+                                             skin_owner, typename SkinTransport::Color(ls.throughput),
+                                             entry);
+                    active_next &= !entry || skin_exit.escaped;
+                    dr::masked(si, skin_exit.escaped) = skin_exit.si;
+                    dr::masked(ls.throughput, skin_exit.escaped) = Spectrum(skin_exit.throughput);
+                }
+            }
+
             // ---------------------- Emitter sampling ----------------------
 
             // Defer the shadow query until after BSDF evaluation. Keep the
@@ -350,7 +385,7 @@ public:
                 dr::is_cuda_v<Float> && (is_rgb_v<Spectrum> || single_wavelength);
             bool limited = has_null && m_controls.transparent >= 0;
             Mask active_em = active_next && depth_ok &&
-                             has_flag(bsdf_flags, BSDFFlags::Smooth);
+                             (has_flag(bsdf_flags, BSDFFlags::Smooth) || skin_exit.escaped);
 
             DirectionSample3f ds = dr::zeros<DirectionSample3f>();
             Spectrum em_weight = dr::zeros<Spectrum>();
@@ -382,7 +417,18 @@ public:
 
             auto [bsdf_val, bsdf_pdf, bsdf_sample, bsdf_weight]
                 = bsdf->eval_pdf_sample(bsdf_ctx, si, wo, sample_1, sample_2,
-                                        active_next);
+                                        active_next && !skin_exit.escaped);
+
+            if constexpr (owner_local_skin) {
+                if (skin_owner) {
+                    auto [value, pdf] = m_skin->eval(skin_exit, ds.d);
+                    auto [sample, weight] = m_skin->sample(skin_exit, sample_2, skin_exit.escaped);
+                    dr::masked(bsdf_val, skin_exit.escaped) = Spectrum(value);
+                    dr::masked(bsdf_pdf, skin_exit.escaped) = pdf;
+                    dr::masked(bsdf_sample, skin_exit.escaped) = sample;
+                    dr::masked(bsdf_weight, skin_exit.escaped) = weight;
+                }
+            }
 
             // --------------- Emitter sampling contribution ----------------
 
@@ -430,8 +476,9 @@ public:
                 // Recompute 'wo' to propagate derivatives to cosine term
                 Vector3f wo_2 = si.to_local(ls.ray.d);
                 auto [bsdf_val_2, bsdf_pdf_2] =
-                    bsdf->eval_pdf(bsdf_ctx, si, wo_2, active_next && scattered);
-                bsdf_weight[bsdf_pdf_2 > 0.f && scattered] =
+                    bsdf->eval_pdf(bsdf_ctx, si, wo_2,
+                                   active_next && scattered && !skin_exit.escaped);
+                bsdf_weight[bsdf_pdf_2 > 0.f && scattered && !skin_exit.escaped] =
                     bsdf_val_2 / dr::detach(bsdf_pdf_2);
             }
 
@@ -501,6 +548,10 @@ public:
             "]", m_max_depth, m_rr_depth, m_clamp_direct, m_clamp_indirect);
     }
 
+    static constexpr bool owner_local_skin =
+        dr::is_cuda_v<Float> && is_rgb_v<Spectrum> && !is_polarized_v<Spectrum>;
+    using SkinTransport = SkinPathTransport<Float, Spectrum>;
+    std::optional<SkinTransport> m_skin;
     CyclesPathControls<Float> m_controls;
     ScalarFloat m_regularize_r0 = 0.f;
     ScalarFloat m_regularize_lambda = 1.f / 6.f;

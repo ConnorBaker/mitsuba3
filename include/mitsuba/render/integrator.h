@@ -316,6 +316,9 @@ public:
     /// Whether the integrator passes the scattering bounce to emitter sampling.
     virtual bool supports_nee_bounce_limits() const { return false; }
 
+    /// Whether this variant supports the bounded owner-local Random Walk Skin closure.
+    virtual bool supports_owner_local_skin() const { return false; }
+
     MI_DECLARE_PLUGIN_BASE_CLASS(Integrator)
 
 protected:

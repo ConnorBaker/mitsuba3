@@ -410,6 +410,7 @@ MI_PY_EXPORT(Integrator) {
             "profile"_a = false)
         .def_method(Integrator, cancel)
         .def_method(Integrator, should_stop)
+        .def("supports_owner_local_skin", &Integrator::supports_owner_local_skin)
         .def_method(Integrator, aov_names, "film"_a);
 
     drjit::bind_traverse(cls);
