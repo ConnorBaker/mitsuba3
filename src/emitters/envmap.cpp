@@ -51,6 +51,12 @@ Environment emitter (:monosp:`envmap`)
      will be combined using multiple importance sampling (MIS)? This is
      extremely cheap to do and can slightly reduce variance. (Default: false)
 
+ * - latitude_texel_centers
+   - |bool|
+   - Use normalized texel centers and repeat across the first and last latitude
+     rows. Enable this for Blender's equirectangular environment textures with
+     linear interpolation. (Default: false)
+
  * - visibility
    - |string|
    - Which rays see the emitter (see the :ref:`visibility section
@@ -199,8 +205,9 @@ public:
 
         TensorXf tensor(bitmap_2->data(), { (size_t) m_res.y(), (size_t) sw,
                                             (size_t) PixelWidth });
-        m_texture = Tex(tensor, /* use_accel = */ true,
-                        dr::FilterMode::Linear, dr::WrapMode::Clamp);
+        m_latitude_texel_centers = props.get<bool>("latitude_texel_centers", false);
+        m_texture = Tex(tensor, /* use_accel = */ true, dr::FilterMode::Linear,
+                        m_latitude_texel_centers ? dr::WrapMode::Repeat : dr::WrapMode::Clamp);
 
         m_scale = dr::opaque<Float>(props.get<ScalarFloat>("scale", 1.f));
         m_mis_compensation = props.get<bool>("mis_compensation", false);
@@ -492,25 +499,40 @@ protected:
     /// Rebuild a width W+1 luminance warp from the width W+2 host texture
     /// storage applying optional MIS compensation and sin(theta) weighting.
     void rebuild_distribution(const ScalarFloat *data) {
-        const uint32_t sw = m_res.x() + 2;                  // texture storage stride
-        const ScalarVector2u res(m_res.x() + 1, m_res.y()); // warp grid (W+1, H)
+        const uint32_t sw = m_res.x() + 2;
+        const ScalarVector2u res(m_res.x() + 1, m_res.y() + m_latitude_texel_centers);
         size_t n = (size_t) res.x() * res.y();
 
         std::unique_ptr<ScalarFloat[]> luminance_data(new ScalarFloat[n]);
         ScalarFloat *lum_ptr = luminance_data.get();
 
+        auto texel_luminance = [&](size_t x, size_t y) {
+            // Warp column x corresponds to storage column x+1.
+            ScalarPixelData coeff = dr::load<ScalarPixelData>(
+                data + (y * sw + (x + 1)) * PixelWidth);
+            if constexpr (is_monochromatic_v<Spectrum>)
+                return coeff.x();
+            else if constexpr (is_rgb_v<Spectrum>)
+                return luminance(ScalarColor3f(coeff));
+            else
+                return srgb_model_mean(dr::head<3>(coeff)) * coeff.w();
+        };
         for (size_t y = 0; y < res.y(); ++y) {
+            // Centered mode puts warp nodes on texel boundaries.
+            // Average adjacent radiances, including the periodic pole seams.
+            const size_t previous = y == 0 ? m_res.y() - 1 : y - 1;
+            const size_t next = y == m_res.y() ? 0 : y;
             for (size_t x = 0; x < res.x(); ++x) {
-                // Warp column x corresponds to storage column x+1
-                ScalarPixelData coeff = dr::load<ScalarPixelData>(
-                    data + ((size_t) y * sw + (x + 1)) * PixelWidth);
-                ScalarFloat lum;
-                if constexpr (is_monochromatic_v<Spectrum>)
-                    lum = coeff.x();
-                else if constexpr (is_rgb_v<Spectrum>)
-                    lum = luminance(ScalarColor3f(coeff));
-                else
-                    lum = srgb_model_mean(dr::head<3>(coeff)) * coeff.w();
+                ScalarFloat lum = texel_luminance(x, next);
+                if (m_latitude_texel_centers) {
+                    lum = .5f * (lum + texel_luminance(x, previous));
+                    // The pole nodes are zero after solid-angle weighting.
+                    // The nearest interior nodes carry support from the seam.
+                    if (y == 1)
+                        lum = dr::maximum(lum, .5f * texel_luminance(x, m_res.y() - 1));
+                    if (y + 1 == m_res.y())
+                        lum = dr::maximum(lum, .5f * texel_luminance(x, 0));
+                }
                 lum_ptr[y * res.x() + x] = lum;
             }
         }
@@ -563,7 +585,7 @@ protected:
         Float u = uv.x() - dr::floor(uv.x()),       // wrap phi into [0, 1)
               v = dr::clip(uv.y(), 0.f, 1.f);
         Point2f pos(dr::fmadd(u, res.x(), 1.f) / (res.x() + 2.f),
-                    dr::fmadd(v, res.y() - 1.f, 0.5f) / res.y());
+                    m_latitude_texel_centers ? v : dr::fmadd(v, res.y() - 1.f, 0.5f) / res.y());
 
         if constexpr (is_spectral_v<Spectrum>) {
             // The spectral upsampling model is nonlinear. Use ``eval_fetch`` to
@@ -627,6 +649,7 @@ protected:
     ref<Field> m_d65;
     Float m_scale;
     bool m_mis_compensation;
+    bool m_latitude_texel_centers;
     PortalSampler<Float, Spectrum> m_portals;
 
     MI_TRAVERSE_CB(Base, m_bsphere, m_texture, m_warp, m_d65, m_scale, m_portals)

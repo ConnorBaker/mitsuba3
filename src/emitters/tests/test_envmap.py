@@ -317,3 +317,33 @@ def test10_pad_to(variants_vec_backends_once_rgb):
 
     # Initially pads to (3, 2), and then adds 2 to width => (3, 4)
     assert params['data'].shape[:2] == (3, 4)
+
+
+def test11_latitude_texel_centers(variants_vec_backends_once_rgb):
+    width, height = 8, 16
+    rows = np.arange(height, dtype=np.float32)
+    img = np.broadcast_to(rows[:, None, None], (height, width, 3)).copy()
+    env = mi.load_dict(dict(type='envmap', bitmap=mi.Bitmap(img), latitude_texel_centers=True))
+
+    v = np.concatenate(([0, .25 / height], (rows + .5) / height, [1 - .25 / height, 1]))
+    expected = np.concatenate(([7.5, 3.75], rows, [11.25, 7.5]))
+    actual = eval_envmap(env, np.full(v.shape, .5), v)
+    np.testing.assert_allclose(actual[:, 0], expected, atol=.05, rtol=0)
+
+
+def test12_latitude_support_across_pole(variants_vec_backends_once_rgb):
+    height = 16
+    img = np.zeros((height, 8, 3), dtype=np.float32)
+    img[-1] = 1
+    env = mi.load_dict(dict(type='envmap', bitmap=mi.Bitmap(img), latitude_texel_centers=True))
+    theta = np.pi * .25 / height
+    ray = dr.zeros(mi.DirectionSample3f)
+    ray.d = mi.Vector3f(0, float(np.cos(theta)), -float(np.sin(theta)))
+    ref = dr.zeros(mi.SurfaceInteraction3f)
+    ref.wi = -ray.d
+    assert env.eval(ref)[0][0] > 0
+    assert env.pdf_direction(ref, ray)[0] > 0
+    pcg = mi.PCG32(size=4096)
+    sampled, weight = env.sample_direction(ref, mi.Point2f(pcg.next_float32(), pcg.next_float32()))
+    assert dr.allclose(env.pdf_direction(ref, sampled), sampled.pdf, rtol=.01)
+    assert dr.allclose(env.eval_direction(ref, sampled), weight * sampled.pdf, rtol=.01)
