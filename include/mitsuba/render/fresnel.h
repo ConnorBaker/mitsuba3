@@ -54,7 +54,8 @@ std::tuple<Float, Float, Float, Float> fresnel(Float cos_theta_i, Float eta,
     Float cos_theta_t_abs = dr::safe_sqrt(cos_theta_t_sqr);
 
     auto index_matched = eta == 1.f,
-         special_case  = index_matched || (cos_theta_i_abs == 0.f);
+         special_case  = index_matched || (cos_theta_i_abs == 0.f) ||
+                         (cos_theta_t_abs == 0.f);
 
     Float r_sc = dr::select(index_matched, Float(0.f), Float(1.f));
 
@@ -72,7 +73,19 @@ std::tuple<Float, Float, Float, Float> fresnel(Float cos_theta_i, Float eta,
     // Adjust the sign of the transmitted direction
     Float cos_theta_t = dr::mulsign_neg(cos_theta_t_abs, cos_theta_i);
 
-    return { r, cos_theta_t, eta_it, eta_ti };
+    // At equal indices, Snell's law gives cos_t = -cos_i even at grazing,
+    // where the squared incident sine can round to one.
+    Float straight = -cos_theta_i;
+    if constexpr (dr::is_diff_v<Float>) {
+        // Preserve d cos_t / d eta_ti = (1 - cos_i^2) / cos_i.
+        // Limit the grazing derivative at the safe_sqrt precision threshold.
+        Float c = dr::select(dr::square(cos_theta_i) >= dr::Epsilon<Float>,
+                             dr::detach(cos_theta_i), 1.f);
+        Float slope = dr::fnmadd(c, c, 1.f) / c;
+        straight = dr::replace_grad(straight, dr::fmadd(slope, eta_ti, straight));
+    }
+
+    return { r, dr::select(index_matched, straight, cos_theta_t), eta_it, eta_ti };
 }
 
 template <typename Float>
