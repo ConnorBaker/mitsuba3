@@ -114,6 +114,8 @@ public:
 
     VolpathMisIntegratorImpl(const Properties &props) : Base(props) {}
 
+    bool supports_nee_bounce_limits() const override { return true; }
+
     MI_INLINE
     Float index_spectrum(const UnpolarizedSpectrum &spec, const UInt32 &idx) const {
         Float m = spec[0];
@@ -352,9 +354,11 @@ public:
                     valid_ray |= act_medium_scatter;
                     Mask active_e = act_medium_scatter && sample_emitters;
                     if (dr::any_or<true>(active_e)) {
+                        // Cycles counts completed real scatters before this event.
                         auto [p_over_f_nee_end, p_over_f_end, emitted, ds] =
                             sample_emitter(mei, scene, sampler, medium, p_over_f,
-                                           channel, active_e);
+                                           channel, depth - 1u, active_e);
+                        active_e &= ds.pdf != 0.f;
                         auto [phase_val, phase_pdf] = phase->eval_pdf(phase_ctx, mei, ds.d, active_e);
 
                         update_weights(p_over_f_nee_end, 1.0f, unpolarized_spectrum(phase_val), channel, active_e);
@@ -424,7 +428,9 @@ public:
                 BSDFPtr bsdf  = si.bsdf();
                 Mask active_e = active_surface && bsdf->has_flag(BSDFFlags::Smooth) && (depth + 1 < (uint32_t) m_max_depth);
                 if (likely(dr::any_or<true>(active_e))) {
-                    auto [p_over_f_nee_end, p_over_f_end, emitted, ds] = sample_emitter(si, scene, sampler, medium, p_over_f, channel, active_e);
+                    auto [p_over_f_nee_end, p_over_f_end, emitted, ds] =
+                        sample_emitter(si, scene, sampler, medium, p_over_f, channel, depth, active_e);
+                    active_e &= ds.pdf != 0.f;
                     Vector3f wo_local       = si.to_local(ds.d);
                     auto [bsdf_val, bsdf_pdf] = bsdf->eval_pdf(ctx, si, wo_local, active_e);
                     update_weights(p_over_f_nee_end, 1.0f, unpolarized_spectrum(bsdf_val), channel, active_e);
@@ -476,10 +482,11 @@ public:
     sample_emitter(const Interaction &ref_interaction, const Scene *scene,
                    Sampler *sampler, MediumPtr medium,
                    const WeightMatrix &p_over_f, UInt32 channel,
-                   Mask active) const {
+                   UInt32 bounce, Mask active) const {
         WeightMatrix p_over_f_nee = p_over_f, p_over_f_uni = p_over_f;
 
-        auto [ds, emitter_sample_weight] = scene->sample_emitter_direction(ref_interaction, sampler->next_2d(active), false, active);
+        auto [ds, emitter_sample_weight] = scene->sample_emitter_direction(
+            ref_interaction, sampler->next_2d(active), false, active, bounce);
         Spectrum emitter_val = emitter_sample_weight * ds.pdf;
         dr::masked(emitter_val, ds.pdf == 0.f) = 0.f;
         active &= (ds.pdf != 0.f);

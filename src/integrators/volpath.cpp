@@ -93,6 +93,8 @@ public:
     VolumetricPathIntegrator(const Properties &props)
         : Base(props), m_controls(props, true) { }
 
+    bool supports_nee_bounce_limits() const override { return true; }
+
     MI_INLINE
     Float index_spectrum(const UnpolarizedSpectrum &spec, const UInt32 &idx) const {
         Float m = spec[0];
@@ -359,7 +361,10 @@ public:
 
                 Mask active_e = act_medium_scatter && sample_emitters;
                 if (dr::any_or<true>(active_e)) {
-                    auto [emitted, ds] = sample_emitter(mei, scene, sampler, medium, channel, active_e);
+                    // Cycles counts completed real scatters before this event.
+                    auto [emitted, ds] = sample_emitter(
+                        mei, scene, sampler, medium, channel, depth - 1u, active_e);
+                    active_e &= ds.pdf != 0.f;
                     auto [phase_val, phase_pdf] = phase->eval_pdf(phase_ctx, mei, ds.d, active_e);
                     // 'depth' already counts this scattering event
                     dr::masked(result, active_e) += clamp_contribution(
@@ -436,7 +441,9 @@ public:
                 Mask active_e = active_surface && depth_ok && bsdf->has_flag(BSDFFlags::Smooth);
 
                 if (likely(dr::any_or<true>(active_e))) {
-                    auto [emitted, ds] = sample_emitter(si, scene, sampler, medium, channel, active_e);
+                    auto [emitted, ds] = sample_emitter(
+                        si, scene, sampler, medium, channel, depth, active_e);
+                    active_e &= ds.pdf != 0.f;
 
                     // Query the BSDF for that emitter-sampled direction
                     Vector3f wo       = si.to_local(ds.d);
@@ -505,10 +512,11 @@ public:
     std::tuple<Spectrum, DirectionSample3f>
     sample_emitter(const Interaction &ref_interaction, const Scene *scene,
                    Sampler *sampler, MediumPtr medium,
-                   UInt32 channel, Mask active) const {
+                   UInt32 channel, UInt32 bounce, Mask active) const {
         Spectrum transmittance(1.0f);
 
-        auto [ds, emitter_val] = scene->sample_emitter_direction(ref_interaction, sampler->next_2d(active), false, active);
+        auto [ds, emitter_val] = scene->sample_emitter_direction(
+            ref_interaction, sampler->next_2d(active), false, active, bounce);
         dr::masked(emitter_val, ds.pdf == 0.f) = 0.f;
         active &= (ds.pdf != 0.f);
 
