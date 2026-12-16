@@ -51,3 +51,41 @@ def test_spectral_reflectance_with_hdr_channels(variant_cuda_ad_spectral):
     field = mi.load_dict({"type": "blender_rgb_reflectance", "color": graph})
     ref = mi.load_dict({"type": "srgb", "color": mi.ScalarColor3f(1.0, 0.3, 0.05)})
     dr.assert_allclose(field.eval(si), 2.0 * ref.eval(si), rtol=5e-5, atol=1e-6)
+
+
+def _measured():
+    def primary(values):
+        return {'type': 'irregular', 'wavelengths': '400 500 600 700', 'values': values}
+
+    return {'type': 'blender_rgb_radiance',
+            'color': {'type': 'math', 'expr': 'rgb(2.0,0.25,0.5)'},
+            'primary_r': primary('0 0 1 0'),
+            'primary_g': primary('0 2 0 0'),
+            'primary_b': primary('3 0 0 1')}
+
+
+def test_measured_primaries(variant_cuda_ad_spectral):
+    f = mi.load_dict(_measured())
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.wavelengths = mi.Spectrum(400.0, 450.0, 600.0, 700.0)
+    dr.assert_allclose(f.eval_3(si), [2.0, 0.25, 0.5])
+    dr.assert_allclose(f.eval(si), [1.5, 1.0, 2.0, 0.5])
+    w, weight = f.sample_spectrum(si, mi.Spectrum(.05, .21, .5, .97))
+    si.wavelengths = w
+    dr.assert_allclose(weight * f.pdf_spectrum(si), f.eval(si))
+    params = mi.traverse(f)
+    for key in ('primary_r', 'primary_g', 'primary_b'):
+        assert f'{key}.values' in params
+
+
+@pytest.mark.parametrize('defect', ['incomplete', 'reflectance', 'nonspectral'])
+def test_invalid_primaries(variant_cuda_ad_spectral, defect):
+    data = _measured()
+    if defect == 'incomplete':
+        del data['primary_b']
+    elif defect == 'reflectance':
+        data['type'] = 'blender_rgb_reflectance'
+    else:
+        data['primary_g'] = 2.0
+    with pytest.raises(RuntimeError, match='Three primaries|uniform spectrum'):
+        mi.load_dict(data)
