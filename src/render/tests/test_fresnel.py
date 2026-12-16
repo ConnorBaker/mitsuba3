@@ -166,3 +166,40 @@ def test06_phase_tir(variant_scalar_rgb):
 
     a_s, a_p, _, _, _ = mi.fresnel_polarized(cos_theta_max, eta)
     assert dr.allclose(dr.arg(a_p) - dr.arg(a_s), delta_max)
+
+
+def test07_fresnel_matched_indices(variants_all_ad_rgb):
+    # Straight transmission remains well-defined at grazing. Only the
+    # derivative in the relative index needs a cutoff there.
+    c = mi.Float([0., -0., 1e-10, -1e-10, .5, -.5, .8, -.8])
+    eta = mi.Float([1., 1., 1., 1., 1., 1., 1.5, 1.5])
+    dr.enable_grad(c, eta)
+    f, ct, _, _ = mi.fresnel(c, eta)
+    matched = eta == 1
+    assert dr.all(~matched | ((f == 0) & (ct == -c)))
+    assert dr.allclose(ct, mi.Float([0., 0., -1e-10, 1e-10, -.5, .5,
+                                    -dr.sqrt(.84), dr.sqrt(.19)]))
+    dr.backward(ct)
+    assert dr.all(~matched | (dr.grad(c) == -1))
+    assert dr.allclose(dr.grad(eta), mi.Float([
+        0., 0., 0., 0., -1.5, -1.5,
+        -.36 / (1.5**3 * dr.sqrt(.84)), -.36 * 1.5 / dr.sqrt(.19)
+    ]))
+
+
+@pytest.mark.parametrize('forward', [True, False])
+def test08_fresnel_total_internal_reflection(variants_all_ad_rgb, forward):
+    # The reciprocal product of the two Fresnel denominators can have
+    # an overflowing derivative even when the reflectance is exactly one.
+    c = mi.Float([1e-10, -1e-10, .5, -.5])
+    eta = mi.Float([2/3, 1.5, 2/3, 1.5])
+    dr.enable_grad(c, eta)
+    f, ct, _, _ = mi.fresnel(c, eta)
+    assert dr.all((f == 1) & (ct == 0))
+    if forward:
+        dr.forward(c)
+        assert dr.all(dr.grad(f) == 0)
+    else:
+        dr.backward(f)
+        assert dr.all(dr.grad(c) == 0)
+        assert dr.all(dr.grad(eta) == 0)
