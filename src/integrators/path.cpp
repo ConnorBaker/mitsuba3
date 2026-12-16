@@ -341,7 +341,11 @@ public:
 
             // ---------------------- Emitter sampling ----------------------
 
-            // Perform emitter sampling?
+            // Defer the shadow query on CUDA RGB so the OptiX traversal
+            // follows BSDF evaluation. Keep the sampled direction and all
+            // PDFs and transmittance tests identical.
+            constexpr bool defer_visibility = dr::is_cuda_v<Float> && is_rgb_v<Spectrum>;
+            bool limited = has_null && m_controls.transparent >= 0;
             Mask active_em = active_next && depth_ok &&
                              has_flag(bsdf_flags, BSDFFlags::Smooth);
 
@@ -352,15 +356,16 @@ public:
             if (dr::any_or<true>(active_em)) {
                 // Sample the emitter. The sample is detached, and its weight
                 // is attached to the emitter and to the motion of 'si'.
-                bool limited = has_null && m_controls.transparent >= 0;
                 std::tie(ds, em_weight) = scene->sample_emitter_direction(
-                    si, ls.sampler->next_2d(), !limited, active_em);
+                    si, ls.sampler->next_2d(), !defer_visibility && !limited, active_em);
                 active_em &= (ds.pdf != 0.f);
-                if (limited && dr::any_or<true>(active_em)) {
-                    Spectrum tr = scene->emitter_transmittance(
-                        si, ds, active_em, m_controls.transparent);
-                    active_em &= dr::any(unpolarized_spectrum(tr) != 0.f);
-                    em_weight *= tr;
+                if constexpr (!defer_visibility) {
+                    if (limited && dr::any_or<true>(active_em)) {
+                        Spectrum tr = scene->emitter_transmittance(
+                            si, ds, active_em, m_controls.transparent);
+                        active_em &= dr::any(unpolarized_spectrum(tr) != 0.f);
+                        em_weight *= tr;
+                    }
                 }
 
                 wo = si.to_local(ds.d);
@@ -384,6 +389,13 @@ public:
                 Float competing_pdf = scene->emitter_competing_bsdf_pdf(ds, bsdf_pdf);
                 Float mis_em =
                     dr::select(ds.delta, 1.f, mis_weight(ds.pdf, competing_pdf));
+
+                if constexpr (defer_visibility) {
+                    Spectrum tr = scene->emitter_transmittance(
+                        si, ds, active_em, limited ? m_controls.transparent : -1);
+                    active_em &= dr::any(unpolarized_spectrum(tr) != 0.f);
+                    em_weight *= tr;
+                }
 
                 // Accumulate and potentially clamp outliers
                 dr::masked(ls.result, active_em) += clamp_contribution(
