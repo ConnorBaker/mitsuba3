@@ -853,6 +853,18 @@ Scene<Float, Spectrum>::ray_intersect_preliminary(const Ray3f &ray,
 }
 
 MI_VARIANT typename Scene<Float, Spectrum>::PreliminaryIntersection3f
+Scene<Float, Spectrum>::ray_intersect_preliminary_local(
+    const Ray3f &ray, UInt32 owner, Float minimum_t, Mask active,
+    UInt32 excluded_primitive) const {
+    MI_MASKED_FUNCTION(ProfilerPhase::RayIntersect, active);
+    if constexpr (dr::is_cuda_v<Float>)
+        return m_accel.ray_intersect_preliminary_local(
+            this, ray, owner, minimum_t, active, excluded_primitive);
+    else
+        Throw("ray_intersect_preliminary_local requires an OptiX variant");
+}
+
+MI_VARIANT typename Scene<Float, Spectrum>::PreliminaryIntersection3f
 Scene<Float, Spectrum>::ray_intersect_preliminary_surface_path(
     const Ray3f &ray, Mask coherent, UInt32 ray_mask, Mask active,
     bool reorder) const {

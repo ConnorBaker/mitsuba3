@@ -77,6 +77,14 @@ MI_VARIANT Shape<Float, Spectrum>::Shape(const Properties &props)
     m_silhouette_sampling_weight = props.get<ScalarFloat>("silhouette_sampling_weight", 1.0f);
     m_visibility = parse_visibility(
         props.get<std::string_view>("visibility", "all"));
+    m_local_ray_queries = props.get<bool>("local_ray_queries", false);
+    m_local_ray_group = props.get<std::string>("local_ray_group", "");
+    if (!m_local_ray_queries && !m_local_ray_group.empty())
+        Throw("local_ray_group requires local_ray_queries");
+    if constexpr (!dr::is_cuda_v<Float>) {
+        if (m_local_ray_queries)
+            Throw("local_ray_queries requires an OptiX variant");
+    }
 
     struct { const char *name; RayMask bit; } vis[] = {
         { "visible_camera",         RayMask::Camera        },

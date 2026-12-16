@@ -28,6 +28,15 @@ struct MiOptixSceneState {
         void* buffer = nullptr;  // Device-visible storage for IAS
         void* inputs = nullptr;  // Device-visible storage for OptixInstance array
     } ias_data;
+    /// Private single-instance IAS allocations for opted-in direct meshes.
+    std::vector<void *> local_ias_buffers;
+
+    void clear_local_ias() {
+        for (void *buffer : local_ias_buffers)
+            jit_free(buffer);
+        local_ias_buffers.clear();
+    }
+
     /// Intersection function bindings of the custom shapes
     std::vector<JitIsectBinding *> isect_bindings;
     /// Device buffer holding the SRT motion transforms of animated instances
@@ -78,6 +87,34 @@ static std::mutex optix_configs_lock;
 // Motion-blur pipelines need a distinct traversable-graph flag, so they are
 // cached under a separate config key.
 static constexpr uint32_t OptixConfigMotionBlurKey = 1u << 30;
+static constexpr uint32_t OptixConfigOwnerSkipKey = 1u << 29;
+
+// Compare the shape at SBT offset zero as well as the local triangle ID.
+// Different material slots each start their primitive numbering at zero.
+static constexpr char owner_skip_ptx[] = R"ptx(
+.version 7.8
+.target sm_70
+.address_size 64
+.visible .entry __anyhit__owner_skip()
+{
+    .reg .b32 primitive, excluded, slot, shape, excluded_shape;
+    .reg .b64 sbt;
+    .reg .pred match, shape_match;
+    mov.u32 slot, 0;
+    call (primitive), _optix_read_primitive_idx, ();
+    call (excluded), _optix_get_payload, (slot);
+    setp.eq.u32 match, primitive, excluded;
+    @!match ret;
+    mov.u32 slot, 1;
+    call (excluded_shape), _optix_get_payload, (slot);
+    call (sbt), _optix_get_sbt_data_ptr_64, ();
+    ld.global.u32 shape, [sbt];
+    setp.eq.u32 shape_match, shape, excluded_shape;
+    @!shape_match ret;
+    call _optix_ignore_intersection, ();
+    ret;
+}
+)ptx";
 
 /// Determine what kinds of shapes the scene contains
 static unsigned int optix_prim_flags(const SceneIR &sd) {
@@ -107,11 +144,13 @@ static unsigned int optix_prim_flags(const SceneIR &sd) {
 }
 
 const MiOptixConfig &init_optix_config(unsigned int prim_flags,
-                                       bool uses_motion_blur) {
-    // The primitive flags and the motion blur flag index optix_configs
+                                       bool uses_motion_blur, bool owner_skip) {
+    // Primitive and pipeline feature flags index optix_configs.
     uint32_t key = prim_flags;
     if (uses_motion_blur)
         key |= OptixConfigMotionBlurKey;
+    if (owner_skip)
+        key |= OptixConfigOwnerSkipKey;
     auto [it, success] = optix_configs.try_emplace(key);
     if (!success)
         return it->second;
@@ -138,7 +177,7 @@ const MiOptixConfig &init_optix_config(unsigned int prim_flags,
     }
 
     config.pipeline_compile_options.usesMotionBlur     = uses_motion_blur;
-    config.pipeline_compile_options.numPayloadValues   = 0;
+    config.pipeline_compile_options.numPayloadValues   = owner_skip ? 2 : 0;
     config.pipeline_compile_options.numAttributeValues = 2; // the minimum legal value
     config.pipeline_compile_options.pipelineLaunchParamsVariableName = "params";
     // SRT motion transforms add a transform node above the GAS, which requires
@@ -216,6 +255,29 @@ const MiOptixConfig &init_optix_config(unsigned int prim_flags,
     // First hitgroup is for triangle meshes. We always create it, as
     // empty pipelines cause linker errors.
     pgd[pg_count].kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP;
+    OptixModule owner_skip_module = nullptr;
+    if (owner_skip) {
+        OptixTask initial;
+        optix_log_size = sizeof(optix_log);
+        check_log(optixModuleCreateWithTasks(
+            config.context, &module_compile_options, &config.pipeline_compile_options,
+            owner_skip_ptx, sizeof(owner_skip_ptx) - 1, optix_log, &optix_log_size,
+            &owner_skip_module, &initial));
+        std::vector<OptixTask> tasks{ initial };
+        while (!tasks.empty()) {
+            OptixTask task = tasks.back(), next[4];
+            tasks.pop_back();
+            unsigned int count = 0;
+            jit_optix_check(optixTaskExecute(task, next, 4, &count));
+            tasks.insert(tasks.end(), next, next + count);
+        }
+        int state = 0;
+        jit_optix_check(optixModuleGetCompilationState(owner_skip_module, &state));
+        if (state != OPTIX_MODULE_COMPILE_STATE_COMPLETED)
+            Throw("OptiX owner primitive exclusion module did not compile");
+        pgd[pg_count].hitgroup.moduleAH = owner_skip_module;
+        pgd[pg_count].hitgroup.entryFunctionNameAH = "__anyhit__owner_skip";
+    }
     config.pg_index[optix_pg_slot(ShapeIR::Kind::Triangles)] = pg_count++;
 
     if (prim_flags & OPTIX_PRIMITIVE_TYPE_FLAGS_ROUND_CUBIC_BSPLINE) {
@@ -247,7 +309,7 @@ const MiOptixConfig &init_optix_config(unsigned int prim_flags,
     jit_set_scope(JitBackend::CUDA, 0);
     config.pipeline_jit_index = jit_optix_configure_pipeline(
         &config.pipeline_compile_options,
-        nullptr,
+        owner_skip_module,
         config.pg,
         pg_count
     );
@@ -299,6 +361,30 @@ static void optix_write_sbt_records(MiOptixSceneState &s, const SceneIR &sd,
 //  OptixAccel<Float, Spectrum> -- lifecycle
 // -----------------------------------------------------------------------
 
+/// Build an IAS over the supplied device-resident instance records.
+static void optix_build_ias(OptixDeviceContext context,
+                            const OptixInstance *instances, size_t count,
+                            void *&buffer, OptixTraversableHandle &handle) {
+    OptixAccelBuildOptions options = {};
+    options.buildFlags = OPTIX_BUILD_FLAG_PREFER_FAST_TRACE;
+    options.operation = OPTIX_BUILD_OPERATION_BUILD;
+
+    OptixBuildInput input = {};
+    input.type = OPTIX_BUILD_INPUT_TYPE_INSTANCES;
+    input.instanceArray.instances = (CUdeviceptr) instances;
+    input.instanceArray.numInstances = (unsigned int) count;
+
+    OptixAccelBufferSizes sizes{};
+    jit_optix_check(optixAccelComputeMemoryUsage(context, &options, &input, 1, &sizes));
+    void *scratch = jit_malloc(JitBackend::CUDA, sizes.tempSizeInBytes);
+    buffer = jit_malloc(JitBackend::CUDA, sizes.outputSizeInBytes);
+    jit_optix_check(optixAccelBuild(
+        context, (CUstream) jit_cuda_stream(), &options, &input, 1,
+        (CUdeviceptr) scratch, sizes.tempSizeInBytes,
+        (CUdeviceptr) buffer, sizes.outputSizeInBytes, &handle, 0, 0));
+    jit_free(scratch);
+}
+
 /// Build the per-BLAS GAS and the scene IAS from the lowered `SceneIR`,
 /// then publish the IAS as the rebindable accel handle and arm the scene-state
 /// cleanup callback. Shared by init() (which passes the SceneIR it already
@@ -307,9 +393,10 @@ template <typename Float, typename Spectrum>
 static void optix_rebuild_accel(
         Scene<Float, Spectrum> *scene, MiOptixSceneState *state,
         dr::uint64_array_t<Float> &accel_handle,
-        const SceneIR &sd) {
+        dr::uint64_array_t<Float> &local_accel_handles, const SceneIR &sd) {
     using UInt64 = dr::uint64_array_t<Float>;
     MiOptixSceneState &s = *state;
+    std::vector<uint64_t> local_handles;
 
     if (!scene->shapes().empty()) {
         scoped_optix_context guard;
@@ -369,40 +456,28 @@ static void optix_rebuild_accel(
         s.motion_transforms =
             prepare_ias(sd, blas_handle, blas_sbt_offset, s.context, ias);
 
-        // Build a "master" IAS that contains all the GAS of the scene (meshes,
-        // custom shapes, curves, ...)
-        OptixAccelBuildOptions accel_options = {};
-        accel_options.buildFlags = OPTIX_BUILD_FLAG_PREFER_FAST_TRACE;
-        accel_options.operation  = OPTIX_BUILD_OPERATION_BUILD;
-        accel_options.motionOptions.numKeys = 0;
-
+        // The local IASes reuse the exact same OptixInstance records, GAS
+        // and SBT offsets as the master IAS. Local traces use all mask bits.
         jit_free(s.ias_data.buffer);
         jit_free(s.ias_data.inputs);
+        s.clear_local_ias();
         s.ias_data = {};
         s.ias_data.inputs = jit_malloc_migrate(ias, JitBackend::CUDA, 1);
+        const auto *inputs = (const OptixInstance *) s.ias_data.inputs;
+        optix_build_ias(s.context, inputs, ias_count, s.ias_data.buffer, s.ias_handle);
 
-        OptixBuildInput build_input;
-        memset(&build_input, 0, sizeof(OptixBuildInput)); // Use memset due to union member.
-        build_input.type = OPTIX_BUILD_INPUT_TYPE_INSTANCES;
-        build_input.instanceArray.instances = (CUdeviceptr) s.ias_data.inputs;
-        build_input.instanceArray.numInstances = (unsigned int) ias_count;
-
-        OptixAccelBufferSizes buffer_sizes{};
-        jit_optix_check(optixAccelComputeMemoryUsage(
-            s.context, &accel_options, &build_input, 1, &buffer_sizes));
-
-        void *d_temp_buffer =
-            jit_malloc(JitBackend::CUDA, buffer_sizes.tempSizeInBytes);
-        s.ias_data.buffer =
-            jit_malloc(JitBackend::CUDA, buffer_sizes.outputSizeInBytes);
-
-        jit_optix_check(optixAccelBuild(
-            s.context, (CUstream) jit_cuda_stream(), &accel_options,
-            &build_input, 1, (CUdeviceptr) d_temp_buffer,
-            buffer_sizes.tempSizeInBytes, (CUdeviceptr) s.ias_data.buffer,
-            buffer_sizes.outputSizeInBytes, &s.ias_handle, 0, 0));
-
-        jit_free(d_temp_buffer);
+        for (size_t i = 0; i < ias_count; ++i) {
+            const auto &geometries = sd.blases[sd.instances[i].blas_index].geoms;
+            if (geometries.front().local_ray_owner == 0u)
+                continue;
+            if (local_handles.empty())
+                local_handles.resize(scene->shapes().size() + 1, 0u);
+            void *&buffer = s.local_ias_buffers.emplace_back(nullptr);
+            OptixTraversableHandle handle;
+            optix_build_ias(s.context, inputs + i, 1, buffer, handle);
+            for (const auto &geometry : geometries)
+                local_handles[geometry.local_ray_owner] = (uint64_t) handle;
+        }
     }
 
     // Set up a callback on the handle variable to release the OptiX scene
@@ -425,6 +500,7 @@ static void optix_rebuild_accel(
                 auto *s = (MiOptixSceneState *) payload;
                 jit_free(s->ias_data.buffer);
                 jit_free(s->ias_data.inputs);
+                s->clear_local_ias();
                 for (JitIsectBinding *binding : s->isect_bindings)
                     jit_isect_unbind(binding);
                 jit_free(s->motion_transforms);
@@ -432,6 +508,19 @@ static void optix_rebuild_accel(
             }
         },
         (void *) state);
+
+    if (!local_handles.empty()) {
+        local_accel_handles = dr::load<UInt64>(local_handles.data(), local_handles.size());
+        // An unevaluated local trace may outlive its Scene. Retain the
+        // master handle and thereby the shared GAS, IASes and SBT bindings.
+        jit_var_set_callback(
+            local_accel_handles.index(),
+            [](uint32_t /* index */, int should_free, void *payload) {
+                if (should_free)
+                    delete static_cast<UInt64 *>(payload);
+            },
+            new UInt64(accel_handle));
+    }
 }
 
 template <typename Float, typename Spectrum>
@@ -469,10 +558,15 @@ void OptixAccel<Float, Spectrum>::init(Scene<Float, Spectrum> *scene,
     // Cap the dense key at the OptiX limit. Any collisions are scheduling only.
     s.material_hint_bits = std::min<uint32_t>(16, 8 * sizeof(count) - dr::lzcnt(count));
 
+    bool owner_skip = std::any_of(
+        scene->shapes().begin(), scene->shapes().end(),
+        [](const auto &shape) { return shape->local_ray_queries(); });
     if (other_scene) {
         Log(Debug, "Re-use OptiX config, pipeline and update SBT ..");
         MiOptixSceneState &s2 = *other_scene->m_accel.state;
         const MiOptixConfig &config = optix_configs[s2.config_key];
+        if (owner_skip && !(config.key & OptixConfigOwnerSkipKey))
+            Throw("OptiX owner primitive exclusion requires an owner-enabled shared pipeline");
 
         // Grow the host scene's record table so that this scene's records
         // follow the existing ones (see sbt_record_base). The old table can
@@ -505,7 +599,7 @@ void OptixAccel<Float, Spectrum>::init(Scene<Float, Spectrum> *scene,
         // =====================================================
 
         const MiOptixConfig &config =
-            init_optix_config(optix_prim_flags(sd), sd.has_motion);
+            init_optix_config(optix_prim_flags(sd), sd.has_motion, owner_skip);
 
         // =====================================================
         //  Shader Binding Table generation
@@ -547,7 +641,8 @@ void OptixAccel<Float, Spectrum>::init(Scene<Float, Spectrum> *scene,
 
     // Build the GAS/IAS from the SceneIR already lowered above for the SBT,
     // so each shape is described only once.
-    optix_rebuild_accel<Float, Spectrum>(scene, state, accel_handle, sd);
+    optix_rebuild_accel<Float, Spectrum>(
+        scene, state, accel_handle, local_accel_handles, sd);
 
     Log(Info, "OptiX ready. (took %s)", util::time_string((float) timer.value()));
 }
@@ -568,7 +663,8 @@ void OptixAccel<Float, Spectrum>::rebuild(
         optix_write_sbt_records(s, sd, optix_configs[s.config_key]);
     }
 
-    optix_rebuild_accel<Float, Spectrum>(scene, state, accel_handle, sd);
+    optix_rebuild_accel<Float, Spectrum>(
+        scene, state, accel_handle, local_accel_handles, sd);
 }
 
 template <typename Float, typename Spectrum>
@@ -594,6 +690,7 @@ void OptixAccel<Float, Spectrum>::release() {
     // trigger the (deferred) release of the OptiX acceleration data structure
     // and the MiOptixSceneState if no ray tracing calls are pending. This
     // needs to be done after decreasing the SBT index.
+    local_accel_handles = UInt64();
     accel_handle = 0;
 
     state = nullptr;
@@ -618,10 +715,11 @@ void OptixAccel<Float, Spectrum>::static_shutdown() {
 
 template <typename Float, typename Spectrum>
 void OptixAccel<Float, Spectrum>::trace(
-    const Ray3f &ray, Mask active, UInt32 ray_mask,
+    const UInt64 &traversable, const Ray3f &ray, Mask active, UInt32 ray_mask,
     uint32_t ray_flags_, uint32_t n_fields, const OptixHitObjectField *fields,
     uint32_t *out, bool reorder, UInt32 reorder_hint,
-    uint32_t reorder_hint_bits, Float minimum_t, uint32_t material_hint_bits) const {
+    uint32_t reorder_hint_bits, Float minimum_t, uint32_t material_hint_bits,
+    const std::pair<UInt32, UInt32> *excluded_hit) const {
     MiOptixSceneState &s = *state;
 
     // Enforce backface culling, which is only enabled on EllipsoidsMesh
@@ -638,16 +736,19 @@ void OptixAccel<Float, Spectrum>::trace(
         ray_maxt = dr::minimum(ray_maxt, dr::Largest<Single>);
 
     uint32_t trace_args[] {
-        accel_handle.index(),
+        traversable.index(),
         ray_o.x().index(), ray_o.y().index(), ray_o.z().index(),
         ray_d.x().index(), ray_d.y().index(), ray_d.z().index(),
         ray_mint.index(), ray_maxt.index(), ray_time.index(),
         ray_mask.index(), ray_flags.index(),
         sbt_offset.index(), sbt_stride.index(),
         miss_sbt_index.index(),
+        excluded_hit ? excluded_hit->first.index() : 0u,
+        excluded_hit ? excluded_hit->second.index() : 0u,
     };
 
-    constexpr uint32_t n_args = sizeof(trace_args) / sizeof(uint32_t);
+    constexpr uint32_t max_args = sizeof(trace_args) / sizeof(uint32_t);
+    uint32_t n_args = excluded_hit ? max_args : max_args - 2;
     if (reorder && material_hint_bits > 0) {
 #if defined(DRJIT_OPTIX_SBT_HINT)
         jit_optix_ray_trace_with_sbt_hint(
@@ -670,9 +771,62 @@ OptixAccel<Float, Spectrum>::ray_intersect_preliminary(
     const Scene<Float, Spectrum> *scene, const Ray3f &ray, Mask /*coherent*/,
     bool reorder, UInt32 reorder_hint, uint32_t reorder_hint_bits,
     Mask active, UInt32 ray_mask, Float minimum_t) const {
-    using Single = dr::float32_array_t<Float>;
+    reorder &= scene->m_thread_reordering;
+    uint32_t hint_bits = scene->m_material_thread_reordering &&
+                         reorder_hint_bits == 0 && state->distinct_material_count > 1
+                             ? state->material_hint_bits : 0;
 
-    bool has_instances = !scene->m_shapegroups.empty();
+    return ray_intersect_preliminary_impl(
+        accel_handle, ray, !scene->m_shapegroups.empty(), reorder, reorder_hint,
+        reorder_hint_bits, active, ray_mask, minimum_t, hint_bits);
+}
+
+template <typename Float, typename Spectrum>
+typename OptixAccel<Float, Spectrum>::PreliminaryIntersection3f
+OptixAccel<Float, Spectrum>::ray_intersect_preliminary_local(
+    const Scene<Float, Spectrum> *scene, const Ray3f &ray, UInt32 owner, Float minimum_t, Mask active,
+    UInt32 excluded_primitive) const {
+    if (dr::width(local_accel_handles) == 0)
+        return dr::zeros<PreliminaryIntersection3f>();
+
+    active &= owner < dr::width(local_accel_handles) &&
+              minimum_t >= 0.f && minimum_t < ray.maxt;
+    const UInt64 traversable = dr::gather<UInt64>(local_accel_handles, owner, active);
+    active &= traversable != 0ull;
+
+    auto pi = ray_intersect_preliminary_impl(
+        traversable, ray, false, false, 0u, 0u, active, 0xffu, minimum_t, 0u);
+    // Exclude the free-flight endpoint consistently on all devices.
+    Mask hit = active && pi.is_valid() && pi.t < ray.maxt;
+    pi = dr::select(hit, pi, dr::zeros<PreliminaryIntersection3f>());
+    if (dr::all_or<false>(excluded_primitive == 0xffffffffu))
+        return pi;
+
+    // Use native traversal whenever the first hit is already eligible.
+    // A replay with any-hit skips the exact primitive without moving tmin.
+    Mask retry = hit && (pi.prim_index == excluded_primitive);
+    ShapePtr slot = dr::gather<ShapePtr>(scene->shapes_dr(), owner - 1u, retry);
+    retry &= pi.shape == slot;
+    if (dr::none_or<false>(retry))
+        return pi;
+
+    std::pair excluded_hit{excluded_primitive, dr::reinterpret_array<UInt32>(slot)};
+    auto fallback = ray_intersect_preliminary_impl(
+        traversable, ray, false, false, 0u, 0u, retry, 0xffu, minimum_t, 0u,
+        &excluded_hit);
+    Mask fallback_hit = retry && fallback.is_valid() && fallback.t < ray.maxt;
+    return dr::select(retry, dr::select(fallback_hit, fallback,
+                                     dr::zeros<PreliminaryIntersection3f>()), pi);
+}
+
+template <typename Float, typename Spectrum>
+typename OptixAccel<Float, Spectrum>::PreliminaryIntersection3f
+OptixAccel<Float, Spectrum>::ray_intersect_preliminary_impl(
+    const UInt64 &traversable, const Ray3f &ray, bool has_instances,
+    bool reorder, UInt32 reorder_hint, uint32_t reorder_hint_bits,
+    Mask active, UInt32 ray_mask, Float minimum_t,
+    uint32_t material_hint_bits, const std::pair<UInt32, UInt32> *excluded_hit) const {
+    using Single = dr::float32_array_t<Float>;
 
     OptixHitObjectField fields[] {
         OptixHitObjectField::IsHit,
@@ -685,17 +839,12 @@ OptixAccel<Float, Spectrum>::ray_intersect_preliminary(
     };
     uint32_t hitobject_out[7];
 
-    // Scene property takes precedence
-    reorder &= scene->m_thread_reordering;
-    uint32_t material_hint_bits = scene->m_material_thread_reordering &&
-                                  reorder_hint_bits == 0 &&
-                                  state->distinct_material_count > 1
-                                      ? state->material_hint_bits : 0;
-
-    trace(ray, active, ray_mask,
-          OPTIX_RAY_FLAG_DISABLE_ANYHIT | OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT,
+    uint32_t hit_flags = excluded_hit ? OPTIX_RAY_FLAG_ENFORCE_ANYHIT
+                                             : OPTIX_RAY_FLAG_DISABLE_ANYHIT;
+    trace(traversable, ray, active, ray_mask,
+          hit_flags | OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT,
           has_instances ? 7 : 6, fields, hitobject_out, reorder, reorder_hint,
-          reorder_hint_bits, minimum_t, material_hint_bits);
+          reorder_hint_bits, minimum_t, material_hint_bits, excluded_hit);
 
     Mask valid = UInt32::steal(hitobject_out[0]) != 0;
     active &= valid;
@@ -736,7 +885,7 @@ OptixAccel<Float, Spectrum>::ray_test(const Scene<Float, Spectrum> * /*scene*/,
 
     // A skip_null query also fetches the SBT data of the hit that ended the
     // traversal to classify it below
-    trace(ray, active, ray_mask,
+    trace(accel_handle, ray, active, ray_mask,
           OPTIX_RAY_FLAG_DISABLE_ANYHIT | OPTIX_RAY_FLAG_DISABLE_CLOSESTHIT |
               OPTIX_RAY_FLAG_TERMINATE_ON_FIRST_HIT,
           skip_null ? 2 : 1, fields, hitobject_out);

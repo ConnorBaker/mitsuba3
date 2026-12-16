@@ -70,6 +70,9 @@ struct ShapeIR {
     /// rely on same-mask geometry sharing one BLAS.
     uint32_t visibility_mask = 0xFFu;
 
+    /// One-based scene shape index for an opted-in direct triangle mesh.
+    uint32_t local_ray_owner = 0u;
+
     // --- Custom (implicit / bounding-box) shapes ---
 
     /// Number of AABBs / primitives this shape contributes.

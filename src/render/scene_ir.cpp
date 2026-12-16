@@ -101,6 +101,11 @@ SceneIR SceneIRBuilder<Float, Spectrum>::build(Scene<Float, Spectrum> *scene) {
     for (size_t i = 0; i < shapes.size(); ++i) {
         ShapeIR g;
         describe(shapes[i].get(), g);
+        if (shapes[i]->local_ray_queries()) {
+            if (g.kind != ShapeIR::Kind::Triangles || g.face_count == 0)
+                Throw("local_ray_queries requires a nonempty direct triangle mesh");
+            g.local_ray_owner = (uint32_t) i + 1;
+        }
         if (g.kind == ShapeIR::Kind::Instance)
             inst_shapes.push_back(std::move(g));
         else
@@ -111,8 +116,11 @@ SceneIR SceneIRBuilder<Float, Spectrum>::build(Scene<Float, Spectrum> *scene) {
     for (size_t i = 0; i < groups.size(); ++i) {
         const auto &children = groups[i]->shapes();
         group_geoms[i].resize(children.size());
-        for (size_t j = 0; j < children.size(); ++j)
+        for (size_t j = 0; j < children.size(); ++j) {
+            if (children[j]->local_ray_queries())
+                Throw("local_ray_queries does not support instanced geometry");
             describe(children[j].get(), group_geoms[i][j]);
+        }
     }
 
     // Group the geometry into BLASes, appending them to sd.blases and
@@ -126,6 +134,8 @@ SceneIR SceneIRBuilder<Float, Spectrum>::build(Scene<Float, Spectrum> *scene) {
         std::vector<std::pair<uint32_t, std::vector<ShapeIR>>>
             buckets[NumGeometryKinds];
         for (ShapeIR &g : geoms) {
+            if (g.local_ray_owner != 0u)
+                continue;
             auto &kb = buckets[(size_t) g.kind];
             auto it = std::find_if(kb.begin(), kb.end(), [&](const auto &p) {
                 return p.first == g.visibility_mask;
@@ -145,6 +155,28 @@ SceneIR SceneIRBuilder<Float, Spectrum>::build(Scene<Float, Spectrum> *scene) {
     };
 
     bucket_into_blases(std::move(top_noninst), sd.top_blases);
+    // Keep all material slots of a physical owner in one GAS. Its local
+    // and global traversal share the same per-slot SBT records.
+    tsl::robin_map<std::string, uint32_t> local_groups;
+    for (ShapeIR &g : top_noninst) {
+        if (g.local_ray_owner == 0u)
+            continue;
+        const auto &group = shapes[g.local_ray_owner - 1]->local_ray_group();
+        if (!group.empty()) {
+            auto [slot, inserted] = local_groups.try_emplace(group, (uint32_t) sd.blases.size());
+            if (!inserted) {
+                auto &owner = sd.blases[slot->second];
+                if (owner.visibility_mask != g.visibility_mask)
+                    Throw("local_ray_group '%s' requires identical native visibility masks", group);
+                owner.geoms.push_back(std::move(g));
+                continue;
+            }
+        }
+        sd.top_blases.push_back((uint32_t) sd.blases.size());
+        BlasEntry owner { g.kind, g.visibility_mask, {} };
+        owner.geoms.push_back(std::move(g));
+        sd.blases.push_back(std::move(owner));
+    }
 
     // Bucket each ShapeGroup's children, keeping a build-local map from the
     // group pointer to its position so the instance flattening can resolve it.

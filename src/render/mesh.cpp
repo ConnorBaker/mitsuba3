@@ -1422,7 +1422,7 @@ Mesh<Float, Spectrum>::merge(const std::vector<Shape<Float, Spectrum> *> &shapes
     parts.reserve(meshes.size());
 
     for (const Mesh *m : meshes) {
-        if (m->merge_key() != key || m->has_mesh_attributes() ||
+        if (m->local_ray_queries() || m->merge_key() != key || m->has_mesh_attributes() ||
             m->has_texture_attributes())
             Throw("Mesh::merge(): the meshes are incompatible (%s and %s)!",
                   first->to_string(), m->to_string());

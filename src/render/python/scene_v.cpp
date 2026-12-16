@@ -56,6 +56,9 @@ MI_PY_EXPORT(Scene) {
              "ray_mask"_a = +RayMask::Secondary, "active"_a = true,
              "reorder"_a = false, "reorder_hint"_a = 0,
              "reorder_hint_bits"_a = 0, D(Scene, ray_intersect_preliminary))
+        .def("ray_intersect_preliminary_local", &Scene::ray_intersect_preliminary_local,
+             "ray"_a, "owner"_a, nb::kw_only(), "minimum_t"_a = 0.f,
+             "active"_a = true, "excluded_primitive"_a = 0xffffffffu)
         .def("ray_intersect",
              nb::overload_cast<const Ray3f &, Mask>(&Scene::ray_intersect, nb::const_),
              "ray"_a, "active"_a = true, D(Scene, ray_intersect))

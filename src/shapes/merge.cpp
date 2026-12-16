@@ -29,8 +29,9 @@ public:
                and `Mesh::merge()` rebuilds the fused mesh from a `Properties`
                those are never written into -- the attribute would silently
                vanish and any BSDF reading it would find nothing. */
-            if (!mesh || mesh->has_mesh_attributes() ||
-                mesh->has_texture_attributes()) {
+            // A local traversal is keyed to this mesh's exact geometry.
+            if (!mesh || mesh->local_ray_queries() ||
+                mesh->has_mesh_attributes() || mesh->has_texture_attributes()) {
                 m_objects.push_back(shape);
                 ignored++;
                 continue;

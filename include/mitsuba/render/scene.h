@@ -358,6 +358,19 @@ public:
         UInt32 reorder_hint = 0,
         uint32_t reorder_hint_bits = 0) const;
 
+    /**
+     * Intersect the opted-in direct triangle mesh with the given one-based
+     * scene shape index and its other material slots in a local_ray_group.
+     * The interval ends before ray.maxt. Invalid owner indices, inactive
+     * lanes, and empty intervals miss. Exclusion applies only to a
+     * primitive of the requested slot. UINT32_MAX disables exclusion.
+     * The ray origin and direction are unchanged and visibility masks
+     * do not affect the query. This method requires OptiX.
+     */
+    PreliminaryIntersection3f ray_intersect_preliminary_local(
+        const Ray3f &ray, UInt32 owner, Float minimum_t = 0.f,
+        Mask active = true, UInt32 excluded_primitive = 0xffffffffu) const;
+
     /// Camera and continuation query used by the surface path integrator.
     /// The caller supplies a coarse primary/secondary mask and no Shadow bit.
     PreliminaryIntersection3f ray_intersect_preliminary_surface_path(

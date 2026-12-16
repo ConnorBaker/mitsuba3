@@ -834,6 +834,10 @@ public:
      */
     ShapeVisibility visibility() const { return m_visibility; }
 
+    /// Request a private OptiX traversal of this direct triangle mesh.
+    bool local_ray_queries() const { return m_local_ray_queries; }
+    const std::string &local_ray_group() const { return m_local_ray_group; }
+
     /// Per-event visibility from the renderer's visible_* properties.
     uint32_t visibility_mask() const { return m_visibility_mask; }
 
@@ -956,6 +960,8 @@ protected:
 
     /// Ray categories that can see the shape (see visibility())
     ShapeVisibility m_visibility = ShapeVisibility::All;
+    bool m_local_ray_queries = false;
+    std::string m_local_ray_group;
     uint32_t m_visibility_mask = (uint32_t) RayMask::All;
 
     std::map<std::string, ref<Field>, std::less<>> m_texture_attributes;
