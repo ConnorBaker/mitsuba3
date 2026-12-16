@@ -21,6 +21,7 @@ if mi.variant() is not None and not mi.variant().startswith('scalar'):
         'blender_rgb_spectrum',
         'openpbr_window_filter',
         'blender_geometry',
+        'blender_hosek_sky',
         'blender_image',
         'blender_light_path',
         'blender_named_tangent',
