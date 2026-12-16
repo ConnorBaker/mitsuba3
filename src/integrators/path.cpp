@@ -274,7 +274,8 @@ public:
             if (m_controls.film_transparent)
                 emitter = dr::select(!si.is_valid() && ls.vertex.depth == 0u,
                                      EmitterPtr(nullptr), emitter);
-            ls.valid_ray |= emitter != nullptr;
+            if (!m_controls.film_transparent)
+                ls.valid_ray |= emitter != nullptr;
 
             if (dr::any_or<true>(emitter != nullptr)) {
                 DirectionSample3f ds(scene, si, ls.vertex.si,
@@ -302,6 +303,13 @@ public:
                 } else {
                     emitted = emitter->eval(si);
                 }
+
+                // A geometric emitter can be on a clear, null surface.
+                // On transparent film the surface BSDF controls coverage
+                // unless this hit actually contributes visible emission.
+                if (m_controls.film_transparent)
+                    ls.valid_ray |= (emitter != nullptr) &&
+                                    dr::any(unpolarized_spectrum(emitted) != 0.f);
 
                 // Accumulate and potentially clamp outliers
                 ls.result += clamp_contribution(
