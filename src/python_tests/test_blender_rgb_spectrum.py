@@ -68,7 +68,9 @@ def test_measured_primaries(variant_cuda_ad_spectral):
     f = mi.load_dict(_measured())
     si = dr.zeros(mi.SurfaceInteraction3f)
     si.wavelengths = mi.Spectrum(400.0, 450.0, 600.0, 700.0)
-    dr.assert_allclose(f.eval_3(si), [2.0, 0.25, 0.5])
+    with pytest.raises(ValueError, match="sampled radiance"):
+        f.eval_3(si)
+    dr.assert_allclose(f.eval_1(si), 1.25)
     dr.assert_allclose(f.eval(si), [1.5, 1.0, 2.0, 0.5])
     w, weight = f.sample_spectrum(si, mi.Spectrum(.05, .21, .5, .97))
     si.wavelengths = w
@@ -89,3 +91,32 @@ def test_invalid_primaries(variant_cuda_ad_spectral, defect):
         data['primary_g'] = 2.0
     with pytest.raises(RuntimeError, match='Three primaries|uniform spectrum'):
         mi.load_dict(data)
+
+
+@pytest.mark.parametrize("bright_weight", [1.0, 3.0])
+def test_measured_emitter_selection(variant_cuda_ad_spectral, bright_weight):
+    # A dark drive must still participate according to its sampling_weight.
+    # The radiator's optional mean is not part of the area or wavelength PDF.
+    dark = _measured()
+    dark["color"] = {"type": "math", "expr": "rgb(0.0,0.0,0.0)"}
+    field = mi.load_dict(dark)
+    with pytest.raises(NotImplementedError, match="scalar drive mean"):
+        field.mean()
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.wavelengths = mi.Spectrum(500.0)
+    dr.assert_allclose(field.eval(si), 0.0)
+    scene = mi.load_dict({
+        "type": "scene",
+        "dark": {"type": "rectangle", "emitter": {"type": "area", "radiance": field}},
+        "bright": {
+            "type": "rectangle",
+            "to_world": mi.ScalarTransform4f().translate([3, 0, 0]),
+            "emitter": {"type": "area", "radiance": _measured(), "sampling_weight": bright_weight},
+        },
+    })
+    assert len(scene.emitters()) == 2
+    for i, emitter in enumerate(scene.emitters()):
+        dr.assert_allclose(scene.pdf_emitter(i), emitter.sampling_weight() / (1.0 + bright_weight))
+    index, weight, _ = scene.sample_emitter(mi.Float([0.125, 0.875]))
+    dr.assert_allclose(index, [0, 1])
+    dr.assert_allclose(weight * scene.pdf_emitter(index), 1.0)
