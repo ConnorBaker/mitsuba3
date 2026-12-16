@@ -104,8 +104,7 @@ def _sweep(alpha_scale=1.0, use_corr=True):
     worst, nonidentity, rejected = 0.0, 0, 0
     for tilt, ang, phi in CASES:
         Nc, I = _sph(tilt, 0.3), _sph(ang, phi)
-        si = dr.zeros(mi.SurfaceInteraction3f, 1)
-        keep, soft = bare._bump_shadowing(si, mi.Frame3f(_v3(Nc)), _v3(I), True)
+        keep, soft = bare._bump_shadowing(mi.Frame3f(_v3(Nc)), _v3(I))
         got = float(soft[0]) * (1.0 if bool(keep[0]) else 0.0)
         exp = cy_bump_shadowing_term(NS, Nc, I, True, True, use_corr,
                                      alpha_scale=alpha_scale)
