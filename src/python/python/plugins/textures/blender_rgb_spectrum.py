@@ -12,7 +12,7 @@ from ._base import TextureBase
 
 
 class BlenderRGBSpectrum(TextureBase):
-    """Reconstruct reflectance or apply the D65 illuminant convention for emitters."""
+    """Apply measured additive primary spectra, or the default RGB reconstruction."""
 
     def __init__(self, props, *, emitter=True):
         super().__init__(props)
@@ -22,7 +22,19 @@ class BlenderRGBSpectrum(TextureBase):
             raise ValueError(
                 "A Blender RGB graph or scalar is required for spectral reconstruction."
             )
-        if mi.is_spectral and emitter:
+        self.primaries = {}
+        keys = ('primary_r', 'primary_g', 'primary_b')
+        if any(k in props for k in keys):
+            if not (mi.is_spectral and emitter and all(k in props for k in keys)):
+                raise ValueError("Three primaries require a spectral RGB emitter.")
+            for key in keys:
+                curve = props.get(key)
+                if (not isinstance(curve, mi.Field)
+                        or curve.out_type() != mi.FieldValueType.Spectrum
+                        or curve.is_spatially_varying()):
+                    raise ValueError(f"{key} must be a spatially uniform spectrum.")
+                self.primaries[key] = curve
+        elif mi.is_spectral and emitter:
             self.d65 = mi.Field.D65()
 
     def out_type(self):
@@ -33,6 +45,8 @@ class BlenderRGBSpectrum(TextureBase):
 
     def traverse(self, cb):
         cb.put("color", self.color, +mi.ParamFlags.Differentiable)
+        for key, curve in self.primaries.items():
+            cb.put(key, curve, +mi.ParamFlags.Differentiable)
 
     def eval_color3(self, si, active=True):
         return self.color.eval_3(si, active)
@@ -47,6 +61,11 @@ class BlenderRGBSpectrum(TextureBase):
         rgb = self.eval_3(si, active)
         if not self.emitter:
             return _rgb_reflectance(mi, rgb, si.wavelengths)
+        if self.primaries:
+            # Scene-linear drive per channel, including the graph's own
+            # Strength and coverage. No illuminant or RGB upsampling.
+            return sum(rgb[i] * curve.eval(si, active)
+                       for i, curve in enumerate(self.primaries.values()))
         # Same unbounded normalization as src/spectra/d65.cpp.
         rgb = dr.maximum(rgb, 0.0)
         factor = 2.0 * dr.max(rgb)

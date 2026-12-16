@@ -238,3 +238,20 @@ def test_spectral_layered_limits(variant_cuda_ad_spectral, params, error):
 def test_layered_emission_polarization_rejection(variant_cuda_ad_spectral_polarized):
     with pytest.raises((ValueError, RuntimeError), match='unpolarized'):
         mi.load_dict({'type': 'blender_layered_emission', 'radiance': 1.})
+
+
+@pytest.mark.parametrize('mu', [-.7, -.1, .3, .9])
+def test_spectral_facing_coverage(variant_cuda_ad_spectral, mu):
+    # Blender Facing at Blend .75 is 1 - |wi.z|^2. The first shader's
+    # contribution is the complement. The mask must also apply to sampling.
+    profile = {'type': 'irregular', 'wavelengths': '380 490 600 760', 'values': '0.2 0.1 0.5 1'}
+    weight = {'type': 'layer_weight', 'weight_type': 'FACING', 'blend': .75}
+    glow = mi.load_dict({'type': 'blender_layered_emission',
+                         'radiance': profile, 'coverage': {'type': 'math', 'in0': weight,
+                                                          'expr': '1 - in[0]'}})
+    si = _interaction(mu)
+    si.wavelengths = mi.Spectrum(380., 490., 600., 760.)
+    dr.assert_allclose(glow.eval(si), mi.Spectrum(.2, .1, .5, 1.) * (mu * mu), atol=1.e-6)
+    wavelengths, sample = glow.sample_spectrum(si, mi.Spectrum(.01, .24, .54, .79))
+    si.wavelengths = wavelengths
+    dr.assert_allclose(sample * glow.pdf_spectrum(si), glow.eval(si), atol=1.e-6)
