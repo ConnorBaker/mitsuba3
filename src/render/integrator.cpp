@@ -196,6 +196,7 @@ SamplingIntegrator<Float, Spectrum>::render(Scene *scene,
                                             bool develop,
                                             bool evaluate,
                                             bool profile) {
+    scene->validate_emitter_shadow_support(this);
     ScopedPhase sp(ProfilerPhase::Render);
     m_stop = false;
 
@@ -657,6 +658,7 @@ AdjointIntegrator<Float, Spectrum>::render(Scene *scene,
                                            bool develop,
                                            bool evaluate,
                                            bool profile) {
+    scene->validate_emitter_shadow_support(this);
     ScopedPhase sp(ProfilerPhase::Render);
     m_stop = false;
 

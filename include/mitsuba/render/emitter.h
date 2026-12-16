@@ -51,6 +51,15 @@ enum class EmitterFlags : uint32_t {
      */
     SamplesTexture       = 0x00080,
 
+    /// Next-event shadow connections to this emitter are unobstructed.
+    NoShadow             = 0x00100,
+
+    /// The continuous emitter is sampled only by next-event estimation.
+    NoBsdfSampling       = 0x00400,
+
+    /// Endpoint evaluation uses the distance since the previous real scatter.
+    DistanceFalloff      = 0x00200,
+
     // =============================================================
     //                  Compound lobe attributes
     // =============================================================
@@ -92,7 +101,9 @@ public:
     uint32_t flags() const {
         ShapeVisibility v = visibility();
         bool visible = v == ShapeVisibility::Primary || v == ShapeVisibility::All;
-        return m_flags | (visible ? 0u : (uint32_t) EmitterFlags::Invisible);
+        return m_flags | (visible && !m_nee_only ? 0u : (uint32_t) EmitterFlags::Invisible) |
+               (m_cast_shadow ? 0u : (uint32_t) EmitterFlags::NoShadow) |
+               (m_nee_only ? (uint32_t) EmitterFlags::NoBsdfSampling : 0u);
     }
 
     void traverse(TraversalCallback *callback) override;
@@ -120,6 +131,10 @@ protected:
 
     /// Ray categories that can see the emitter
     ShapeVisibility m_visibility;
+
+    /// Whether next-event shadow connections test visibility.
+    bool m_cast_shadow;
+    bool m_nee_only;
 
     /// True if the emitter's parameters have changed
     bool m_dirty = false;

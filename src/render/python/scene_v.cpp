@@ -98,6 +98,12 @@ MI_PY_EXPORT(Scene) {
              "sample"_a, "active"_a = true, D(Scene, sample_emitter))
         .def("pdf_emitter", &Scene::pdf_emitter,
              "index"_a, "active"_a = true, D(Scene, pdf_emitter))
+        .def("validate_emitter_shadow_support", &Scene::validate_emitter_shadow_support,
+             "integrator"_a, "Check whether the integrator supports light shadow settings.")
+        .def("emitter_transmittance", &Scene::emitter_transmittance, "ref"_a, "ds"_a,
+             "active"_a = true, "max_interactions"_a = -1, "Transmittance of a connection to the sampled emitter.")
+        .def("emitter_competing_bsdf_pdf", &Scene::emitter_competing_bsdf_pdf,
+             "ds"_a, "pdf"_a, "Density of the BSDF strategy for this sampled light.")
         .def("sample_emitter_direction", &Scene::sample_emitter_direction,
              "ref"_a, "sample"_a, "test_visibility"_a = true, "active"_a = true,
              D(Scene, sample_emitter_direction))

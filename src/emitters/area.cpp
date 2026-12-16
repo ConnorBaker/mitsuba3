@@ -6,6 +6,7 @@
 #include <mitsuba/render/shape.h>
 #include <mitsuba/render/texture.h>
 #include <drjit/traversable_base.h>
+#include <cmath>
 
 NAMESPACE_BEGIN(mitsuba)
 
@@ -92,7 +93,15 @@ public:
             require_field_spectral_evaluable(m_radiance.get(), "radiance");
         m_twosided = props.get<bool>("twosided", false);
 
+        m_distance_exponent = props.get<int>("distance_exponent", 0);
+        m_distance_smooth = props.get<ScalarFloat>("distance_smooth", 0.f);
+        if (m_distance_exponent < 0 || m_distance_exponent > 2 ||
+            !std::isfinite(m_distance_smooth) || m_distance_smooth < 0.f)
+            Throw("Invalid distance falloff exponent or smoothing");
+
         m_flags = +EmitterFlags::Surface;
+        if (m_distance_exponent != 0 || m_distance_smooth > 0.f)
+            m_flags |= +EmitterFlags::DistanceFalloff;
         if (m_radiance->is_spatially_varying())
             m_flags |= +EmitterFlags::SpatiallyVarying;
         if (props.get<bool>("sample_texture", false) &&
@@ -109,6 +118,8 @@ public:
         MI_MASKED_FUNCTION(ProfilerPhase::EndpointEvaluate, active);
 
         Spectrum result = depolarizer<Spectrum>(m_radiance->eval(si, active));
+        if (has_flag(m_flags, EmitterFlags::DistanceFalloff))
+            result *= distance_falloff(si.t, active);
         if (!m_twosided) {
             // Test sidedness using the geometric normal
             result = dr::select(dr::dot(si.n, si.to_world(si.wi)) > 0.f,
@@ -121,6 +132,9 @@ public:
                                           const Point2f &sample2, const Point2f &sample3,
                                           Mask active) const override {
         MI_MASKED_FUNCTION(ProfilerPhase::EndpointSampleRay, active);
+
+        if (has_flag(m_flags, EmitterFlags::DistanceFalloff))
+            Throw("Distance-dependent area emission requires a receiver.");
 
         // 1. Sample spatial component
         auto [ps, pos_weight] = sample_position(time, sample2, active);
@@ -233,7 +247,10 @@ public:
            brightest pixel anywhere at 0.00149. `ds.d` points from the receiver TO the
            emitter, so the emitted direction is its negation. */
         si.wi = si.to_local(-ds.d);
-        UnpolarizedSpectrum spec = m_radiance->eval(si, active) / ds.pdf;
+        UnpolarizedSpectrum spec = m_radiance->eval(si, active);
+        if (has_flag(m_flags, EmitterFlags::DistanceFalloff))
+            spec *= distance_falloff(ds.dist, active);
+        spec /= ds.pdf;
         ds.emitter = this;
         return { ds, depolarizer<Spectrum>(spec) & active };
     }
@@ -297,6 +314,8 @@ public:
         // itself between the two strategies rather than merely lose energy.
         si.wi = si.to_local(-ds.d);
         UnpolarizedSpectrum spec = m_radiance->eval(si, active);
+        if (has_flag(m_flags, EmitterFlags::DistanceFalloff))
+            spec *= distance_falloff(ds.dist, active);
         return dr::select(active, depolarizer<Spectrum>(spec), 0.f);
     }
 
@@ -403,7 +422,19 @@ private:
                        dr::fnmadd(a12, r1, a11 * r2)) / det;
     }
 
+    Float distance_falloff(Float distance, Mask active) const {
+        distance = dr::select(active, distance, 0.f);
+        Float squared = dr::square(distance),
+              result = m_distance_exponent == 1 ? distance :
+                       m_distance_exponent == 2 ? squared : Float(1.f);
+        if (m_distance_smooth > 0.f)
+            result *= squared / (m_distance_smooth + squared);
+        return result;
+    }
+
     ref<Field> m_radiance;
+    int m_distance_exponent;
+    ScalarFloat m_distance_smooth;
     bool m_twosided;
 
     MI_TRAVERSE_CB(Base, m_radiance)

@@ -696,6 +696,16 @@ public:
     /// Return the list of emitters as a Dr.Jit array
     const DynamicBuffer<EmitterPtr> &emitters_dr() const { return m_emitters_dr; }
 
+    /// Reject an integrator that cannot trace shadowless emitter connections.
+    void validate_emitter_shadow_support(const Integrator *integrator) const;
+
+    /// Visibility of a next-event connection, respecting the selected light.
+    Spectrum emitter_transmittance(const Interaction3f &ref, const DirectionSample3f &ds,
+                                   Mask active, int max_interactions = -1) const;
+
+    /// Density of the BSDF strategy competing with a sampled light connection.
+    Float emitter_competing_bsdf_pdf(const DirectionSample3f &ds, Float pdf) const;
+
     /// Return the list of shapes as a Dr.Jit array
     const DynamicBuffer<ShapePtr> &shapes_dr() const { return m_shapes_dr; }
 
@@ -820,6 +830,10 @@ protected:
 
     std::vector<ref<Emitter>> m_emitters;
     DynamicBuffer<EmitterPtr> m_emitters_dr;
+
+    /// Ordinary scenes can skip the per-lane emitter flag query.
+    bool m_has_shadowless_emitters = false;
+    bool m_has_nee_only_emitters = false;
 
     std::vector<ref<Shape>> m_shapes;
     DynamicBuffer<ShapePtr> m_shapes_dr;

@@ -52,8 +52,23 @@ MI_VARIANT Scene<Float, Spectrum>::Scene(const Properties &props)
         }
 
         if (Shape *shape = dynamic_cast<Shape *>(v.get())) {
-            if (shape->is_emitter())
-                m_emitters.push_back(shape->emitter());
+            if (shape->is_emitter()) {
+                Emitter *light = shape->emitter();
+                m_emitters.push_back(light);
+                if (has_flag(light->flags(), EmitterFlags::NoBsdfSampling)) {
+                    // Keep the emitter's shape for sampling, but leave the
+                    // non-surface Cycles lamp out of the ray accelerator.
+                    const uint32_t type = shape->shape_type();
+                    if ((type != +ShapeType::Rectangle && type != +ShapeType::Disk) ||
+                        !shape->bsdf() ||
+                        shape->bsdf()->class_name() != "Null" ||
+                        shape->is_sensor() || shape->is_medium_transition())
+                        Throw("Emitter '%s': 'nee_only=true' requires a null rectangle or disk.",
+                              light->id());
+                    m_has_nee_only_emitters = true;
+                    continue;
+                }
+            }
             if (shape->is_sensor())
                 m_sensors.push_back(shape->sensor());
             if (shape->is_shape_group()) {
@@ -67,6 +82,9 @@ MI_VARIANT Scene<Float, Spectrum>::Scene(const Properties &props)
             if (mesh)
                 mesh->set_scene(this);
         } else if (emitter) {
+            if (has_flag(emitter->flags(), EmitterFlags::NoBsdfSampling))
+                Throw("Emitter '%s': 'nee_only=true' requires attachment to a null rectangle or disk.",
+                      emitter->id());
             if (emitter->is_portal()) {
                 m_portals.push_back(emitter);
                 continue;
@@ -119,6 +137,17 @@ MI_VARIANT Scene<Float, Spectrum>::Scene(const Properties &props)
                   "emitters that rays can intersect (area and environment "
                   "emitters).", emitter->id());
     }
+
+    for (const Emitter *emitter : m_emitters) {
+        if (has_flag(emitter->flags(), EmitterFlags::NoShadow)) {
+            if (!emitter->shape() || !has_flag(emitter->flags(), EmitterFlags::Surface))
+                Throw("Emitter \"%s\": 'cast_shadow=false' requires a surface emitter.",
+                      emitter->id());
+            m_has_shadowless_emitters = true;
+        }
+    }
+    if (m_integrator)
+        validate_emitter_shadow_support(m_integrator);
 
     // Implement the deprecated "hide_emitters" flag by hiding every emitter
     // from camera rays before the acceleration data structures bake the
@@ -1155,6 +1184,36 @@ Scene<Float, Spectrum>::sample_emitter_ray(Float time, Float sample1,
     return { ray, weight, emitter };
 }
 
+MI_VARIANT void Scene<Float, Spectrum>::validate_emitter_shadow_support(
+    const Integrator *integrator) const {
+    if ((m_has_shadowless_emitters || m_has_nee_only_emitters) &&
+        (!integrator || !integrator->supports_shadowless_emitters()))
+        Throw("Emitters with 'cast_shadow=false' or 'nee_only=true' require the native path or direct integrator.");
+}
+
+MI_VARIANT Spectrum Scene<Float, Spectrum>::emitter_transmittance(
+    const Interaction3f &ref, const DirectionSample3f &ds, Mask active, int max_interactions) const {
+    if (m_has_shadowless_emitters) {
+        active &= ds.emitter != nullptr;
+        if (dr::none_or<false>(active))
+            return Spectrum(1.f);
+        active &= !has_flag(ds.emitter->flags(), EmitterFlags::NoShadow);
+    }
+    if (dr::none_or<false>(active))
+        return Spectrum(1.f);
+    Spectrum tr = ray_test_tr_limited(ref.spawn_ray_to(ds), +RayFlags::Default, false,
+                                     +RayMask::Secondary | +RayMask::Shadow,
+                                     active, max_interactions);
+    return m_has_shadowless_emitters ? dr::select(active, tr, Spectrum(1.f)) : tr;
+}
+
+MI_VARIANT Float Scene<Float, Spectrum>::emitter_competing_bsdf_pdf(
+    const DirectionSample3f &ds, Float pdf) const {
+    if (m_has_nee_only_emitters && dr::any_or<true>(ds.emitter != nullptr))
+        dr::masked(pdf, has_flag(ds.emitter->flags(), EmitterFlags::NoBsdfSampling)) = 0.f;
+    return pdf;
+}
+
 MI_VARIANT std::pair<typename Scene<Float, Spectrum>::DirectionSample3f, Spectrum>
 Scene<Float, Spectrum>::sample_emitter_direction(const Interaction3f &ref, const Point2f &sample_,
                                                  bool test_visibility, Mask active) const {
@@ -1217,8 +1276,7 @@ Scene<Float, Spectrum>::sample_emitter_direction(const Interaction3f &ref, const
     // Shadow ray that passes through null surfaces and returns their
     // transmittance (zero when occluded)
     if (test_visibility && dr::any_or<true>(active)) {
-        Spectrum tr = ray_test_tr(ref.spawn_ray_to(ds), +RayFlags::Default,
-                                  false, +RayMask::Secondary | +RayMask::Shadow, active);
+        Spectrum tr = emitter_transmittance(ref, ds, active);
         Mask occluded = !dr::any(unpolarized_spectrum(tr) != 0.f);
         spec *= tr;
         dr::masked(ds.pdf, occluded) = 0.f;

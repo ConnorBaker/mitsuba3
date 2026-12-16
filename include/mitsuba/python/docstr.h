@@ -3825,6 +3825,9 @@ static const char *__doc_mitsuba_EmitterFlags_DeltaDirection = R"doc(The emitter
 
 static const char *__doc_mitsuba_EmitterFlags_DeltaPosition = R"doc(The emitter lies at a single point in space)doc";
 
+static const char *__doc_mitsuba_EmitterFlags_DistanceFalloff =
+    R"doc(Endpoint evaluation uses the distance since the previous real scatter.)doc";
+
 static const char *__doc_mitsuba_EmitterFlags_Empty = R"doc(No flags set (default value))doc";
 
 static const char *__doc_mitsuba_EmitterFlags_Infinite = R"doc(The emitter is placed at infinity (i.e., it is an environment map))doc";
