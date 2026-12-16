@@ -145,6 +145,16 @@ with `blender_principled`, or `geometry_thin_walled=True`, `subsurface_weight`,
 `subsurface_color` and `subsurface_scatter_anisotropy` with OpenPBR.
 Positive anisotropy favors transmission. Neither sheet needs a medium.
 
+CUDA AD RGB surface paths also accept an owner-local **Random Walk Skin**
+closure. Set `skin_owner` to the ID of the qualified triangle shape and mark
+each part of the same closed object with `local_ray_queries`. Parts split by
+material share a `local_ray_group`. The path binds the Skin color field
+(`entry_color`), optional normal field (`normal`), and constant `radius`,
+`scale`, and `ior`. The Skin slot must be full-weight and zero-specular.
+Rays leave the owner on the Cycles-style diffuse closure and retain the
+ordinary path's transport and emitter budgets. This closure requires a vacuum
+exterior and rejects spectral and polarized variants.
+
 Pass a [bump Field](src/python/python/plugins/textures/bump.py) as
 `bump_reference` to reproduce **Bump Only** on `blender_principled`. Set
 `displacement_space` to `object` with `to_world`, or `world`. The
