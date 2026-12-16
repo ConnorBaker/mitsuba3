@@ -49,23 +49,28 @@ class BlenderRGBSpectrum(TextureBase):
             cb.put(key, curve, +mi.ParamFlags.Differentiable)
 
     def eval_color3(self, si, active=True):
+        if self.primaries:
+            raise ValueError("Measured primary emission provides sampled radiance through eval().")
         return self.color.eval_3(si, active)
 
     def eval_3(self, si, active=True):
         return self.eval_color3(si, active)
 
     def eval_1(self, si, active=True):
+        if self.primaries:
+            return dr.mean(self.eval_spec(si, active))
         return mi.luminance(self.eval_3(si, active))
 
     def eval_spec(self, si, active=True):
-        rgb = self.eval_3(si, active)
-        if not self.emitter:
-            return _rgb_reflectance(mi, rgb, si.wavelengths)
         if self.primaries:
             # Scene-linear drive per channel, including the graph's own
             # Strength and coverage. No illuminant or RGB upsampling.
-            return sum(rgb[i] * curve.eval(si, active)
+            drive = self.color.eval_3(si, active)
+            return sum(drive[i] * curve.eval(si, active)
                        for i, curve in enumerate(self.primaries.values()))
+        rgb = self.eval_3(si, active)
+        if not self.emitter:
+            return _rgb_reflectance(mi, rgb, si.wavelengths)
         # Same unbounded normalization as src/spectra/d65.cpp.
         rgb = dr.maximum(rgb, 0.0)
         factor = 2.0 * dr.max(rgb)
@@ -90,6 +95,10 @@ class BlenderRGBSpectrum(TextureBase):
         return self.color.is_spatially_varying()
 
     def mean(self):
+        if self.primaries:
+            # A scalar drive average loses channel response and coverage.
+            # The optional Field statistic is unavailable for this graph.
+            raise NotImplementedError("Measured primary emission has no scalar drive mean.")
         return self.color.mean()
 
     def to_string(self):

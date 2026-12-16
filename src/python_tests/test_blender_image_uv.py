@@ -49,3 +49,20 @@ def test_srgb_straight_color_alpha(variant_cuda_ad_rgb, tmp_path, interpolation)
                        atol=2e-6)
     with pytest.raises(RuntimeError, match='unassociate_srgb'):
         mi.load_dict({**obj, 'raw': True})
+
+
+@pytest.mark.parametrize('extension', ['CLIP', 'REPEAT', 'EXTEND', 'MIRROR'])
+def test_srgb_straight_color_only(variant_cuda_ad_rgb, tmp_path, extension):
+    # An unused Alpha output leaves associated sRGB bytes in the Color path.
+    # A hidden green texel cannot contribute to this interpolated value.
+    path = tmp_path / 'color.png'
+    mi.Bitmap(np.array([[[255, 0, 65, 128], [0, 255, 0, 0]]], np.uint8)).write(str(path))
+    obj = {'type': 'blender_image', 'filename': str(path), 'extension': extension,
+           'interpolation': 'Linear', 'output': 'Color', 'associate_srgb': True}
+    field = mi.load_dict(obj)
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.uv = mi.Point2f([.25, .5, .75], .5)
+    expected = dr.srgb_to_linear(mi.Color3f([128., 64., 0.], 0., [32., 16., 0.]) / 255.)
+    dr.assert_allclose(field.eval_3(si), expected, atol=2.e-6)
+    with pytest.raises(RuntimeError, match='associate_srgb'):
+        mi.load_dict({**obj, 'unassociate_srgb': True})
