@@ -119,20 +119,28 @@ class BlenderImage(TextureBase):
                 raise ValueError('blender_image requires an affine 4x4 to_uv.')
             self.uv_rows = matrix[:2, [0, 1, 3]].tolist()
         self.unassociate_srgb = bool(props.get('unassociate_srgb', False))
+        self.associate_srgb = bool(props.get('associate_srgb', False))
+        if self.unassociate_srgb and self.associate_srgb:
+            raise ValueError('Choose either associate_srgb or unassociate_srgb.')
         self.pixel = mi.Color3f
-        if self.unassociate_srgb:
+        if self.unassociate_srgb or self.associate_srgb:
             # Cycles stores associated bytes (util/image_metadata.cpp).
             # The Image Texture node divides by filtered alpha before sRGB
             # decoding, when both the Color and Alpha outputs are used.
             if (raw or self.output != 'Color'
                     or bmp.pixel_format() != mi.Bitmap.PixelFormat.RGBA
                     or bmp.component_format() != mi.Struct.Type.UInt8):
-                raise ValueError('unassociate_srgb requires an sRGB byte RGBA Color image')
+                raise ValueError('associate_srgb and unassociate_srgb require an sRGB byte RGBA Color image')
             rgba = np.array(bmp, dtype=np.uint16)
             rgba[..., :3] *= rgba[..., 3:4]
             rgba[..., :3] //= 255
             arr = rgba.astype(np.float32) / 255.
-            self.pixel = mi.Vector4f
+            if self.unassociate_srgb:
+                self.pixel = mi.Vector4f
+            else:
+                # No Alpha consumer. Retain the associated color even in
+                # the shader and avoid storing the unused alpha plane.
+                arr = arr[..., :3]
         elif self.output == 'Alpha':
             # Alpha is never gamma-encoded, so nothing is decoded here: the convert is asked
             # to KEEP whatever gamma flag the source has, making it a channel re-layout and
@@ -167,6 +175,7 @@ class BlenderImage(TextureBase):
         if self.unassociate_srgb:
             # Match the decoded mean at texel centres, including zero alpha.
             rgb = rgb / np.where(arr[..., 3:4] > 0., arr[..., 3:4], 1.)
+        if self.unassociate_srgb or self.associate_srgb:
             rgb = np.where(rgb <= .04045, rgb / 12.92, ((rgb + .055) / 1.055) ** 2.4)
         self._mean = mi.Float(float(rgb.mean()))
 
@@ -252,7 +261,7 @@ class BlenderImage(TextureBase):
         if self.unassociate_srgb:
             rgb = mi.Color3f(value.x, value.y, value.z)
             return dr.srgb_to_linear(rgb / dr.select(value.w > 0., value.w, 1.))
-        return value
+        return dr.srgb_to_linear(value) if self.associate_srgb else value
 
     # ------------------------------------------------------------------ mi.Texture
 
