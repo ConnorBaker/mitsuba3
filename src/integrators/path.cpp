@@ -6,6 +6,8 @@
 #include <mitsuba/render/records.h>
 #include "cycles_path.h"
 
+#include <algorithm>
+
 NAMESPACE_BEGIN(mitsuba)
 
 /**!
@@ -140,6 +142,8 @@ public:
         m_regularize_lambda = reg_lambda;
     }
 
+    bool supports_shadowless_emitters() const override { return true; }
+
     std::pair<Spectrum, Bool> sample(const Scene *scene,
                                      Sampler *sampler,
                                      const Ray3f &ray_,
@@ -162,6 +166,11 @@ public:
 
         // Null tests fold to literals in scenes without null shapes
         bool has_null = scene->has_null_shapes();
+        const auto &emitters = scene->emitters();
+        bool track_emitter_origin = has_null && std::any_of(
+            emitters.begin(), emitters.end(), [](const Emitter *emitter) {
+                return has_flag(emitter->flags(), EmitterFlags::DistanceFalloff);
+            });
 
         // State of the last scattering vertex of the path. Null crossings
         // are not path vertices and leave it unchanged.
@@ -206,11 +215,12 @@ public:
             Vertex vertex;
             Bool active;
             Sampler* sampler;
+            Point3f emitter_origin;
             Float min_ray_pdf = dr::Infinity<Float>;
             typename CyclesPathControls<Float>::State budgets = { };
 
             DRJIT_STRUCT(LoopState, ray, pi, throughput, result, eta,
-                         valid_ray, vertex, active, sampler, min_ray_pdf, budgets)
+                         valid_ray, vertex, active, sampler, emitter_origin, min_ray_pdf, budgets)
         } ls = {
             ray,
             pi,
@@ -220,7 +230,8 @@ public:
             valid_ray,
             vertex,
             active,
-            sampler
+            sampler,
+            track_emitter_origin ? ray.o : Point3f(0.f)
         };
 
         // First bounce is usually coherent - don't reorder threads. The
@@ -231,7 +242,7 @@ public:
 
         dr::tie(ls) = dr::while_loop(dr::make_tuple(ls),
             [](const LoopState& ls) { return ls.active; },
-            [this, scene, bsdf_ctx, has_null, reg_alpha](LoopState& ls) {
+            [this, scene, bsdf_ctx, has_null, track_emitter_origin, reg_alpha](LoopState& ls) {
 
             // dr::while_loop implicitly masks all code in the loop using the
             // 'active' flag, so there is no need to pass it to every function
@@ -263,7 +274,8 @@ public:
             if (m_controls.film_transparent)
                 emitter = dr::select(!si.is_valid() && ls.vertex.depth == 0u,
                                      EmitterPtr(nullptr), emitter);
-            ls.valid_ray |= emitter != nullptr;
+            if (!m_controls.film_transparent)
+                ls.valid_ray |= emitter != nullptr;
 
             if (dr::any_or<true>(emitter != nullptr)) {
                 DirectionSample3f ds(scene, si, ls.vertex.si,
@@ -277,9 +289,31 @@ public:
                 // Compute MIS weight for emitter sample from previous bounce
                 Float mis_bsdf = mis_weight(ls.vertex.bsdf_pdf, em_pdf);
 
+                Spectrum emitted;
+                if (track_emitter_origin) {
+                    SurfaceInteraction3f emitter_si = si;
+                    // Cycles keeps the ray origin through transparent crossings.
+                    // Remap only the emitter's distance, leaving the
+                    // intersection, BSDF and MIS reference unchanged.
+                    Mask historical_segment = dr::any(ls.emitter_origin != ls.ray.o);
+                    Mask distance_falloff = has_flag(emitter->flags(), EmitterFlags::DistanceFalloff);
+                    dr::masked(emitter_si.t, historical_segment && distance_falloff) =
+                        dr::norm(si.p - ls.emitter_origin);
+                    emitted = emitter->eval(emitter_si);
+                } else {
+                    emitted = emitter->eval(si);
+                }
+
+                // A geometric emitter can be on a clear, null surface.
+                // On transparent film the surface BSDF controls coverage
+                // unless this hit actually contributes visible emission.
+                if (m_controls.film_transparent)
+                    ls.valid_ray |= (emitter != nullptr) &&
+                                    dr::any(unpolarized_spectrum(emitted) != 0.f);
+
                 // Accumulate and potentially clamp outliers
                 ls.result += clamp_contribution(
-                    ls.throughput * (emitter->eval(si) * mis_bsdf),
+                    ls.throughput * (emitted * mis_bsdf),
                     /* direct = */ ls.vertex.depth <= 1);
             }
 
@@ -323,10 +357,8 @@ public:
                     si, ls.sampler->next_2d(), !limited, active_em);
                 active_em &= (ds.pdf != 0.f);
                 if (limited && dr::any_or<true>(active_em)) {
-                    Spectrum tr = scene->ray_test_tr_limited(
-                        si.spawn_ray_to(ds), +RayFlags::Default, false,
-                        +RayMask::Secondary | +RayMask::Shadow, active_em,
-                        m_controls.transparent);
+                    Spectrum tr = scene->emitter_transmittance(
+                        si, ds, active_em, m_controls.transparent);
                     active_em &= dr::any(unpolarized_spectrum(tr) != 0.f);
                     em_weight *= tr;
                 }
@@ -349,8 +381,9 @@ public:
                 bsdf_val = si.to_world_mueller(bsdf_val, -wo, si.wi);
 
                 // Compute the MIS weight
+                Float competing_pdf = scene->emitter_competing_bsdf_pdf(ds, bsdf_pdf);
                 Float mis_em =
-                    dr::select(ds.delta, 1.f, mis_weight(ds.pdf, bsdf_pdf));
+                    dr::select(ds.delta, 1.f, mis_weight(ds.pdf, competing_pdf));
 
                 // Accumulate and potentially clamp outliers
                 dr::masked(ls.result, active_em) += clamp_contribution(
@@ -366,6 +399,8 @@ public:
 
             // A null crossing is not a path vertex
             Mask scattered = has_null ? !bsdf_sample.is_null() : Mask(true);
+            if (track_emitter_origin)
+                dr::masked(ls.emitter_origin, scattered) = ls.ray.o;
 
             // When the path tracer is differentiated, we must be careful that
             // the generated Monte Carlo samples are detached (i.e. don't track

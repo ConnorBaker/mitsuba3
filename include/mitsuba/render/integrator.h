@@ -310,6 +310,9 @@ public:
     /// Whether the deprecated ``hide_emitters`` flag was set (see `Scene`)
     bool hide_emitters() const { return m_hide_emitters; }
 
+    /// Whether all next-event shadow connections honor EmitterFlags::NoShadow.
+    virtual bool supports_shadowless_emitters() const { return false; }
+
     MI_DECLARE_PLUGIN_BASE_CLASS(Integrator)
 
 protected:

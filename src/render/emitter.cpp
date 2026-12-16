@@ -9,6 +9,8 @@ NAMESPACE_BEGIN(mitsuba)
 MI_VARIANT Emitter<Float, Spectrum>::Emitter(const Properties &props)
     : Base(props, ObjectType::Emitter) {
     m_sampling_weight = props.get<ScalarFloat>("sampling_weight", 1.f);
+    m_cast_shadow = props.get<bool>("cast_shadow", true);
+    m_nee_only = props.get<bool>("nee_only", false);
     m_visibility = parse_visibility(
         props.get<std::string_view>("visibility", "all"));
 }

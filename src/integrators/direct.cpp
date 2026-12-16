@@ -106,6 +106,8 @@ public:
         m_frac_lum    = m_emitter_samples / (ScalarFloat) sum;
     }
 
+    bool supports_shadowless_emitters() const override { return true; }
+
     std::pair<Spectrum, Mask> sample(const Scene *scene,
                                      Sampler *sampler,
                                      const Ray3f &ray,
@@ -158,8 +160,9 @@ public:
                 auto [bsdf_val, bsdf_pdf] = bsdf->eval_pdf(ctx, si, wo, active_e);
                 bsdf_val = si.to_world_mueller(bsdf_val, -wo, si.wi);
 
+                Float competing_pdf = scene->emitter_competing_bsdf_pdf(ds, bsdf_pdf);
                 Float mis = dr::select(ds.delta, Float(1.f), mis_weight(
-                    ds.pdf * m_frac_lum, bsdf_pdf * m_frac_bsdf) * m_weight_lum);
+                    ds.pdf * m_frac_lum, competing_pdf * m_frac_bsdf) * m_weight_lum);
                 result[active_e] += mis * bsdf_val * emitter_val;
             }
         }

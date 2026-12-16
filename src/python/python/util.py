@@ -419,6 +419,8 @@ def render(scene: mi.Scene,
         raise Exception('No integrator specified! Add an integrator in the scene '
                         'description or provide an integrator directly as argument.')
 
+    scene.validate_emitter_shadow_support(integrator)
+
     if isinstance(sensor, int):
         if len(scene.sensors()) == 0:
             raise Exception('No sensor specified! Add a sensor in the scene '
