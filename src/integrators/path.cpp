@@ -131,7 +131,12 @@ public:
     PathIntegrator(const Properties &props) : Base(props), m_controls(props, false) {
         if (props.has_property("skin_owner")) {
             if constexpr (owner_local_skin) {
-                m_skin.emplace(props);
+                uint32_t count = props.get<uint32_t>("skin_owner_count", 1u);
+                if (!count || count > props.size())
+                    Throw("Invalid number of Skin path owners");
+                m_skin.reserve(count);
+                for (uint32_t i = 0; i < count; ++i)
+                    m_skin.emplace_back(props, i ? "_" + std::to_string(i) : std::string());
             } else {
                 Throw("Owner-local Skin requires CUDA RGB");
             }
@@ -154,6 +159,7 @@ public:
     bool supports_shadowless_emitters() const override { return true; }
     bool supports_nee_bounce_limits() const override { return true; }
     bool supports_owner_local_skin() const override { return owner_local_skin; }
+    bool supports_multiple_skin_owners() const override { return owner_local_skin; }
 
     std::pair<Spectrum, Bool> sample(const Scene *scene,
                                      Sampler *sampler,
@@ -174,14 +180,16 @@ public:
         PreliminaryIntersection3f pi  = dr::zeros<PreliminaryIntersection3f>();
         Mask valid_ray                = false;
         BSDFContext bsdf_ctx;
-        const Shape *skin_owner = nullptr;
-        if constexpr (owner_local_skin) {
-            if (m_skin) {
-                if (medium)
+        using OwnerTable = std::conditional_t<owner_local_skin, typename SkinTransport::Owners, bool>;
+        OwnerTable skin_owners = [&]() -> OwnerTable {
+            if constexpr (owner_local_skin) {
+                if (!m_skin.empty() && medium)
                     Throw("Owner-local Skin requires a vacuum exterior");
-                skin_owner = m_skin->find_owner(scene);
+                return OwnerTable(scene, m_skin);
+            } else {
+                return false;
             }
-        }
+        }();
 
         // Null tests fold to literals in scenes without null shapes
         bool has_null = scene->has_null_shapes();
@@ -262,7 +270,7 @@ public:
 
         dr::tie(ls) = dr::while_loop(dr::make_tuple(ls),
             [](const LoopState& ls) { return ls.active; },
-            [this, scene, bsdf_ctx, has_null, track_emitter_origin, reg_alpha, skin_owner](LoopState& ls) {
+            [this, scene, bsdf_ctx, has_null, track_emitter_origin, reg_alpha, &skin_owners](LoopState& ls) {
 
             // dr::while_loop implicitly masks all code in the loop using the
             // 'active' flag, so there is no need to pass it to every function
@@ -359,17 +367,57 @@ public:
                 return; // early exit for scalar mode
             }
 
+            bool limited = has_null && m_controls.transparent >= 0;
+            Mask mixed_entry = false;
+            Float surface_probability = 1.f;
             typename SkinTransport::Exit skin_exit = {
                 dr::zeros<SurfaceInteraction3f>(), 0.f, 0.f, false
             };
             if constexpr (owner_local_skin) {
-                if (skin_owner) {
-                    Mask entry = active_next && depth_ok && ls.pi.instance_index == 0u &&
-                                 si.shape == ShapePtr(skin_owner);
-                    skin_exit = m_skin->walk(scene, ls.sampler, ls.ray, ls.pi, si,
-                                             skin_owner, typename SkinTransport::Color(ls.throughput),
-                                             entry);
-                    active_next &= !entry || skin_exit.escaped;
+                if (skin_owners.size) {
+                    using SkinColor = typename SkinTransport::Color;
+                    Mask entry = active_next && depth_ok && ls.pi.instance_index == 0u;
+                    auto config = skin_owners.lookup(si.shape, entry);
+                    Mask take_skin = entry;
+                    SkinColor layer(1.f);
+                    Float skin_probability = 1.f;
+                    if (skin_owners.any_mixed) {
+                        mixed_entry = entry && (config.options & SkinTransport::MixedSpecular) != 0u;
+                        auto [attenuation, p_skin, p_surface] = bsdf->skin_mixture(si, mixed_entry);
+                        dr::masked(layer, mixed_entry) = SkinColor(attenuation);
+                        dr::masked(skin_probability, mixed_entry) = p_skin;
+
+                        // The glossy light sample is at the entry, regardless
+                        // of which continuation the closure picker will draw.
+                        Mask active_light = mixed_entry && p_surface > 0.f &&
+                                            has_flag(bsdf_flags, BSDFFlags::Smooth);
+                        if (dr::any_or<true>(active_light)) {
+                            auto [light, weight] = scene->sample_emitter_direction(
+                                si, ls.sampler->next_2d(active_light), false, active_light,
+                                ls.vertex.depth);
+                            active_light &= light.pdf != 0.f;
+                            Vector3f out = si.to_local(light.d);
+                            auto [value, pdf] = bsdf->eval_pdf(bsdf_ctx, si, out, active_light);
+                            Float competing = scene->emitter_competing_bsdf_pdf(
+                                light, pdf * p_surface);
+                            Float mis = dr::select(light.delta, 1.f, mis_weight(light.pdf, competing));
+                            Spectrum tr = scene->emitter_transmittance(
+                                si, light, active_light, limited ? m_controls.transparent : -1);
+                            dr::masked(ls.result, active_light) += clamp_contribution(
+                                ls.throughput * (value * weight * tr * mis),
+                                ls.vertex.depth == 0);
+                        }
+
+                        take_skin &= !mixed_entry ||
+                                     (ls.sampler->next_1d(mixed_entry) >= p_surface && p_skin > 0.f);
+                        Mask take_surface = mixed_entry && !take_skin && p_surface > 0.f;
+                        active_next &= !mixed_entry || take_skin || take_surface;
+                        surface_probability = dr::select(take_surface, p_surface, Float(1.f));
+                    }
+                    skin_exit = SkinTransport::walk(scene, ls.sampler, ls.ray, ls.pi, si,
+                                                    skin_owners, config, SkinColor(ls.throughput),
+                                                    layer, skin_probability, take_skin);
+                    active_next &= !take_skin || skin_exit.escaped;
                     dr::masked(si, skin_exit.escaped) = skin_exit.si;
                     dr::masked(ls.throughput, skin_exit.escaped) = Spectrum(skin_exit.throughput);
                 }
@@ -383,9 +431,9 @@ public:
                 dr::size_v<Spectrum> == 1 && !is_polarized_v<Spectrum>;
             constexpr bool defer_visibility =
                 dr::is_cuda_v<Float> && (is_rgb_v<Spectrum> || single_wavelength);
-            bool limited = has_null && m_controls.transparent >= 0;
             Mask active_em = active_next && depth_ok &&
-                             (has_flag(bsdf_flags, BSDFFlags::Smooth) || skin_exit.escaped);
+                             ((!mixed_entry && has_flag(bsdf_flags, BSDFFlags::Smooth)) ||
+                              skin_exit.escaped);
 
             DirectionSample3f ds = dr::zeros<DirectionSample3f>();
             Spectrum em_weight = dr::zeros<Spectrum>();
@@ -420,9 +468,14 @@ public:
                                         active_next && !skin_exit.escaped);
 
             if constexpr (owner_local_skin) {
-                if (skin_owner) {
-                    auto [value, pdf] = m_skin->eval(skin_exit, ds.d);
-                    auto [sample, weight] = m_skin->sample(skin_exit, sample_2, skin_exit.escaped);
+                if (skin_owners.size) {
+                    if (skin_owners.any_mixed) {
+                        // Sampling is conditional on selecting the BSDF.
+                        bsdf_sample.pdf *= surface_probability;
+                        bsdf_weight /= surface_probability;
+                    }
+                    auto [value, pdf] = SkinTransport::eval(skin_exit, ds.d);
+                    auto [sample, weight] = SkinTransport::sample(skin_exit, sample_2, skin_exit.escaped);
                     dr::masked(bsdf_val, skin_exit.escaped) = Spectrum(value);
                     dr::masked(bsdf_pdf, skin_exit.escaped) = pdf;
                     dr::masked(bsdf_sample, skin_exit.escaped) = sample;
@@ -479,7 +532,7 @@ public:
                     bsdf->eval_pdf(bsdf_ctx, si, wo_2,
                                    active_next && scattered && !skin_exit.escaped);
                 bsdf_weight[bsdf_pdf_2 > 0.f && scattered && !skin_exit.escaped] =
-                    bsdf_val_2 / dr::detach(bsdf_pdf_2);
+                    bsdf_val_2 / dr::detach(bsdf_pdf_2 * surface_probability);
             }
 
             // ------ Update loop variables based on current interaction ------
@@ -551,7 +604,7 @@ public:
     static constexpr bool owner_local_skin =
         dr::is_cuda_v<Float> && is_rgb_v<Spectrum> && !is_polarized_v<Spectrum>;
     using SkinTransport = SkinPathTransport<Float, Spectrum>;
-    std::optional<SkinTransport> m_skin;
+    std::vector<SkinTransport> m_skin;
     CyclesPathControls<Float> m_controls;
     ScalarFloat m_regularize_r0 = 0.f;
     ScalarFloat m_regularize_lambda = 1.f / 6.f;

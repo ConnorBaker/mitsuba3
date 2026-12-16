@@ -97,6 +97,7 @@ class BlenderPrincipledBSDF(mi.BSDF):
         # constructor sets `distribution = CLOSURE_BSDF_MICROFACET_MULTI_GGX_GLASS_ID`.
         self.multiscatter = props.get("multiscatter", True)
         self.cycles_tables = bool(props.get("cycles_tables", False))
+        self.owner_local_skin_layer = props.get("owner_local_skin_layer", False)
         # Cycles accepts HDR inputs. Its closure-specific bounds are
         # applied at the shading point, after interpolation and math.
         color = props.get_unbounded_texture if self.cycles_tables else props.get_texture
@@ -524,7 +525,8 @@ class BlenderPrincipledBSDF(mi.BSDF):
         wi_g: mi.Vector3f,
         wh_g: mi.Vector3f,
         sheen_wi: mi.Vector3f,
-    ) -> Tuple[dotdict, dotdict, dotdict]:
+        skin_mixture=False,
+    ):
         """
         Calculate lobe weights, sampling weights and masks.
 
@@ -863,6 +865,17 @@ class BlenderPrincipledBSDF(mi.BSDF):
                 attenuation = dr.minimum(dr.maximum(attenuation - spent, 0.), attenuation)
             else:
                 attenuation = layering(effective_albedo, weights.specular, attenuation)
+            if skin_mixture:
+                # Cycles stores the Fresnel and darkening multipliers before
+                # applying the microfacet energy compensation at evaluation.
+                glossy = (dr.mean(weights.specular) * dr.mean(albedos.specular)
+                          * dr.mean(mi.UnpolarizedSpectrum(darkening)))
+                layer = mi.Color3f(attenuation)
+                skin = dr.sum(dr.minimum(attr.base_color, 1.) * layer)
+                skin = dr.select(skin >= 3.e-5, skin, 0.)
+                total = skin + glossy
+                norm = dr.detach(dr.rcp(dr.select(total > 0., total, 1.)))
+                return layer, dr.detach(skin) * norm, dr.detach(glossy) * norm
             albedos.specular = effective_albedo
             if self.multiscatter:
                 weights.specular *= _S
@@ -874,6 +887,10 @@ class BlenderPrincipledBSDF(mi.BSDF):
 
         # Diffuse lobe
         weights.diffuse *= attenuation
+        if self.owner_local_skin_layer:
+            # Directional methods describe the ordinary surface branch alone.
+            weights.diffuse = mi.UnpolarizedSpectrum(0.)
+            masks.diffuse = mi.Bool(False)
         albedos.diffuse = mi.UnpolarizedSpectrum(attr.base_color)
         if self.has_thin_subsurface:
             weights.thin_reflect *= attenuation
@@ -1729,6 +1746,25 @@ class BlenderPrincipledBSDF(mi.BSDF):
         bs.wo.z[~masks.null] = dr.mulsign(bs.wo.z, null_wi.z)
 
         return bs, weight
+
+    def skin_mixture(self, si, active=True):
+        if not self.owner_local_skin_layer or not self.cycles_tables or not mi.is_rgb:
+            return mi.Color3f(0.), mi.Float(0.), mi.Float(0.)
+        si = mi.SurfaceInteraction3f(si)
+        # Cycles sets closure weights before applying its later glossy blur.
+        si.min_alpha = 0.
+        attr = self.fetch_attributes(si, active)
+        wiz0 = mi.Float(si.wi.z)
+        si.wi.z = dr.abs(si.wi.z)
+        frame = compute_normalmap_frame(si, attr.normal, rot=attr.anisotropic_rot)
+        glossy = (self._valid_reflection_frame(si, frame, wiz0, attr)
+                  if self.bump_map_correction else frame)
+        wi = frame.to_local(si.wi)
+        wi_g = glossy.to_local(si.wi)
+        # This full-weight scope has no transmission, coat, sheen or metal.
+        # Its specular closure mass depends only on the corrected incoming angle.
+        return self._lobe_weights(attr, mi.BSDFContext(), wi, wi, wi, attr.eta,
+                                  wi_g, wi_g, wi, skin_mixture=True)
 
     def eval(self, ctx, si, wo, active=True):
         attr = self.fetch_attributes(si, active)

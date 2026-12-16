@@ -413,6 +413,12 @@ class MI_EXPORT_LIB BSDF : public JitObject<BSDF<Float, Spectrum>> {
 public:
     MI_IMPORT_TYPES(Field, Texture)
 
+    /// RGB substrate attenuation and the normalized Skin and surface masses.
+    virtual std::tuple<Color3f, Float, Float>
+    skin_mixture(const SurfaceInteraction3f &, Mask) const {
+        return { Color3f(0.f), Float(0.f), Float(0.f) };
+    }
+
     /**
      * Importance sample the BSDF model
      *
@@ -760,6 +766,7 @@ NAMESPACE_END(mitsuba)
 // -----------------------------------------------------------------------
 
 DRJIT_CALL_TEMPLATE_BEGIN(mitsuba::BSDF)
+    DRJIT_CALL_METHOD(skin_mixture)
     DRJIT_CALL_METHOD(sample)
     DRJIT_CALL_METHOD(eval)
     DRJIT_CALL_METHOD(eval_null)

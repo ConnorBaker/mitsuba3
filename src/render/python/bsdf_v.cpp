@@ -127,6 +127,11 @@ public:
         NB_OVERRIDE(eval_attribute_1, name, si, active);
     }
 
+    std::tuple<Color3f, Float, Float>
+    skin_mixture(const SurfaceInteraction3f &si, Mask active) const override {
+        NB_OVERRIDE(skin_mixture, si, active);
+    }
+
     Color3f eval_attribute_3(const std::string &name, const SurfaceInteraction3f &si, Mask active) const override {
         NB_OVERRIDE(eval_attribute_3, name, si, active);
     }
@@ -230,6 +235,7 @@ MI_PY_EXPORT(BSDF) {
 
     drjit::bind_traverse(bsdf);
 
+    bsdf.def("skin_mixture", &BSDF::skin_mixture, "si"_a, "active"_a = true);
     bind_bsdf_generic<BSDF *>(bsdf);
 
     if constexpr (dr::is_array_v<BSDFPtr>) {

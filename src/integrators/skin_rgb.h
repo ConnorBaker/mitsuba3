@@ -209,16 +209,13 @@ Exit<F> evaluate_exit(const Vec3<F> &normal, const Vec3<F> &outgoing) {
     return { RGB<F>(pdf), pdf };
 }
 
-template <typename F>
+template <typename F, typename Mask>
 F exit_shadowing(const Vec3<F> &smooth, const Vec3<F> &closure,
-                 const Vec3<F> &direction, bool use_correction) {
+                 const Vec3<F> &direction, Mask use_correction) {
     const F projected = dr::dot(smooth, direction);
     const F deviation = dr::dot(smooth, closure);
     const auto unchanged = dr::all(smooth == closure);
     const auto keep = projected * deviation * dr::dot(closure, direction) >= 0.f;
-    if (!use_correction)
-        return dr::select(unchanged || keep, F(1.f), F(0.f));
-
     const F cos_i = dr::abs(projected);
     const F cos_d = dr::abs(deviation);
     const F tan2_d = dr::rcp(dr::maximum(dr::square(cos_d), 1.e-12f)) - 1.f;
@@ -227,7 +224,7 @@ F exit_shadowing(const Vec3<F> &smooth, const Vec3<F> &closure,
     const F lambda = .5f * (dr::sqrt(1.f + alpha2 * tan2_i) - 1.f);
     const F factor = dr::select(cos_i < 1.e-6f, F(0.f), dr::rcp(1.f + lambda));
     const F weight = dr::select((cos_d >= 1.f) || (cos_i >= 1.f), F(1.f), factor);
-    return dr::select(unchanged, F(1.f), dr::select(keep, weight, F(0.f)));
+    return dr::select(unchanged, F(1.f), dr::select(keep, dr::select(use_correction, weight, F(1.f)), F(0.f)));
 }
 
 template <typename F>

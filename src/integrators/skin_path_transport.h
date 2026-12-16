@@ -12,25 +12,27 @@ NAMESPACE_BEGIN(mitsuba)
  */
 template <typename Float, typename Spectrum> class SkinPathTransport {
 public:
-    MI_IMPORT_TYPES(Scene, Sampler, Shape, ShapePtr, Field)
+    MI_IMPORT_TYPES(Scene, Sampler, Shape, ShapePtr, Field, FieldPtr)
 
     using Color = skin_rgb::RGB<Float>;
     using Vec3 = skin_rgb::Vec3<Float>;
 
-    explicit SkinPathTransport(const Properties &props) {
-        m_owner = props.get<ref<Shape>>("skin_owner");
-        m_color = props.get<ScalarVector3f>("color", ScalarVector3f(.8f, .35f, .2f));
-        if (props.has_property("entry_color"))
-            m_entry_color = props.get_surface_field<Field>("entry_color");
-        if (props.has_property("normal"))
-            m_normal = props.get_surface_field<Field>("normal");
-        m_bump_correction = props.get<bool>("bump_map_correction", true);
-        m_radius = props.get<ScalarVector3f>("radius", ScalarVector3f(1.f, .2f, .1f));
-        m_layer = props.get<ScalarVector3f>("layer_weight", ScalarVector3f(1.f));
-        m_scale = props.get<ScalarFloat>("scale", 1.f);
-        m_ior = props.get<ScalarFloat>("ior", 1.4f);
-        m_weight = props.get<ScalarFloat>("weight", 1.f);
-        m_pick = props.get<ScalarFloat>("pick_probability", 1.f);
+    explicit SkinPathTransport(const Properties &props, const std::string &suffix = {}) {
+        auto key = [&](const char *name) { return name + suffix; };
+        m_owner = props.get<ref<Shape>>(key("skin_owner"));
+        m_color = props.get<ScalarVector3f>(key("color"), ScalarVector3f(.8f, .35f, .2f));
+        if (props.has_property(key("entry_color")))
+            m_entry_color = props.get_surface_field<Field>(key("entry_color"));
+        if (props.has_property(key("normal")))
+            m_normal = props.get_surface_field<Field>(key("normal"));
+        m_bump_correction = props.get<bool>(key("bump_map_correction"), true);
+        m_radius = props.get<ScalarVector3f>(key("radius"), ScalarVector3f(1.f, .2f, .1f));
+        m_layer = props.get<ScalarVector3f>(key("layer_weight"), ScalarVector3f(1.f));
+        m_scale = props.get<ScalarFloat>(key("scale"), 1.f);
+        m_ior = props.get<ScalarFloat>(key("ior"), 1.4f);
+        m_weight = props.get<ScalarFloat>(key("weight"), 1.f);
+        m_pick = props.get<ScalarFloat>(key("pick_probability"), 1.f);
+        m_mixed_specular = props.get<bool>(key("skin_specular_layer"), false);
         if (!m_owner || !(m_pick > 0.f && m_pick <= 1.f) ||
             !dr::all(m_radius * m_scale >= 1.e-8f))
             Throw("The Skin path needs an owner, positive world radii and a valid closure probability");
@@ -46,29 +48,120 @@ public:
         return m_owner.get();
     }
 
+    /// Data for one lane of the transport, or a table of scene-resident data.
+    struct Parameters {
+        UInt32 shape_id, owner_index, entry_color, normal, options;
+        Color color, radius;
+        Float scale, ior;
+        DRJIT_STRUCT(Parameters, shape_id, owner_index, entry_color, normal,
+                     options, color, radius, scale, ior)
+    };
+
+    static constexpr uint32_t CorrectBump = 1, MixedSpecular = 2;
+
+    struct Owners {
+        bool any_color = false, any_normal = false, any_mixed = false;
+        uint32_t size = 0;
+        Parameters table;
+
+        Owners(const Scene *scene, const std::vector<SkinPathTransport> &owners) {
+            if (owners.empty())
+                return;
+            size = (uint32_t) owners.size();
+            struct Row { const SkinPathTransport *owner; uint32_t id, index; };
+            std::vector<Row> rows;
+            rows.reserve(size);
+            for (const auto &config : owners) {
+                const Shape *shape = config.find_owner(scene);
+                rows.push_back({ &config, jit_registry_id(shape), scene->shape_index(shape) });
+                any_color |= bool(config.m_entry_color);
+                any_normal |= bool(config.m_normal);
+                any_mixed |= config.m_mixed_specular;
+            }
+            std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.id < b.id; });
+            for (uint32_t i = 1; i < size; ++i)
+                if (rows[i - 1].id == rows[i].id)
+                    Throw("Skin path owners must refer to distinct scene shapes");
+
+            auto load = [&](auto get) {
+                using Scalar = decltype(get(rows[0]));
+                using Array = dr::replace_scalar_t<Float, Scalar>;
+                if (size == 1)
+                    return Array(get(rows[0]));
+                std::vector<Scalar> values;
+                values.reserve(size);
+                for (const Row &row : rows)
+                    values.push_back(get(row));
+                return dr::load<Array>(values.data(), size);
+            };
+            auto owner_options = [](const Row &r) {
+                return uint32_t(r.owner->m_bump_correction ? CorrectBump : 0u) |
+                       uint32_t(r.owner->m_mixed_specular ? MixedSpecular : 0u);
+            };
+            auto owner_color = [&](auto member) {
+                return Color(
+                    load([&](const Row &r) { return (r.owner->*member)[0]; }),
+                    load([&](const Row &r) { return (r.owner->*member)[1]; }),
+                    load([&](const Row &r) { return (r.owner->*member)[2]; }));
+            };
+            table = {
+                load([](const Row &r) { return r.id; }),
+                load([](const Row &r) { return r.index; }),
+                load([](const Row &r) { return jit_registry_id(r.owner->m_entry_color.get()); }),
+                load([](const Row &r) { return jit_registry_id(r.owner->m_normal.get()); }),
+                load(owner_options), owner_color(&SkinPathTransport::m_color),
+                owner_color(&SkinPathTransport::m_radius),
+                load([](const Row &r) { return r.owner->m_scale; }),
+                load([](const Row &r) { return r.owner->m_ior; })
+            };
+        }
+
+        Parameters lookup(ShapePtr shape, Mask &active) const {
+            UInt32 id = dr::reinterpret_array<UInt32>(shape);
+            if (size == 1) {
+                active &= id == table.shape_id;
+                return table;
+            }
+            UInt32 row = dr::binary_search<UInt32>(0u, size - 1, [&](UInt32 i) {
+                return dr::gather<UInt32>(table.shape_id, i, active) < id;
+            });
+            active &= id == dr::gather<UInt32>(table.shape_id, row, active);
+            return dr::gather<Parameters>(table, row, active);
+        }
+    };
+
     struct Exit {
         SurfaceInteraction3f si;
         Vec3 normal;
         Color throughput;
         Mask escaped;
+        Mask has_normal = false, correct_bump = false;
     };
 
-    Exit walk(const Scene *scene, Sampler *sampler, const Ray3f &ray,
+    static Exit walk(const Scene *scene, Sampler *sampler, const Ray3f &ray,
               const PreliminaryIntersection3f &primary, SurfaceInteraction3f entry,
-              const Shape *owner, const Color &incoming, Mask active) const {
+              const Owners &owners, const Parameters &config, const Color &incoming,
+              const Color &layer, Float pick_probability, Mask active) {
         constexpr uint32_t exit_mask = +RayMask::Secondary | +RayMask::Diffuse;
-        UInt32 owner_index(scene->shape_index(owner));
+        Mask has_color = config.entry_color != 0u, has_normal = config.normal != 0u;
+        Mask correct_bump = (config.options & CorrectBump) != 0u;
+        FieldPtr color_field = dr::reinterpret_array<FieldPtr>(config.entry_color);
+        FieldPtr normal_field = dr::reinterpret_array<FieldPtr>(config.normal);
         faceforward(entry, -ray.d, active);
-        if (m_entry_color || m_normal)
-            entry.compute_footprint(ray, active);
-        Color color = m_entry_color ? Color(m_entry_color->eval_3(entry, active)) : Color(m_color);
+        if (owners.any_color || owners.any_normal)
+            entry.compute_footprint(ray, active && (has_color || has_normal));
+        Color color = config.color;
+        if (owners.any_color)
+            dr::masked(color, active && has_color) = Color(color_field->eval_3(entry, active && has_color));
         auto coeff = skin_rgb::coefficients(
-            color, Color(m_radius), Float(m_scale), Float(m_ior),
-            Color(1.f), Color(m_layer), Float(m_weight), Float(m_pick));
+            color, config.radius, config.scale, config.ior,
+            Color(1.f), layer, Float(1.f), pick_probability);
         active &= coeff.active;
         Vec3 n(entry.sh_frame.n), ng(entry.n), wi(entry.to_world(entry.wi));
         active &= dr::dot(ng, wi) > 0.f;
-        auto inward = skin_rgb::sample_entry(wi, closure_normal(entry, active), ng, coeff.eta,
+        auto inward = skin_rgb::sample_entry(
+            wi, closure_normal(entry, normal_field, active && has_normal,
+                               active && correct_bump, owners.any_normal), ng, coeff.eta,
                                            skin_rgb::Vec2<Float>(sampler->next_2d(active)));
         active &= inward.active;
 
@@ -132,7 +225,7 @@ public:
                              ray.time, ray.wavelengths);
                 UInt32 skip = dr::select(initial, primary.prim_index, UInt32(0xffffffffu));
                 auto boundary = scene->ray_intersect_preliminary_local(
-                    inside, owner_index, 0.f, s.active, skip);
+                    inside, config.owner_index, 0.f, s.active, skip);
                 Mask hit = boundary.is_valid() && boundary.t <= extent;
                 Mask escaped = hit && (!initial || boundary.t < distance);
                 dr::masked(s.opposite, initial && hit) =
@@ -175,33 +268,43 @@ public:
         // Cycles face-forwards the arriving interface against the reversed
         // exit ray. A second material slot can start inside that interface.
         faceforward(exit, -outside.d, escaped);
-        if (m_normal)
-            exit.compute_footprint(outside, escaped);
-        // Cycles evaluates the exiting material. In the bounded single-Skin
-        // case, another slot has no BSSRDF bump and uses its own smooth normal.
-        Mask skin_exit = escaped && (state.exit.shape == ShapePtr(owner));
         Vec3 exit_normal(exit.sh_frame.n);
-        if (m_normal)
-            exit_normal = dr::select(skin_exit, closure_normal(exit, skin_exit), exit_normal);
-        if (m_entry_color && m_normal) {
-            // With one Skin closure, a missing exit closure uses the smooth normal.
-            Color exit_color(m_entry_color->eval_3(exit, skin_exit));
-            auto exit_coeff = skin_rgb::coefficients(
-                exit_color, Color(m_radius), Float(m_scale), Float(m_ior),
-                Color(1.f), Color(m_layer), Float(m_weight), Float(m_pick));
-            exit_normal = dr::select(exit_coeff.active, exit_normal, Vec3(exit.sh_frame.n));
+        if (owners.any_normal) {
+            exit.compute_footprint(outside, escaped && has_normal);
+            // An ordinary boundary slot uses its own smooth exit normal.
+            Mask skin_exit = escaped && has_normal &&
+                             dr::reinterpret_array<UInt32>(state.exit.shape) == config.shape_id;
+            exit_normal = dr::select(skin_exit, closure_normal(
+                exit, normal_field, skin_exit, skin_exit && correct_bump, true), exit_normal);
+            Mask mixed = (config.options & MixedSpecular) != 0u;
+            if (owners.any_mixed) {
+                auto [attenuation, mass, surface_mass] = exit.bsdf()->skin_mixture(exit, skin_exit && mixed);
+                DRJIT_MARK_USED(attenuation);
+                DRJIT_MARK_USED(surface_mass);
+                exit_normal = dr::select(skin_exit && mixed && mass <= 0.f,
+                                         Vec3(exit.sh_frame.n), exit_normal);
+            }
+            if (owners.any_color) {
+                Mask check_color = skin_exit && !mixed && has_color;
+                Color exit_color(color_field->eval_3(exit, check_color));
+                auto exit_coeff = skin_rgb::coefficients(
+                    exit_color, config.radius, config.scale, config.ior,
+                    Color(1.f), Color(1.f), Float(1.f), Float(1.f));
+                exit_normal = dr::select(check_color && !exit_coeff.active,
+                                         Vec3(exit.sh_frame.n), exit_normal);
+            }
         }
 
-        return { exit, exit_normal, state.throughput, escaped };
+        return { exit, exit_normal, state.throughput, escaped, has_normal, correct_bump };
     }
 
-    auto eval(const Exit &exit, const Vector3f &direction) const {
+    static auto eval(const Exit &exit, const Vector3f &direction) {
         auto diffuse = skin_rgb::evaluate_exit(exit.normal, Vec3(direction));
         return std::make_pair(diffuse.value_cosine * shadowing(exit, Vec3(direction)), diffuse.pdf);
     }
 
-    std::pair<BSDFSample3f, Spectrum> sample(const Exit &exit, const Point2f &random,
-                                           Mask active) const {
+    static std::pair<BSDFSample3f, Spectrum> sample(const Exit &exit, const Point2f &random,
+                                                  Mask active) {
         auto diffuse = skin_rgb::sample_exit(exit.normal, Vec3(exit.si.n),
                                               skin_rgb::Vec2<Float>(random));
         Float shadow = shadowing(exit, diffuse.value);
@@ -220,27 +323,26 @@ private:
     ref<Shape> m_owner;
     ScalarVector3f m_color, m_radius, m_layer;
     ref<Field> m_entry_color, m_normal;
-    bool m_bump_correction;
+    bool m_bump_correction, m_mixed_specular;
     ScalarFloat m_scale, m_ior, m_weight, m_pick;
 
-    Vec3 closure_normal(const SurfaceInteraction3f &si, Mask active) const {
+    static Vec3 closure_normal(const SurfaceInteraction3f &si, FieldPtr normal,
+                               Mask mapped_active, Mask correction_active, bool any_normal) {
         Vec3 n(si.sh_frame.n);
-        if (m_normal) {
-            Vec3 mapped = 2.f * Vec3(m_normal->eval_3(si, active)) - 1.f;
+        if (any_normal) {
+            Vec3 mapped = 2.f * Vec3(normal->eval_3(si, mapped_active)) - 1.f;
             Float norm2 = dr::squared_norm(mapped);
-            n = Vec3(si.to_world(Vector3f(dr::select(norm2 > 1e-20f,
-                mapped * dr::rsqrt(dr::maximum(norm2, 1e-20f)), Vec3(0.f, 0.f, 1.f)))));
+            auto world = si.to_world(Vector3f(dr::select(norm2 > 1e-20f,
+                mapped * dr::rsqrt(dr::maximum(norm2, 1e-20f)), Vec3(0.f, 0.f, 1.f))));
+            n = dr::select(mapped_active, Vec3(world), n);
         }
-
-        if (!m_bump_correction)
-            return n;
 
         // Cycles corrects the closure normal independently of the shading normal
         // used to guide the random walk.
         Vec3 ng(si.n), wi(si.to_world(si.wi));
         Float iz = dr::dot(wi, ng);
         Float threshold = dr::minimum(.9f * iz, .01f);
-        Mask correct = active && iz >= 0.f &&
+        Mask correct = correction_active && iz >= 0.f &&
             dr::dot(ng, 2.f * dr::dot(n, wi) * n - wi) < threshold;
         Vec3 tangent = n - dr::dot(n, ng) * ng;
         Float tangent2 = dr::squared_norm(tangent);
@@ -281,9 +383,9 @@ private:
         dr::masked(si.wi, back) = si.to_local(wi);
     }
 
-    Float shadowing(const Exit &exit, const Vec3 &direction) const {
-        return m_normal ? skin_rgb::exit_shadowing(Vec3(exit.si.sh_frame.n), exit.normal,
-                                                   direction, m_bump_correction) : Float(1.f);
+    static Float shadowing(const Exit &exit, const Vec3 &direction) {
+        return dr::select(exit.has_normal, skin_rgb::exit_shadowing(
+            Vec3(exit.si.sh_frame.n), exit.normal, direction, exit.correct_bump), Float(1.f));
     }
 };
 

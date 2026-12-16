@@ -318,6 +318,7 @@ public:
 
     /// Whether this variant supports the bounded owner-local Random Walk Skin closure.
     virtual bool supports_owner_local_skin() const { return false; }
+    virtual bool supports_multiple_skin_owners() const { return false; }
 
     MI_DECLARE_PLUGIN_BASE_CLASS(Integrator)
 
