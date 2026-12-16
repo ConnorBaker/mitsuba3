@@ -18,7 +18,7 @@ public:
     using Vec3 = skin_rgb::Vec3<Float>;
 
     explicit SkinPathTransport(const Properties &props) {
-        m_owner = props.get<std::string>("skin_owner");
+        m_owner = props.get<ref<Shape>>("skin_owner");
         m_color = props.get<ScalarVector3f>("color", ScalarVector3f(.8f, .35f, .2f));
         if (props.has_property("entry_color"))
             m_entry_color = props.get_surface_field<Field>("entry_color");
@@ -31,7 +31,7 @@ public:
         m_ior = props.get<ScalarFloat>("ior", 1.4f);
         m_weight = props.get<ScalarFloat>("weight", 1.f);
         m_pick = props.get<ScalarFloat>("pick_probability", 1.f);
-        if (m_owner.empty() || !(m_pick > 0.f && m_pick <= 1.f) ||
+        if (!m_owner || !(m_pick > 0.f && m_pick <= 1.f) ||
             !dr::all(m_radius * m_scale >= 1.e-8f))
             Throw("The Skin path needs an owner, positive world radii and a valid closure probability");
         if (m_pick != 1.f || m_weight != 1.f || dr::any(m_layer != 1.f))
@@ -39,18 +39,11 @@ public:
     }
 
     const Shape *find_owner(const Scene *scene) const {
-        const Shape *owner = nullptr;
-        for (const auto &shape : scene->shapes()) {
-            if (shape->id() == m_owner) {
-                if (owner)
-                    Throw("Skin path owner IDs must be unique");
-                owner = shape.get();
-            }
-        }
-        if (!owner || !owner->is_mesh() || !owner->local_ray_queries() || owner->is_emitter())
+        if (!scene->shape_index(m_owner.get()) || !m_owner->is_mesh() ||
+            !m_owner->local_ray_queries() || m_owner->is_emitter())
             Throw("Skin path owner must be an opted-in non-emissive direct triangle mesh");
 
-        return owner;
+        return m_owner.get();
     }
 
     struct Exit {
@@ -224,7 +217,7 @@ public:
     }
 
 private:
-    std::string m_owner;
+    ref<Shape> m_owner;
     ScalarVector3f m_color, m_radius, m_layer;
     ref<Field> m_entry_color, m_normal;
     bool m_bump_correction;
