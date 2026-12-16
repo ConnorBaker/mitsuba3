@@ -353,6 +353,9 @@ void *prepare_ias(const SceneIR &sd,
                              : OPTIX_INSTANCE_FLAG_DISABLE_TRIANGLE_FACE_CULLING;
 
         uint32_t instance_id = inst.instance_index;
+        uint32_t visibility = blas.visibility_mask;
+        if (!inst.shadow_visible)
+            visibility &= ~OptixShadowMask;
         const std::vector<KeyframeIR> &keyframes = sd.keyframes(inst);
 
         if (keyframes.size() > 1) {
@@ -393,7 +396,7 @@ void *prepare_ias(const SceneIR &sd,
                   0.f, 1.f, 0.f, 0.f,
                   0.f, 0.f, 1.f, 0.f },
                 instance_id, blas_sbt_offset[inst.blas_index],
-                blas.visibility_mask, flags,
+                visibility, flags,
                 motion_handle, /* pads = */ { 0, 0 }
             };
         } else {
@@ -409,7 +412,7 @@ void *prepare_ias(const SceneIR &sd,
                   t[4], t[5], t[6],  t[7],
                   t[8], t[9], t[10], t[11] },
                 instance_id, blas_sbt_offset[inst.blas_index],
-                blas.visibility_mask, flags,
+                visibility, flags,
                 blas_handle[inst.blas_index], /* pads = */ { 0, 0 }
             };
         }

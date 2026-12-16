@@ -5,6 +5,7 @@
 #include <mitsuba/render/medium.h>
 #include <mitsuba/render/mesh.h>
 #include <mitsuba/render/scene.h>
+#include <mitsuba/render/scene_ir.h>
 #include <mitsuba/render/integrator.h>
 
 #include <limits>
@@ -138,6 +139,7 @@ MI_VARIANT Scene<Float, Spectrum>::Scene(const Properties &props)
         if (!jit_flag(JitFlag::FreezingScope))
             jit_flush_malloc_cache();
 
+    update_ray_visibility_exclusions();
     m_accel.init(this, props);
     clear_shapes_dirty();
     update_instance_transforms();
@@ -826,7 +828,7 @@ Scene<Float, Spectrum>::ray_intersect_preliminary_surface_path(
     bool reorder) const {
     // A surface path never carries the Shadow event. With only shadow
     // exclusions, keep the ordinary trace and its OptiX reordering.
-    if (m_ray_visibility_exclusions == +RayMask::Shadow)
+    if (has_shadow_only_visibility())
         return m_accel.ray_intersect_preliminary(
             this, ray, coherent, reorder, 0u, 0u, active, ray_mask & 0x3fu);
     return ray_intersect_preliminary(ray, coherent, ray_mask, active, reorder);
@@ -897,7 +899,16 @@ MI_VARIANT Spectrum Scene<Float, Spectrum>::ray_test_tr_limited(
     Mask active, int max_null) const {
     MI_MASKED_FUNCTION(ProfilerPhase::RayTest, active);
 
-    if (m_ray_visibility_exclusions != 0) {
+    // Only a literal secondary shadow request uses the two OptiX
+    // bits. Keep the visibility loop for dynamic or mixed requests.
+    bool optix_shadow = false;
+    if constexpr (dr::is_cuda_v<Float>) {
+        constexpr uint32_t secondary_shadow = +RayMask::Secondary | +RayMask::Shadow;
+        optix_shadow = has_shadow_only_visibility() &&
+                       ray_mask.state() == VarState::Literal &&
+                       dr::width(ray_mask) == 1 && ray_mask[0] == secondary_shadow;
+    }
+    if (m_ray_visibility_exclusions != 0 && !optix_shadow) {
         // Keep the event tags on BOTH queries. Otherwise a hidden opaque
         // blocker or a hidden null pane still attenuates direct lighting.
         UInt32 opaque = ray_mask & ~uint32_t(RayMask::Null),
@@ -913,13 +924,13 @@ MI_VARIANT Spectrum Scene<Float, Spectrum>::ray_test_tr_limited(
     // Retain event bits for shader evaluation. The accelerator still
     // receives only the hardware visibility bits.
     UInt32 panes = ray_mask & ~uint32_t(RayMask::Opaque);
-    ray_mask &= 0x3fu;
+    UInt32 query_mask = optix_shadow ? UInt32(OptixShadowMask) : ray_mask & 0x3fu;
 
     // Without null shapes, this is an ordinary occlusion query. Otherwise,
     // null shapes do not occlude but are reported, and only lanes that
     // crossed one need the walk below.
     auto [occluded, null] = m_accel.ray_test(this, ray, coherent, active,
-                                             ray_mask, m_has_null_shapes);
+                                             query_mask, m_has_null_shapes);
 
     Spectrum tr(dr::select(occluded, Float(0.f), Float(1.f)));
     if (!m_has_null_shapes)
@@ -932,9 +943,10 @@ MI_VARIANT Spectrum Scene<Float, Spectrum>::ray_test_tr_limited(
     // shapes settles the lanes in question, which then skip the walk.
     if constexpr (SceneAccel<Float, Spectrum>::stops_at_first_hit) {
         if (dr::any_or<true>(unresolved)) {
+            UInt32 opaque = optix_shadow ? UInt32(OptixShadowOpaque)
+                                         : query_mask & +RayMask::Opaque;
             Mask blocked = m_accel.ray_test(
-                this, ray, coherent, unresolved,
-                ray_mask & (uint32_t) RayMask::Opaque,
+                this, ray, coherent, unresolved, opaque,
                 /* skip_null = */ false).occluded;
             dr::masked(tr, blocked) = Spectrum(0.f);
             unresolved &= !blocked;
@@ -943,7 +955,8 @@ MI_VARIANT Spectrum Scene<Float, Spectrum>::ray_test_tr_limited(
 
     if (dr::any_or<true>(unresolved))
         tr *= null_walk(ray, ray_flags, panes,
-                        /* stop_at_surface = */ false, unresolved, max_null).second;
+                        /* stop_at_surface = */ false, unresolved, max_null,
+                        /* optix_shadow_null = */ optix_shadow).second;
 
     return tr;
 }
@@ -968,7 +981,7 @@ Scene<Float, Spectrum>::ray_intersect_tr(const Ray3f &ray, uint32_t ray_flags,
 MI_VARIANT std::pair<typename Scene<Float, Spectrum>::PreliminaryIntersection3f, Spectrum>
 Scene<Float, Spectrum>::null_walk(const Ray3f &ray, uint32_t ray_flags,
                                   UInt32 ray_mask, bool stop_at_surface,
-                                  Mask active, int max_null) const {
+                                  Mask active, int max_null, bool optix_shadow_null) const {
     // Copy shape differentiation bits from the caller, and compute the
     // default intersection fields
     uint32_t flags = (ray_flags & ((uint32_t) RayFlags::FollowShape |
@@ -992,12 +1005,16 @@ Scene<Float, Spectrum>::null_walk(const Ray3f &ray, uint32_t ray_flags,
 
     dr::tie(ls) = dr::while_loop(dr::make_tuple(ls),
         [](const LoopState &ls) { return ls.active; },
-        [this, flags, stop_at_surface, max_null](LoopState &ls) {
+        [this, flags, stop_at_surface, max_null, optix_shadow_null](LoopState &ls) {
             Ray3f query = dr::detach(ls.ray);
             query.o = ls.o;
             query.maxt -= ls.t;
 
-            ls.pi = ray_intersect_preliminary(query, false, ls.mask, ls.active);
+            if (optix_shadow_null)
+                ls.pi = m_accel.ray_intersect_preliminary(
+                    this, query, false, false, 0u, 0u, ls.active, UInt32(OptixShadowNull));
+            else
+                ls.pi = ray_intersect_preliminary(query, false, ls.mask, ls.active);
             ls.pi.t += ls.t;
 
             if (stop_at_surface)
@@ -1382,6 +1399,7 @@ MI_VARIANT void Scene<Float, Spectrum>::parameters_changed(const std::vector<std
     }
 
     if (accel_is_dirty) {
+        update_ray_visibility_exclusions();
         m_accel.rebuild(this);
         clear_shapes_dirty();
         update_instance_transforms();
@@ -1437,13 +1455,20 @@ MI_VARIANT void Scene<Float, Spectrum>::static_accel_shutdown() {
     SceneAccel<Float, Spectrum>::static_shutdown();
 }
 
+MI_VARIANT void Scene<Float, Spectrum>::update_ray_visibility_exclusions() {
+    m_ray_visibility_exclusions = 0;
+    for (auto &shape : m_shapes)
+        m_ray_visibility_exclusions |= +RayMask::All & ~shape->visibility_mask();
+    for (auto &group : m_shapegroups)
+        for (auto &child : group->shapes())
+            m_ray_visibility_exclusions |= +RayMask::All & ~child->visibility_mask();
+}
+
 MI_VARIANT void Scene<Float, Spectrum>::clear_shapes_dirty() {
     bool has_null = false;
-    m_ray_visibility_exclusions = 0;
     for (auto &s : m_shapes) {
         s->m_dirty = false;
         has_null |= s->has_null();
-        m_ray_visibility_exclusions |= +RayMask::All & ~s->visibility_mask();
     }
     for (auto &s : m_shapegroups) {
         s->m_dirty = false;
@@ -1452,7 +1477,6 @@ MI_VARIANT void Scene<Float, Spectrum>::clear_shapes_dirty() {
         for (auto &c : s->shapes()) {
             const_cast<Shape *>(c.get())->m_dirty = false;
             has_null |= c->has_null();
-            m_ray_visibility_exclusions |= +RayMask::All & ~c->visibility_mask();
         }
     }
     m_has_null_shapes = has_null;

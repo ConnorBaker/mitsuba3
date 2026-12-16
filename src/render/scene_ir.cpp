@@ -73,10 +73,21 @@ SceneIR SceneIRBuilder<Float, Spectrum>::build(Scene<Float, Spectrum> *scene) {
     std::vector<ShapeIR> top_noninst, inst_shapes;
     top_noninst.reserve(shapes.size());
     inst_shapes.reserve(shapes.size());
+    bool optix_shadow = dr::is_cuda_v<Float> && scene->has_shadow_only_visibility();
 
     // JIT variants intersect custom shapes through their recorded routines
     auto describe = [&](const Shape<Float, Spectrum> *shape, ShapeIR &g) {
         shape->describe(g);
+        bool has_null = shape->has_null();
+        g.visibility_mask = accel_mask(shape->visibility(), has_null);
+        if (optix_shadow && (shape->visibility_mask() & +RayMask::Shadow)) {
+            // An instance owner contributes only its event switch. Its
+            // child supplies the coarse and null/opaque classes.
+            if (g.kind == ShapeIR::Kind::Instance)
+                g.visibility_mask |= OptixShadowMask;
+            else if (g.visibility_mask & +RayMask::Secondary)
+                g.visibility_mask |= has_null ? OptixShadowNull : OptixShadowOpaque;
+        }
         if constexpr (dr::is_cuda_v<Float>)
             g.material = shape->bsdf();
         if constexpr (dr::is_jit_v<Float>) {
@@ -90,8 +101,6 @@ SceneIR SceneIRBuilder<Float, Spectrum>::build(Scene<Float, Spectrum> *scene) {
     for (size_t i = 0; i < shapes.size(); ++i) {
         ShapeIR g;
         describe(shapes[i].get(), g);
-        g.visibility_mask =
-            accel_mask(shapes[i]->visibility(), shapes[i]->has_null());
         if (g.kind == ShapeIR::Kind::Instance)
             inst_shapes.push_back(std::move(g));
         else
@@ -102,11 +111,8 @@ SceneIR SceneIRBuilder<Float, Spectrum>::build(Scene<Float, Spectrum> *scene) {
     for (size_t i = 0; i < groups.size(); ++i) {
         const auto &children = groups[i]->shapes();
         group_geoms[i].resize(children.size());
-        for (size_t j = 0; j < children.size(); ++j) {
+        for (size_t j = 0; j < children.size(); ++j)
             describe(children[j].get(), group_geoms[i][j]);
-            group_geoms[i][j].visibility_mask =
-                accel_mask(children[j]->visibility(), children[j]->has_null());
-        }
     }
 
     // Group the geometry into BLASes, appending them to sd.blases and
@@ -175,6 +181,7 @@ SceneIR SceneIRBuilder<Float, Spectrum>::build(Scene<Float, Spectrum> *scene) {
             InstanceEntry e;
             e.blas_index = bi;
             e.instance_index = instance_index;
+            e.shadow_visible = !optix_shadow || (inst.visibility_mask & OptixShadowMask) != 0;
             for (int k = 0; k < 12; ++k)
                 e.to_world[k] = inst.to_world[k];
             sd.instances.push_back(e);

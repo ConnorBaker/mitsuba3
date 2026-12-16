@@ -722,6 +722,11 @@ public:
     /// Does the scene contain shapes of the `RayMask.Null` classes?
     bool has_null_shapes() const { return m_has_null_shapes; }
 
+    /// At least one shape excludes Shadow, and no other event is excluded.
+    bool has_shadow_only_visibility() const {
+        return m_ray_visibility_exclusions == +RayMask::Shadow;
+    }
+
     /**
      * Does any texture in the scene perform filtered lookups?
      *
@@ -755,6 +760,8 @@ protected:
     /// Clears the dirty flag of every shape and refreshes has_null_shapes()
     void clear_shapes_dirty();
 
+    void update_ray_visibility_exclusions();
+
     /**
      * Walk along ``ray`` and accumulate transmittance due to surfaces with
      * ``null`` BSDFs
@@ -785,7 +792,8 @@ protected:
               uint32_t ray_flags,
               UInt32 ray_mask,
               bool stop_at_surface,
-              Mask active, int max_null = -1) const;
+              Mask active, int max_null = -1,
+              bool optix_shadow_null = false) const;
 
     /// Repack the per-instance transform records (see below)
     void update_instance_transforms();

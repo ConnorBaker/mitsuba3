@@ -25,6 +25,12 @@ inline uint32_t accel_mask(ShapeVisibility visibility, bool has_null) {
     return (uint32_t) visibility << (has_null ? 3 : 0);
 }
 
+// OptiX bits beyond the ordinary coarse visibility classes. They are
+// accelerator query bits and never replace RayMask event tags.
+inline constexpr uint32_t OptixShadowOpaque = 0x40u;
+inline constexpr uint32_t OptixShadowNull = 0x80u;
+inline constexpr uint32_t OptixShadowMask = OptixShadowOpaque | OptixShadowNull;
+
 /// Decomposed keyframe intermediate representation for hardware acceleration backends.
 struct KeyframeIR {
     float time;
@@ -152,6 +158,9 @@ struct InstanceEntry {
 
     /// Index + 1 of the owning ``instance``, or 0 for a top-level BLAS.
     uint32_t instance_index = 0;
+
+    /// May this instance participate in the optional OptiX shadow masks?
+    bool shadow_visible = true;
 };
 
 /// Scene description consumed by acceleration-structure builders.
