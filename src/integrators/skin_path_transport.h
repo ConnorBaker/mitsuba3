@@ -61,72 +61,47 @@ public:
 
     struct Owners {
         bool any_color = false, any_normal = false, any_mixed = false;
-        uint32_t size = 0;
-        Parameters table;
+        size_t size;
+        std::vector<Parameters> table;
 
-        Owners(const Scene *scene, const std::vector<SkinPathTransport> &owners) {
-            if (owners.empty())
-                return;
-            size = (uint32_t) owners.size();
-            struct Row { const SkinPathTransport *owner; uint32_t id, index; };
-            std::vector<Row> rows;
-            rows.reserve(size);
+        Owners(const Scene *scene, const std::vector<SkinPathTransport> &owners)
+            : size(owners.size()) {
+            table.reserve(size);
+            std::vector<uint32_t> ids;
+            ids.reserve(size);
             for (const auto &config : owners) {
                 const Shape *shape = config.find_owner(scene);
-                rows.push_back({ &config, jit_registry_id(shape), scene->shape_index(shape) });
+                uint32_t id = jit_registry_id(shape);
+                ids.push_back(id);
                 any_color |= bool(config.m_entry_color);
                 any_normal |= bool(config.m_normal);
                 any_mixed |= config.m_mixed_specular;
+                uint32_t options = (config.m_bump_correction ? CorrectBump : 0u) |
+                                   (config.m_mixed_specular ? MixedSpecular : 0u);
+                // Use trace literals here. Uploading a host table from sample()
+                // would introduce an untracked copy into a frozen render call.
+                table.push_back({ id, scene->shape_index(shape),
+                                  jit_registry_id(config.m_entry_color.get()),
+                                  jit_registry_id(config.m_normal.get()), options,
+                                  Color(config.m_color), Color(config.m_radius),
+                                  Float(config.m_scale), Float(config.m_ior) });
             }
-            std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.id < b.id; });
-            for (uint32_t i = 1; i < size; ++i)
-                if (rows[i - 1].id == rows[i].id)
-                    Throw("Skin path owners must refer to distinct scene shapes");
-
-            auto load = [&](auto get) {
-                using Scalar = decltype(get(rows[0]));
-                using Array = dr::replace_scalar_t<Float, Scalar>;
-                if (size == 1)
-                    return Array(get(rows[0]));
-                std::vector<Scalar> values;
-                values.reserve(size);
-                for (const Row &row : rows)
-                    values.push_back(get(row));
-                return dr::load<Array>(values.data(), size);
-            };
-            auto owner_options = [](const Row &r) {
-                return uint32_t(r.owner->m_bump_correction ? CorrectBump : 0u) |
-                       uint32_t(r.owner->m_mixed_specular ? MixedSpecular : 0u);
-            };
-            auto owner_color = [&](auto member) {
-                return Color(
-                    load([&](const Row &r) { return (r.owner->*member)[0]; }),
-                    load([&](const Row &r) { return (r.owner->*member)[1]; }),
-                    load([&](const Row &r) { return (r.owner->*member)[2]; }));
-            };
-            table = {
-                load([](const Row &r) { return r.id; }),
-                load([](const Row &r) { return r.index; }),
-                load([](const Row &r) { return jit_registry_id(r.owner->m_entry_color.get()); }),
-                load([](const Row &r) { return jit_registry_id(r.owner->m_normal.get()); }),
-                load(owner_options), owner_color(&SkinPathTransport::m_color),
-                owner_color(&SkinPathTransport::m_radius),
-                load([](const Row &r) { return r.owner->m_scale; }),
-                load([](const Row &r) { return r.owner->m_ior; })
-            };
+            std::sort(ids.begin(), ids.end());
+            if (std::adjacent_find(ids.begin(), ids.end()) != ids.end())
+                Throw("Skin path owners must refer to distinct scene shapes");
         }
 
         Parameters lookup(ShapePtr shape, Mask &active) const {
             UInt32 id = dr::reinterpret_array<UInt32>(shape);
-            if (size == 1) {
-                active &= id == table.shape_id;
-                return table;
+            Parameters selected = table[0];
+            Mask matched = id == selected.shape_id;
+            for (size_t i = 1; i < size; ++i) {
+                Mask use = id == table[i].shape_id;
+                dr::masked(selected, use) = table[i];
+                matched |= use;
             }
-            UInt32 row = dr::binary_search<UInt32>(0u, size - 1, [&](UInt32 i) {
-                return dr::gather<UInt32>(table.shape_id, i, active) < id;
-            });
-            active &= id == dr::gather<UInt32>(table.shape_id, row, active);
-            return dr::gather<Parameters>(table, row, active);
+            active &= matched;
+            return selected;
         }
     };
 
