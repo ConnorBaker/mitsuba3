@@ -317,7 +317,7 @@ public:
         Vector3f edge01 = v1 - v0, edge02 = v2 - v0, edge12 = v2 - v1;
         Float a = dr::dot(n2 - n0, -edge02),
               b = dr::dot(n2 - n1, -edge12),
-              c = dr::dot(n1 - n0, -edge01);
+              c = dr::dot(n1 - n0, edge01);
         Float height = a * u * (u - 1.f) + (a + b + c) * u * v + b * v * (v - 1.f);
         Float sign = dr::select(dr::dot(normal, ng) > 0.f, Float(1.f), Float(-1.f));
         auto bound = [sign](const Vector3f &e1, const Vector3f &e2,
