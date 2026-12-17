@@ -52,6 +52,11 @@ irradiance over the disk. It remains a degenerate emitter that BSDF sampling
 cannot hit, which matches how most production renderers treat a sun with an
 angular diameter.
 
+For one finite disk per scene, ``finite_disk_mis`` enables CUDA RGB or
+single-wavelength native path mode. It uses a solid-angle density and evaluates
+the disk separately from the World when a path escapes. Irradiance defines
+incident power on a plane normal to the disk axis.
+
 .. tabs::
     .. code-tab:: xml
         :name: directional-light
@@ -110,7 +115,12 @@ public:
         // The direction sample is only needed to sample the cone
         m_needs_sample_3 = angle > 0.f;
 
-        m_flags      = EmitterFlags::Infinite | EmitterFlags::DeltaDirection;
+        m_disk_mis = props.get<bool>("finite_disk_mis", false) && angle > 0.f;
+        if (m_disk_mis && !(dr::is_cuda_v<Float> && !is_polarized_v<Spectrum> &&
+                            (is_rgb_v<Spectrum> || (is_spectral_v<Spectrum> && dr::size_v<Spectrum> == 1))))
+            Throw("Finite directional disk MIS requires unpolarized CUDA RGB or single-wavelength CUDA.");
+        m_flags = EmitterFlags::Infinite | (m_disk_mis ? EmitterFlags::FiniteDisk
+                                                      : EmitterFlags::DeltaDirection);
         parameters_changed();
     }
 
@@ -125,13 +135,40 @@ public:
         if (keys.empty() || string::contains(keys, "angle")) {
             m_cos_cutoff = dr::cos(dr::deg_to_rad(m_angle) * 0.5f);
             dr::make_opaque(m_angle, m_cos_cutoff);
+            if (m_disk_mis) {
+                // q = 1 - cos(half-angle), formed without cancellation. The
+                // cone solid angle is 2*pi*q and the projected disk area is pi*q*(2-q).
+                m_one_minus_cos = 2.f * dr::square(dr::sin(dr::deg_to_rad(m_angle) * .25f));
+                if (dr::any(m_one_minus_cos <= 0.f || m_angle >= 180.f))
+                    Throw("Finite directional disk MIS requires a positive angular diameter below 180 degrees.");
+                m_disk_pdf = dr::InvTwoPi<Float> * dr::rcp(m_one_minus_cos);
+                m_disk_inv_area = dr::InvPi<Float> *
+                    dr::rcp(m_one_minus_cos * (2.f - m_one_minus_cos));
+                dr::make_opaque(m_one_minus_cos, m_disk_pdf, m_disk_inv_area);
+            }
         }
         Base::parameters_changed(keys);
     }
 
     /// Direction of the light, or a uniformly sampled direction in the cone
     Vector3f sample_cone(const AffineTransform4f &to_world, const Point2f &sample) const {
-        return to_world * warp::square_to_uniform_cone(sample, m_cos_cutoff);
+        if (!m_disk_mis)
+            return to_world * warp::square_to_uniform_cone(sample, m_cos_cutoff);
+
+        Point2f p = warp::square_to_uniform_disk_concentric(sample);
+        Float radial = m_one_minus_cos * dr::squared_norm(p);
+        p *= dr::safe_sqrt(m_one_minus_cos * (2.f - radial));
+        // The disk covers an angular region around the axis. Object scale
+        // and shear do not change its solid-angle distribution.
+        return Frame3f(disk_axis(to_world)).to_world(Vector3f(p.x(), p.y(), 1.f - radial));
+    }
+
+    Vector3f disk_axis(const AffineTransform4f &to_world) const {
+        return dr::normalize(to_world * Vector3f(0.f, 0.f, 1.f));
+    }
+
+    Mask inside_disk(const Vector3f &outgoing, const Float &time) const {
+        return dr::squared_norm(outgoing + disk_axis(world_transform(time))) <= 2.f * m_one_minus_cos;
     }
 
     void set_scene(const Scene *scene) override {
@@ -179,6 +216,8 @@ public:
         Spectrum weight =
             wav_weight * dr::Pi<Float> * dr::square(m_bsphere.radius);
 
+        if (m_disk_mis)
+            weight *= m_disk_inv_area / m_disk_pdf;
         return { Ray3f(origin, d_global, time, wavelengths),
                  depolarizer<Spectrum>(weight) };
     }
@@ -198,8 +237,8 @@ public:
         ds.n      = d;
         ds.uv     = Point2f(0.f);
         ds.time   = it.time;
-        ds.pdf    = 1.f;
-        ds.delta  = true;
+        ds.pdf    = m_disk_mis ? m_disk_pdf : Float(1.f);
+        ds.delta  = !m_disk_mis;
         ds.emitter = this;
         ds.d      = -d;
         ds.dist   = dist;
@@ -207,25 +246,31 @@ public:
         SurfaceInteraction3f si = dr::zeros<SurfaceInteraction3f>();
         si.wavelengths          = it.wavelengths;
 
-        // No need to divide by the PDF here (always equal to 1.f)
         UnpolarizedSpectrum spec = m_irradiance->eval(si, active);
-
+        if (m_disk_mis)
+            spec *= m_disk_inv_area / ds.pdf;
         return { ds, depolarizer<Spectrum>(spec) };
     }
 
-    Spectrum eval_direction(const Interaction3f & it,
-                        const DirectionSample3f & /*ds*/,
-                        Mask active) const override {
+    Spectrum eval_direction(const Interaction3f &it,
+                            const DirectionSample3f &ds,
+                            Mask active) const override {
         SurfaceInteraction3f si = dr::zeros<SurfaceInteraction3f>();
         si.wavelengths = it.wavelengths;
-        return depolarizer<Spectrum>(m_irradiance->eval(si, active));
+        if (!m_disk_mis)
+            return depolarizer<Spectrum>(m_irradiance->eval(si, active));
+
+        active &= inside_disk(ds.d, ds.time);
+        Spectrum value = depolarizer<Spectrum>(m_irradiance->eval(si, active));
+        return dr::select(active, value * m_disk_inv_area, Spectrum(0.f));
     }
 
-
     Float pdf_direction(const Interaction3f & /*it*/,
-                        const DirectionSample3f & /*ds*/,
-                        Mask /*active*/) const override {
-        return 0.f;
+                        const DirectionSample3f &ds,
+                        Mask active) const override {
+        if (!m_disk_mis)
+            return 0.f;
+        return dr::select(active && inside_disk(ds.d, ds.time), m_disk_pdf, Float(0.f));
     }
 
     std::pair<Wavelength, Spectrum>
@@ -270,9 +315,12 @@ public:
 protected:
     ref<Field> m_irradiance;
     Float m_angle, m_cos_cutoff;
+    Float m_one_minus_cos = 0.f, m_disk_pdf = 0.f, m_disk_inv_area = 0.f;
+    bool m_disk_mis = false;
     ScalarBoundingSphere3f m_bsphere;
 
-    MI_TRAVERSE_CB(Base, m_irradiance, m_angle, m_cos_cutoff)
+    MI_TRAVERSE_CB(Base, m_irradiance, m_angle, m_cos_cutoff,
+                   m_one_minus_cos, m_disk_pdf, m_disk_inv_area)
 };
 
 MI_EXPORT_PLUGIN(DirectionalEmitter)

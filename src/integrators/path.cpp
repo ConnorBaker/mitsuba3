@@ -194,6 +194,7 @@ public:
         // Null tests fold to literals in scenes without null shapes
         bool has_null = scene->has_null_shapes();
         const auto &emitters = scene->emitters();
+        const Emitter *finite_disk = scene->finite_directional_disk();
 
         bool track_emitter_origin = has_null && std::any_of(
             emitters.begin(), emitters.end(), [](const Emitter *emitter) {
@@ -270,7 +271,7 @@ public:
 
         dr::tie(ls) = dr::while_loop(dr::make_tuple(ls),
             [](const LoopState& ls) { return ls.active; },
-            [this, scene, bsdf_ctx, has_null, track_emitter_origin, reg_alpha, &skin_owners](LoopState& ls) {
+            [this, scene, bsdf_ctx, has_null, track_emitter_origin, reg_alpha, &skin_owners, finite_disk](LoopState& ls) {
 
             // dr::while_loop implicitly masks all code in the loop using the
             // 'active' flag, so there is no need to pass it to every function
@@ -343,6 +344,38 @@ public:
                 ls.result += clamp_contribution(
                     ls.throughput * (emitted * mis_bsdf),
                     /* direct = */ ls.vertex.depth <= 1);
+            }
+
+            // A finite disk is an additional miss contributor. The authored
+            // World has its own emission and its own competing light PDF.
+            if (finite_disk) {
+                // Transparent crossings preserve camera visibility. A real
+                // specular reflection can preserve the acceleration mask but
+                // still ends the camera segment.
+                uint32_t visibility = (uint32_t) finite_disk->visibility();
+                Mask camera_segment = ls.vertex.depth == 0u;
+                Mask visible = dr::select(
+                    camera_segment,
+                    Mask((visibility & (uint32_t) ShapeVisibility::Primary) != 0u),
+                    Mask((visibility & (uint32_t) ShapeVisibility::Secondary) != 0u));
+                Mask miss = ls.active && !si.is_valid() && visible;
+                if (m_controls.film_transparent)
+                    miss &= ls.vertex.depth != 0u;
+                DirectionSample3f ds = dr::zeros<DirectionSample3f>();
+                ds.d = ls.ray.d;
+                ds.time = ls.ray.time;
+                ds.emitter = const_cast<Emitter *>(finite_disk);
+                Float light_pdf = scene->pdf_emitter_direction(
+                    ls.vertex.si, ds, miss && !ls.vertex.bsdf_delta);
+                Interaction3f disk_ref = ls.vertex.si;
+                if constexpr (is_spectral_v<Spectrum>)
+                    disk_ref.wavelengths = ls.ray.wavelengths;
+                Spectrum radiance = finite_disk->eval_direction(disk_ref, ds, miss);
+                Float mis = mis_weight(ls.vertex.bsdf_pdf, light_pdf);
+                Spectrum contribution = clamp_contribution(
+                    ls.throughput * (radiance * mis), /* direct = */ ls.vertex.depth <= 1);
+                dr::masked(ls.result, miss) += contribution;
+                ls.valid_ray |= miss && dr::any(unpolarized_spectrum(radiance) != 0.f);
             }
 
             if (dr::none_or<false>(si.is_valid())) {
