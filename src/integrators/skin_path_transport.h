@@ -32,6 +32,14 @@ public:
         m_shadow_geometry_offset = props.get<ScalarFloat>(key("skin_shadow_geometry_offset"), 0.f);
         if (!std::isfinite(m_shadow_geometry_offset) || m_shadow_geometry_offset < 0.f)
             Throw("Skin shadow geometry cutoff must be finite and nonnegative");
+        m_has_shadow_geometry_frame = props.has_property(key("skin_shadow_geometry_frame"));
+        if (m_has_shadow_geometry_frame) {
+            const auto frame = props.get<ScalarAffineTransform4f>(key("skin_shadow_geometry_frame"));
+            m_shadow_to_world = ScalarMatrix3f(frame.matrix);
+            if (!(dr::det(m_shadow_to_world) > 0.f))
+                Throw("Skin shadow geometry frame needs a nonsingular positive linear transform");
+            m_shadow_to_local = dr::inverse(m_shadow_to_world);
+        }
         m_scale = props.get<ScalarFloat>(key("scale"), 1.f);
         m_ior = props.get<ScalarFloat>(key("ior"), 1.4f);
         m_weight = props.get<ScalarFloat>(key("weight"), 1.f);
@@ -57,14 +65,16 @@ public:
         UInt32 shape_id, owner_index, entry_color, normal, options;
         Color color, radius;
         Float scale, ior, shadow_geometry_offset;
-        DRJIT_STRUCT(Parameters, shape_id, owner_index, entry_color, normal,
-                     options, color, radius, scale, ior, shadow_geometry_offset)
+        Matrix3f shadow_to_world, shadow_to_local;
+        DRJIT_STRUCT(Parameters, shape_id, owner_index, entry_color, normal, options, color, radius,
+                     scale, ior, shadow_geometry_offset, shadow_to_world, shadow_to_local)
     };
 
     static constexpr uint32_t CorrectBump = 1, MixedSpecular = 2;
 
     struct Owners {
-        bool any_color = false, any_normal = false, any_mixed = false, any_shadow_offset = false;
+        bool any_color = false, any_normal = false, any_mixed = false,
+             any_shadow_offset = false, any_shadow_frame = false;
         size_t size;
         std::vector<Parameters> table;
 
@@ -81,6 +91,7 @@ public:
                 any_normal |= bool(config.m_normal);
                 any_mixed |= config.m_mixed_specular;
                 any_shadow_offset |= config.m_shadow_geometry_offset > 0.f;
+                any_shadow_frame |= config.m_has_shadow_geometry_frame;
                 uint32_t options = (config.m_bump_correction ? CorrectBump : 0u) |
                                    (config.m_mixed_specular ? MixedSpecular : 0u);
                 // Use trace literals here. Uploading a host table from sample()
@@ -90,7 +101,8 @@ public:
                                   jit_registry_id(config.m_normal.get()), options,
                                   Color(config.m_color), Color(config.m_radius),
                                   Float(config.m_scale), Float(config.m_ior),
-                                  Float(config.m_shadow_geometry_offset) });
+                                  Float(config.m_shadow_geometry_offset),
+                                  Matrix3f(config.m_shadow_to_world), Matrix3f(config.m_shadow_to_local) });
             }
             std::sort(ids.begin(), ids.end());
             if (std::adjacent_find(ids.begin(), ids.end()) != ids.end())
@@ -119,6 +131,8 @@ public:
         Mask has_normal = false, correct_bump = false;
         Point2f barycentric = 0.f;
         Float shadow_geometry_offset = 0.f;
+        Matrix3f shadow_to_world = dr::identity<Matrix3f>(),
+                 shadow_to_local = dr::identity<Matrix3f>();
     };
 
     static Exit walk(const Scene *scene, Sampler *sampler, const Ray3f &ray,
@@ -279,16 +293,17 @@ public:
         }
 
         return { exit, exit_normal, state.throughput, escaped, has_normal, correct_bump,
-                 state.exit.prim_uv, config.shadow_geometry_offset };
+                 state.exit.prim_uv, config.shadow_geometry_offset,
+                 config.shadow_to_world, config.shadow_to_local };
     }
 
     /** Modify only the shadow connection at an eligible smooth geometric exit.
      *  The emitter sample, PDFs and BSDF remain evaluated at the real exit.
-     *  The exporter restricts this mode to smooth triangles with uniform scale,
-     *  where the local Cycles envelope commutes with the mesh's world transform.
+     *  The smooth triangle envelope commutes with a uniform world transform.
+     *  For other transforms, evaluate the envelope in the original mesh frame.
      */
     static void offset_shadow_reference(Interaction3f &ref, const Exit &exit,
-                                        const Vector3f &direction, Mask active) {
+                                        const Vector3f &direction, bool has_frame, Mask active) {
         Float cutoff = exit.shadow_geometry_offset;
         active &= exit.escaped && cutoff > 0.f;
         Float nl = dr::dot(exit.si.sh_frame.n, direction);
@@ -313,8 +328,18 @@ public:
                  n2 = mesh->vertex_normal(vertex[2], active);
 
         Float v = exit.barycentric.x(), w = exit.barycentric.y(), u = 1.f - v - w;
-        Vector3f normal = n0 * u + n1 * v + n2 * w;
         Vector3f edge01 = v1 - v0, edge02 = v2 - v0, edge12 = v2 - v1;
+        if (has_frame) {
+            edge01 = exit.shadow_to_local * edge01;
+            edge02 = exit.shadow_to_local * edge02;
+            edge12 = exit.shadow_to_local * edge12;
+            Matrix3f normal_to_local = dr::transpose(exit.shadow_to_world);
+            n0 = dr::normalize(normal_to_local * n0);
+            n1 = dr::normalize(normal_to_local * n1);
+            n2 = dr::normalize(normal_to_local * n2);
+            ng = normal_to_local * ng;
+        }
+        Vector3f normal = n0 * u + n1 * v + n2 * w;
         Float a = dr::dot(n2 - n0, -edge02),
               b = dr::dot(n2 - n1, -edge12),
               c = dr::dot(n1 - n0, edge01);
@@ -333,7 +358,10 @@ public:
               h1 = bound(-edge01, edge12, -from1, n1),
               h2 = bound(-edge02, -edge12, -from2, n2);
         height = sign * dr::maximum(dr::minimum(h0, dr::minimum(h1, h2)), .5f * sign * height);
-        dr::masked(ref.p, active) += normal * (amount * height);
+        Vector3f displacement = normal * (amount * height);
+        if (has_frame)
+            displacement = exit.shadow_to_world * displacement;
+        dr::masked(ref.p, active) += displacement;
         // Grazing rays below the geometric hemisphere may hit the original triangle.
         dr::masked(ref.p_err, active && ngl <= 0.f) = 0.f;
     }
@@ -365,6 +393,9 @@ private:
     ref<Field> m_entry_color, m_normal;
     bool m_bump_correction, m_mixed_specular;
     ScalarFloat m_scale, m_ior, m_weight, m_pick, m_shadow_geometry_offset;
+    bool m_has_shadow_geometry_frame;
+    ScalarMatrix3f m_shadow_to_world = dr::identity<ScalarMatrix3f>(),
+                   m_shadow_to_local = dr::identity<ScalarMatrix3f>();
 
     static Vec3 closure_normal(const SurfaceInteraction3f &si, FieldPtr normal,
                                Mask mapped_active, Mask correction_active, bool any_normal) {

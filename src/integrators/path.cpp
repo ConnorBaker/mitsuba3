@@ -497,7 +497,8 @@ public:
                     Interaction3f shadow_ref = si;
                     if constexpr (owner_local_skin) {
                         if (skin_owners.any_shadow_offset)
-                            SkinTransport::offset_shadow_reference(shadow_ref, skin_exit, ds.d, active_em);
+                            SkinTransport::offset_shadow_reference(
+                                shadow_ref, skin_exit, ds.d, skin_owners.any_shadow_frame, active_em);
                     }
                     Spectrum tr = scene->emitter_transmittance(
                         shadow_ref, ds, active_em, limited ? m_controls.transparent : -1);
