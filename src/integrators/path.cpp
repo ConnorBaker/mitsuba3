@@ -494,8 +494,13 @@ public:
                     dr::select(ds.delta, 1.f, mis_weight(ds.pdf, competing_pdf));
 
                 if constexpr (defer_visibility) {
+                    Interaction3f shadow_ref = si;
+                    if constexpr (owner_local_skin) {
+                        if (skin_owners.any_shadow_offset)
+                            SkinTransport::offset_shadow_reference(shadow_ref, skin_exit, ds.d, active_em);
+                    }
                     Spectrum tr = scene->emitter_transmittance(
-                        si, ds, active_em, limited ? m_controls.transparent : -1);
+                        shadow_ref, ds, active_em, limited ? m_controls.transparent : -1);
                     active_em &= dr::any(unpolarized_spectrum(tr) != 0.f);
                     em_weight *= tr;
                 }

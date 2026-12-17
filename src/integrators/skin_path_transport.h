@@ -2,6 +2,7 @@
 
 #include <mitsuba/render/emitter.h>
 #include <mitsuba/render/field.h>
+#include <mitsuba/render/mesh.h>
 #include <mitsuba/render/scene.h>
 #include "skin_rgb.h"
 
@@ -12,7 +13,7 @@ NAMESPACE_BEGIN(mitsuba)
  */
 template <typename Float, typename Spectrum> class SkinPathTransport {
 public:
-    MI_IMPORT_TYPES(Scene, Sampler, Shape, ShapePtr, Field, FieldPtr)
+    MI_IMPORT_TYPES(Scene, Sampler, Shape, ShapePtr, Field, FieldPtr, MeshPtr)
 
     using Color = skin_rgb::RGB<Float>;
     using Vec3 = skin_rgb::Vec3<Float>;
@@ -28,6 +29,9 @@ public:
         m_bump_correction = props.get<bool>(key("bump_map_correction"), true);
         m_radius = props.get<ScalarVector3f>(key("radius"), ScalarVector3f(1.f, .2f, .1f));
         m_layer = props.get<ScalarVector3f>(key("layer_weight"), ScalarVector3f(1.f));
+        m_shadow_geometry_offset = props.get<ScalarFloat>(key("skin_shadow_geometry_offset"), 0.f);
+        if (!std::isfinite(m_shadow_geometry_offset) || m_shadow_geometry_offset < 0.f)
+            Throw("Skin shadow geometry cutoff must be finite and nonnegative");
         m_scale = props.get<ScalarFloat>(key("scale"), 1.f);
         m_ior = props.get<ScalarFloat>(key("ior"), 1.4f);
         m_weight = props.get<ScalarFloat>(key("weight"), 1.f);
@@ -52,15 +56,15 @@ public:
     struct Parameters {
         UInt32 shape_id, owner_index, entry_color, normal, options;
         Color color, radius;
-        Float scale, ior;
+        Float scale, ior, shadow_geometry_offset;
         DRJIT_STRUCT(Parameters, shape_id, owner_index, entry_color, normal,
-                     options, color, radius, scale, ior)
+                     options, color, radius, scale, ior, shadow_geometry_offset)
     };
 
     static constexpr uint32_t CorrectBump = 1, MixedSpecular = 2;
 
     struct Owners {
-        bool any_color = false, any_normal = false, any_mixed = false;
+        bool any_color = false, any_normal = false, any_mixed = false, any_shadow_offset = false;
         size_t size;
         std::vector<Parameters> table;
 
@@ -76,6 +80,7 @@ public:
                 any_color |= bool(config.m_entry_color);
                 any_normal |= bool(config.m_normal);
                 any_mixed |= config.m_mixed_specular;
+                any_shadow_offset |= config.m_shadow_geometry_offset > 0.f;
                 uint32_t options = (config.m_bump_correction ? CorrectBump : 0u) |
                                    (config.m_mixed_specular ? MixedSpecular : 0u);
                 // Use trace literals here. Uploading a host table from sample()
@@ -84,7 +89,8 @@ public:
                                   jit_registry_id(config.m_entry_color.get()),
                                   jit_registry_id(config.m_normal.get()), options,
                                   Color(config.m_color), Color(config.m_radius),
-                                  Float(config.m_scale), Float(config.m_ior) });
+                                  Float(config.m_scale), Float(config.m_ior),
+                                  Float(config.m_shadow_geometry_offset) });
             }
             std::sort(ids.begin(), ids.end());
             if (std::adjacent_find(ids.begin(), ids.end()) != ids.end())
@@ -111,6 +117,8 @@ public:
         Color throughput;
         Mask escaped;
         Mask has_normal = false, correct_bump = false;
+        Point2f barycentric = 0.f;
+        Float shadow_geometry_offset = 0.f;
     };
 
     static Exit walk(const Scene *scene, Sampler *sampler, const Ray3f &ray,
@@ -270,7 +278,64 @@ public:
             }
         }
 
-        return { exit, exit_normal, state.throughput, escaped, has_normal, correct_bump };
+        return { exit, exit_normal, state.throughput, escaped, has_normal, correct_bump,
+                 state.exit.prim_uv, config.shadow_geometry_offset };
+    }
+
+    /** Modify only the shadow connection at an eligible smooth geometric exit.
+     *  The emitter sample, PDFs and BSDF remain evaluated at the real exit.
+     *  The exporter restricts this mode to smooth triangles with uniform scale,
+     *  where the local Cycles envelope commutes with the mesh's world transform.
+     */
+    static void offset_shadow_reference(Interaction3f &ref, const Exit &exit,
+                                        const Vector3f &direction, Mask active) {
+        Float cutoff = exit.shadow_geometry_offset;
+        active &= exit.escaped && cutoff > 0.f;
+        Float nl = dr::dot(exit.si.sh_frame.n, direction);
+        Vector3f ng = dr::select(nl < 0.f, -exit.si.n, exit.si.n);
+        nl = dr::abs(nl);
+        Float ngl = dr::dot(ng, direction);
+        Float inv_cutoff = dr::rcp(dr::select(active, cutoff, Float(1.f)));
+        Float amount = dr::clip(dr::select(nl < cutoff, 2.f - (ngl + nl) * inv_cutoff,
+                                         1.f - ngl * inv_cutoff), 0.f, 1.f);
+        active &= amount > 0.f;
+        if (dr::none_or<false>(active))
+            return;
+
+        MeshPtr mesh = dr::reinterpret_array<MeshPtr>(exit.si.shape);
+        active &= mesh->has_normals(active) && !mesh->has_face_normals(active);
+        const auto vertex = mesh->face_indices(exit.si.prim_index, active);
+        Point3f v0 = mesh->vertex_position(vertex[0], active),
+                v1 = mesh->vertex_position(vertex[1], active),
+                v2 = mesh->vertex_position(vertex[2], active);
+        Vector3f n0 = mesh->vertex_normal(vertex[0], active),
+                 n1 = mesh->vertex_normal(vertex[1], active),
+                 n2 = mesh->vertex_normal(vertex[2], active);
+
+        Float v = exit.barycentric.x(), w = exit.barycentric.y(), u = 1.f - v - w;
+        Vector3f normal = n0 * u + n1 * v + n2 * w;
+        Vector3f edge01 = v1 - v0, edge02 = v2 - v0, edge12 = v2 - v1;
+        Float a = dr::dot(n2 - n0, -edge02),
+              b = dr::dot(n2 - n1, -edge12),
+              c = dr::dot(n1 - n0, -edge01);
+        Float height = a * u * (u - 1.f) + (a + b + c) * u * v + b * v * (v - 1.f);
+        Float sign = dr::select(dr::dot(normal, ng) > 0.f, Float(1.f), Float(-1.f));
+        auto bound = [sign](const Vector3f &e1, const Vector3f &e2,
+                            const Vector3f &point_to_corner, const Vector3f &n) {
+            return dr::maximum(0.f, sign * dr::dot(point_to_corner, n) +
+                dr::maximum(0.f, dr::maximum(sign * dr::dot(e1, n), sign * dr::dot(e2, n))));
+        };
+        // Relative coordinates avoid subtracting a world-space position after interpolation.
+        Vector3f from0 = edge01 * v + edge02 * w,
+                 from1 = from0 - edge01,
+                 from2 = from0 - edge02;
+        Float h0 = bound(edge01, edge02, -from0, n0),
+              h1 = bound(-edge01, edge12, -from1, n1),
+              h2 = bound(-edge02, -edge12, -from2, n2);
+        height = sign * dr::maximum(dr::minimum(h0, dr::minimum(h1, h2)), .5f * sign * height);
+        dr::masked(ref.p, active) += normal * (amount * height);
+        // Grazing rays below the geometric hemisphere may hit the original triangle.
+        dr::masked(ref.p_err, active && ngl <= 0.f) = 0.f;
     }
 
     static auto eval(const Exit &exit, const Vector3f &direction) {
@@ -299,7 +364,7 @@ private:
     ScalarVector3f m_color, m_radius, m_layer;
     ref<Field> m_entry_color, m_normal;
     bool m_bump_correction, m_mixed_specular;
-    ScalarFloat m_scale, m_ior, m_weight, m_pick;
+    ScalarFloat m_scale, m_ior, m_weight, m_pick, m_shadow_geometry_offset;
 
     static Vec3 closure_normal(const SurfaceInteraction3f &si, FieldPtr normal,
                                Mask mapped_active, Mask correction_active, bool any_normal) {
