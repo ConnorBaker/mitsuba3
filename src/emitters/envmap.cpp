@@ -312,17 +312,16 @@ public:
         Point2f offset = warp::square_to_uniform_disk_concentric(sample2);
 
         // 2. Sample directional component
-        auto [uv, pdf] = m_warp.sample(sample3, nullptr, active);
+        Point2f uv = m_warp.sample(sample3, nullptr, active).first;
         uv.x() += half_texel();
-
-        active &= pdf > 0.f;
-
-        Float inv_sin_theta;
-        Vector3f d = uv_to_direction(uv, inv_sin_theta);
-        pdf *= inv_sin_theta * dr::InvTwoPi<Float> * dr::InvPi<Float>;
+        uv.y() = open_latitude(uv.y());
+        Vector3f d = uv_to_direction(uv);
+        AffineTransform4f to_world = world_transform(time);
 
         // Unlike `sample_direction()`, ray goes from the envmap toward the scene
-        Vector3f d_global = world_transform(time) * -d;
+        Vector3f d_global = to_world * -d;
+        Float pdf = eval_pdf(to_world.inverse() * -d_global);
+        active &= pdf > 0.f;
 
         // Compute ray origin
         Vector3f perpendicular_offset =
@@ -352,22 +351,22 @@ public:
         MI_MASKED_FUNCTION(ProfilerPhase::EndpointSampleDirection, active);
 
         auto choice = m_portals.choose(it.p, sample);
-        auto [uv, pdf] = m_warp.sample(choice.sample, nullptr, active);
+        Point2f uv = m_warp.sample(choice.sample, nullptr, active).first;
         uv.x() += half_texel();
-
-        Float inv_sin_theta;
-        Vector3f d = uv_to_direction(uv, inv_sin_theta);
-        pdf *= inv_sin_theta * (1.f / (2.f * dr::square(dr::Pi<Float>)));
+        uv.y() = open_latitude(uv.y());
 
         AffineTransform4f to_world = world_transform(it.time);
-        d = to_world * d;
+        Vector3f d = to_world * uv_to_direction(uv);
 
+        if (!m_portals.empty())
+            dr::masked(d, choice.use_portal) = m_portals.sample(it.p, choice);
+
+        // The reported density must describe the direction that survives the
+        // spherical mapping and world transform, as in pdf_direction().
+        Vector3f d_local = to_world.inverse() * d;
+        Float pdf = eval_pdf(d_local);
         if (!m_portals.empty()) {
-            Vector3f d_portal = m_portals.sample(it.p, choice),
-                     d_local  = to_world.inverse() * d_portal;
-            dr::masked(d, choice.use_portal)   = d_portal;
-            dr::masked(uv, choice.use_portal)  = direction_to_uv(d_local);
-            dr::masked(pdf, choice.use_portal) = eval_pdf(d_local);
+            dr::masked(uv, choice.use_portal) = direction_to_uv(d_local);
             pdf = m_portals.pdf(it.p, d, pdf);
         }
 
@@ -455,18 +454,25 @@ protected:
     /// The warp grid has ``W + 1`` columns, so this is ``0.5 / W``.
     ScalarFloat half_texel() const { return .5f / m_res.x(); }
 
-    /// Convert a latitude-longitude UV coordinate into a local-frame direction,
-    /// also returning the spherical-coordinate Jacobian term 1 / sin(theta).
-    Vector3f uv_to_direction(const Point2f &uv, Float &inv_sin_theta) const {
+    // Inverting a sampled CDF in float can round its UV to an exact pole.
+    // Move those endpoint samples into the open domain before constructing
+    // the direction so the reciprocal map can see their longitude.
+    static Float open_latitude(Float y) {
+        constexpr ScalarFloat inward = 4.f * dr::Epsilon<ScalarFloat>;
+        return dr::select(y <= 0.f, Float(inward),
+                          dr::select(y >= 1.f, Float(1.f - inward), y));
+    }
+
+    /// Convert a latitude-longitude UV coordinate into a local-frame direction.
+    Vector3f uv_to_direction(const Point2f &uv) const {
         Float theta = uv.y() * dr::Pi<Float>,
               phi   = uv.x() * dr::TwoPi<Float>;
         auto [sin_theta, cos_theta] = dr::sincos(theta);
         auto [sin_phi,   cos_phi]   = dr::sincos(phi);
-        inv_sin_theta = dr::rcp(dr::maximum(sin_theta, dr::Epsilon<Float>));
         return Vector3f(sin_phi * sin_theta, cos_theta, -cos_phi * sin_theta);
     }
 
-    /// Inverse of `uv_to_direction()` (latitude-longitude texture coordinates)
+    /// Inverse of `uv_to_direction()` for the radiance lookup.
     Point2f direction_to_uv(const Vector3f &d) const {
         return Point2f(dr::atan2(d.x(), -d.z()) * dr::InvTwoPi<Float>,
                        dr::safe_acos(d.y()) * dr::InvPi<Float>);
@@ -474,12 +480,13 @@ protected:
 
     /// Solid angle pdf of the importance map for a local-frame direction
     Float eval_pdf(const Vector3f &d) const {
-        Point2f uv = direction_to_uv(d);
-        uv.x() -= half_texel();
-        uv -= dr::floor(uv);
+        Float sin_theta_squared = dr::square(d.x()) + dr::square(d.z());
+        Float longitude = dr::atan2(d.x(), -d.z()) * dr::InvTwoPi<Float> - half_texel();
+        Float latitude = dr::atan2(dr::safe_sqrt(sin_theta_squared), d.y()) * dr::InvPi<Float>;
+        Point2f uv(longitude - dr::floor(longitude), latitude);
 
         Float inv_sin_theta = dr::safe_rsqrt(dr::maximum(
-            dr::square(d.x()) + dr::square(d.z()), dr::square(dr::Epsilon<Float>)));
+            sin_theta_squared, dr::square(dr::Epsilon<Float>)));
 
         return m_warp.eval(uv) * inv_sin_theta * (1.f / (2.f * dr::square(dr::Pi<Float>)));
     }
