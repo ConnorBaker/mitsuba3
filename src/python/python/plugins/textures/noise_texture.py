@@ -118,6 +118,8 @@ def _tri_mix(v, x, y, z):
             z * (y1 * (v[4] * x1 + v[5] * x) + y * (v[6] * x1 + v[7] * x)))
 
 
+# Keep the common 3-D lattice evaluation in one GPU callable.
+@dr.func
 def perlin_3d(x, y, z):
     fx, X = _floorfrac(x)
     fy, Y = _floorfrac(y)
