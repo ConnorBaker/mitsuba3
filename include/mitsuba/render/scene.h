@@ -626,6 +626,9 @@ public:
     /// Return the environment emitter (if any)
     const Emitter *environment() const { return m_environment.get(); }
 
+    /// Optional directional disk evaluated separately on escaped path rays.
+    const Emitter *finite_directional_disk() const { return m_finite_directional_disk.get(); }
+
     /// Return the list of shapes
     std::vector<ref<Shape>> &shapes() { return m_shapes; }
     /// Return the list of shapes
@@ -871,6 +874,7 @@ protected:
     std::vector<ref<Object>> m_children;
     ref<Integrator> m_integrator;
     ref<Emitter> m_environment;
+    ref<Emitter> m_finite_directional_disk;
 
     /// Uniform emitter selection probability. Zero when the scene has no
     /// emitter that sample_emitter() could pick.
@@ -943,7 +947,7 @@ protected:
                            m_shapes_dr, m_shape_id_keys, m_shape_id_indices,
                            m_shapegroups, m_portals,
                            m_portal_data, m_sensors, m_sensors_dr,
-                           m_children, m_integrator, m_environment,
+                           m_children, m_integrator, m_environment, m_finite_directional_disk,
                            m_emitter_pmf, m_emitter_distr, m_silhouette_shapes,
                            m_silhouette_shapes_dr, m_silhouette_distr,
                            m_instance_transforms, m_instance_kf_data,

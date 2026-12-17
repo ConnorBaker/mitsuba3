@@ -98,6 +98,10 @@ MI_VARIANT Scene<Float, Spectrum>::Scene(const Properties &props)
                 if (m_environment)
                     Throw("Only one environment emitter can be specified per scene.");
                 m_environment = emitter;
+            } else if (has_flag(emitter->flags(), EmitterFlags::FiniteDisk)) {
+                if (m_finite_directional_disk)
+                    Throw("Only one finite directional disk may be specified per scene.");
+                m_finite_directional_disk = emitter;
             }
         } else if (sensor) {
             m_sensors.push_back(sensor);
@@ -132,6 +136,7 @@ MI_VARIANT Scene<Float, Spectrum>::Scene(const Properties &props)
     // which is why this check does not live in the Emitter constructor.
     for (Emitter *emitter : m_emitters) {
         if (!emitter->shape() && !emitter->is_environment() &&
+            !has_flag(emitter->flags(), EmitterFlags::FiniteDisk) &&
             emitter->m_visibility != ShapeVisibility::All)
             Throw("Emitter \"%s\": the 'visibility' property only applies to "
                   "emitters that rays can intersect (area and environment "
@@ -328,6 +333,7 @@ MI_VARIANT Scene<Float, Spectrum>::~Scene() {
     m_children.clear();
     m_integrator = nullptr;
     m_environment = nullptr;
+    m_finite_directional_disk = nullptr;
 }
 
 // -----------------------------------------------------------------------
@@ -1202,6 +1208,8 @@ MI_VARIANT void Scene<Float, Spectrum>::validate_emitter_support(
     if ((m_has_shadowless_emitters || m_has_nee_only_emitters) &&
         (!integrator || !integrator->supports_shadowless_emitters()))
         Throw("Emitters with 'cast_shadow=false' or 'nee_only=true' require the native path or direct integrator.");
+    if (m_finite_directional_disk && (!integrator || integrator->class_name() != "PathIntegrator"))
+        Throw("Finite directional disk MIS requires the native CUDA path integrator.");
     if (m_has_nee_bounce_limits && (!integrator || !integrator->supports_nee_bounce_limits()))
         Throw("Emitters with next-event bounce limits require the native path or direct integrator.");
 }

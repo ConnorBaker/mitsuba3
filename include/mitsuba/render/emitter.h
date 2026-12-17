@@ -60,6 +60,9 @@ enum class EmitterFlags : uint32_t {
     /// Endpoint evaluation uses the distance since the previous real scatter.
     DistanceFalloff      = 0x00200,
 
+    /// An analytic finite directional disk evaluated on escaped path rays.
+    FiniteDisk           = 0x01000,
+
     /// Next-event sampling has an inclusive scattering-bounce limit.
     NeeBounceLimit       = 0x00800,
 
@@ -82,7 +85,8 @@ public:
     /// Is this an environment map light emitter?
     bool is_environment() const {
         return has_flag(m_flags, EmitterFlags::Infinite) &&
-               !has_flag(m_flags, EmitterFlags::Delta);
+               !has_flag(m_flags, EmitterFlags::Delta) &&
+               !has_flag(m_flags, EmitterFlags::FiniteDisk);
     }
 
     /// Is this a light portal? (see ``Scene::portals()``)
