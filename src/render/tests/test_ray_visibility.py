@@ -243,6 +243,9 @@ def test09_camera_exclusion_keeps_a_nearby_optix_hit(variant_cuda_ad_rgb):
 
     for limit in (target + gap, 3.):
         expected = find(control, limit)
+        # Distinct OptiX scenes have separate shader binding tables.
+        # Evaluate the reference before querying the filtered scene.
+        dr.eval(expected)
         filtered = find(scene, limit)
         assert bool(dr.all(expected.t == target))
         assert bool(dr.all(filtered.t == expected.t))

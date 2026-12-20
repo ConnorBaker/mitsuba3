@@ -882,11 +882,29 @@ Scene<Float, Spectrum>::ray_intersect_preliminary_surface_path(
     return ray_intersect_preliminary(ray, coherent, ray_mask, active, reorder);
 }
 
+// The two spare OptiX bits represent a complete secondary shadow request.
+// Keep the visibility walk for partial, dynamic and mixed event masks.
+template <typename UInt32>
+static bool use_optix_shadow_mask(bool shadow_only, const UInt32 &ray_mask) {
+    if constexpr (dr::is_cuda_v<UInt32>) {
+        constexpr uint32_t secondary_shadow = +RayMask::Secondary | +RayMask::Shadow;
+        return shadow_only && ray_mask.state() == VarState::Literal &&
+               dr::width(ray_mask) == 1 && ray_mask[0] == secondary_shadow;
+    }
+    return false;
+}
+
 MI_VARIANT typename Scene<Float, Spectrum>::Mask
 Scene<Float, Spectrum>::ray_test(const Ray3f &ray, Mask coherent,
                                  UInt32 ray_mask, Mask active) const {
     MI_MASKED_FUNCTION(ProfilerPhase::RayTest, active);
     DRJIT_MARK_USED(coherent);
+
+    // Boolean occlusion (e.g. Blender AO) includes shadow-visible null
+    // surfaces. Only the transmittance query below walks through them.
+    if (use_optix_shadow_mask(has_shadow_only_visibility(), ray_mask))
+        return m_accel.ray_test(this, ray, coherent, active, UInt32(OptixShadowMask),
+                                /* skip_null = */ false).occluded;
 
     if (m_ray_visibility_exclusions != 0)
         return ray_intersect_preliminary(ray, coherent, ray_mask, active).is_valid();
@@ -947,15 +965,7 @@ MI_VARIANT Spectrum Scene<Float, Spectrum>::ray_test_tr_limited(
     Mask active, int max_null) const {
     MI_MASKED_FUNCTION(ProfilerPhase::RayTest, active);
 
-    // Only a literal secondary shadow request uses the two OptiX
-    // bits. Keep the visibility loop for dynamic or mixed requests.
-    bool optix_shadow = false;
-    if constexpr (dr::is_cuda_v<Float>) {
-        constexpr uint32_t secondary_shadow = +RayMask::Secondary | +RayMask::Shadow;
-        optix_shadow = has_shadow_only_visibility() &&
-                       ray_mask.state() == VarState::Literal &&
-                       dr::width(ray_mask) == 1 && ray_mask[0] == secondary_shadow;
-    }
+    bool optix_shadow = use_optix_shadow_mask(has_shadow_only_visibility(), ray_mask);
     if (m_ray_visibility_exclusions != 0 && !optix_shadow) {
         // Keep the event tags on BOTH queries. Otherwise a hidden opaque
         // blocker or a hidden null pane still attenuates direct lighting.
