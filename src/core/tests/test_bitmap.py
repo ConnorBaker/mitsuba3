@@ -469,6 +469,33 @@ def test_write_async(variant_scalar_rgb, tmpdir, np_rng):
     assert np.allclose(np.array(b2), ref)
 
 
+def test_async_exr_on_single_worker(tmp_path):
+    """A nested OpenEXR request must finish without help from the caller."""
+    import time
+
+    # Two participants are the calling thread and one background worker.
+    # Waiting on the outer task lets the caller process queued work and
+    # masks a deadlock if the worker is waiting for its own OpenEXR task.
+    original = dr.thread_count()
+    reference = np.arange(192, dtype=np.float32).reshape(1, 64, 3)
+    bitmap = mi.Bitmap(reference)
+    path = tmp_path / "async.exr"
+    try:
+        dr.set_thread_count(2)
+        bitmap.write_async(str(path))
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            if path.exists() and path.stat().st_size > 0:
+                break
+            time.sleep(0.01)
+        else:
+            pytest.fail("A worker stalled writing one EXR scanline")
+    finally:
+        mi.Thread.wait_for_tasks()
+        dr.set_thread_count(original)
+    np.testing.assert_array_equal(mi.Bitmap(str(path)), reference)
+
+
 @pytest.mark.parametrize('length', [0, 5, 17])
 def test_read_short_corrupt_file(variant_scalar_rgb, tmpdir, length):
     tmp_file = os.path.join(str(tmpdir), 'corrupt.bin')

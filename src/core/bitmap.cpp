@@ -976,12 +976,22 @@ public:
     }
 
     void addTask(IlmThread::Task* task) override {
-        Task *t = dr::do_async([task]() {
+        auto run = [task]() {
             task->execute();
             IlmThread::TaskGroup *group = task->group();
             delete task;
             group->finishOneTask();
-        });
+        };
+
+        // OpenEXR waits for the task group outside nanothread. A worker
+        // blocked there still counts as available to the pool, which can
+        // leave a nested scanline job queued while every other worker sleeps.
+        if (pool_thread_id() != 0) {
+            run();
+            return;
+        }
+
+        Task *t = dr::do_async(run);
         // Without worker threads, the task must run on the calling thread
         if (pool_size() == 1)
             task_wait_and_release(t);
