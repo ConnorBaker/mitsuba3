@@ -120,7 +120,7 @@ def _tri_mix(v, x, y, z):
 
 # Keep the common 3-D lattice evaluation in one GPU callable.
 @dr.func
-def perlin_3d(x, y, z):
+def perlin_3d(x, y, z, active=True):
     fx, X = _floorfrac(x)
     fy, Y = _floorfrac(y)
     fz, Z = _floorfrac(z)
@@ -153,14 +153,14 @@ def _precision_correct(c):
                                                       1.0, 0.0)
 
 
-def snoise(p, dims):
+def snoise(p, dims, active=True):
     if dims == 1:
         return NOISE_SCALE[0] * perlin_1d(_precision_correct(p[0]))
     q = [_precision_correct(c) for c in p]
     if dims == 2:
         return NOISE_SCALE[1] * perlin_2d(q[0], q[1])
     if dims == 3:
-        return NOISE_SCALE[2] * perlin_3d(q[0], q[1], q[2])
+        return NOISE_SCALE[2] * perlin_3d(q[0], q[1], q[2], active)
     return NOISE_SCALE[3] * perlin_4d(q[0], q[1], q[2], q[3])
 
 
@@ -185,18 +185,31 @@ def _shift(p, offs):
 
 
 def fractal_fbm(p, dims, detail, roughness, lacunarity, normalize, n_oct):
-    fscale, amp = mi.Float(1.0), mi.Float(1.0)
-    maxamp, total = mi.Float(0.0), mi.Float(0.0)
     fdetail = dr.floor(detail)
-    for i in range(n_oct):
-        act = mi.Float(i) <= fdetail
-        t = snoise(_scaled(p, fscale), dims)
-        total += dr.select(act, t * amp, 0.0)
-        maxamp += dr.select(act, amp, 0.0)
-        amp = dr.select(act, amp * roughness, amp)
-        fscale = dr.select(act, fscale * lacunarity, fscale)
+    fscale, amp = mi.Float(1.), mi.Float(1.)
+    maxamp, total = mi.Float(0.), mi.Float(0.)
+    if dims == 3 and not dr.grad_enabled(p, detail, roughness, lacunarity):
+        def octave(i, scale, weight, mass, value):
+            t = snoise(_scaled(p, scale), dims)
+            return i + 1, scale * lacunarity, weight * roughness, mass + weight, value + t * weight
+
+        _, fscale, amp, maxamp, total = dr.while_loop(
+            state=(mi.UInt32(0), fscale, amp, maxamp, total),
+            cond=lambda i, *_: mi.Float(i) <= fdetail,
+            body=octave, max_iterations=int(MAX_DETAIL) + 1, mode="symbolic",
+            label="FBM octaves")
+    else:
+        # Backpropagating through the symbolic loop nested inside a texture
+        # dispatch can scatter to symbolic state. Keep the AD path unrolled.
+        for i in range(int(MAX_DETAIL) + 1 if dims == 3 else n_oct):
+            act = mi.Float(i) <= fdetail
+            t = snoise(_scaled(p, fscale), dims)
+            total += dr.select(act, t * amp, 0.0)
+            maxamp += dr.select(act, amp, 0.0)
+            amp = dr.select(act, amp * roughness, amp)
+            fscale = dr.select(act, fscale * lacunarity, fscale)
     rmd = detail - fdetail
-    t = snoise(_scaled(p, fscale), dims)
+    t = snoise(_scaled(p, fscale), dims, rmd != 0.0)
     total2 = total + t * amp
     if normalize:
         a = 0.5 * total / maxamp + 0.5
@@ -278,6 +291,37 @@ def fractal_ridged_multi(p, dims, detail, roughness, lacunarity, offset, gain, n
     return value
 
 
+def _noise_values(p, detail, roughness, lacunarity, offset, gain, distortion,
+                  d, n, kind, normalize, want_color, active):
+    def select(p):
+        if kind == 'FBM':
+            return fractal_fbm(p, d, detail, roughness, lacunarity, normalize, n)
+        if kind == 'MULTIFRACTAL':
+            return fractal_multi(p, d, detail, roughness, lacunarity, n)
+        if kind == 'HETERO_TERRAIN':
+            return fractal_hetero_terrain(p, d, detail, roughness, lacunarity, offset, n)
+        if kind == 'HYBRID_MULTIFRACTAL':
+            return fractal_hybrid_multi(p, d, detail, roughness, lacunarity, offset, gain, n)
+        return fractal_ridged_multi(p, d, detail, roughness, lacunarity, offset, gain, n)
+
+    # The 3-D Perlin callable skips inactive lanes and returns zero there.
+    # Keep the final select for the other dimensions and for live socket edits.
+    distort = distortion != 0.0
+    dist_p = [c + snoise(_shift(p, random_offset(k, d)), d, distort) * distortion
+              for k, c in enumerate(p)]
+    p = [dr.select(distort, a, b) for a, b in zip(dist_p, p)]
+
+    value = select(p)
+    if not want_color:
+        return value, None
+    g = select(_shift(p, random_offset(d, d)))
+    b = select(_shift(p, random_offset(d + 1, d)))
+    return value, mi.Color3f(value, g, b)
+
+
+_noise_call = dr.func(_noise_values)
+
+
 class NoiseTexture(TextureBase):
     """Blender's Noise Texture node."""
 
@@ -344,18 +388,6 @@ class NoiseTexture(TextureBase):
             return p
         return p + [self.w.eval_1(si, active) * scale]
 
-    def _select(self, p, detail, roughness, lacunarity, offset, gain):
-        d, n = self.dimensions, self.n_octaves
-        if self.noise_type == 'FBM':
-            return fractal_fbm(p, d, detail, roughness, lacunarity, self.normalize, n)
-        if self.noise_type == 'MULTIFRACTAL':
-            return fractal_multi(p, d, detail, roughness, lacunarity, n)
-        if self.noise_type == 'HETERO_TERRAIN':
-            return fractal_hetero_terrain(p, d, detail, roughness, lacunarity, offset, n)
-        if self.noise_type == 'HYBRID_MULTIFRACTAL':
-            return fractal_hybrid_multi(p, d, detail, roughness, lacunarity, offset, gain, n)
-        return fractal_ridged_multi(p, d, detail, roughness, lacunarity, offset, gain, n)
-
     def _evaluate(self, si, active, want_color):
         p = self._coords(si, active)
         d = self.dimensions
@@ -365,23 +397,10 @@ class NoiseTexture(TextureBase):
         offset = self.offset.eval_1(si, active)
         gain = self.gain.eval_1(si, active)
         distortion = self.distortion.eval_1(si, active)
-
-        # Cycles guards this with `if (distortion != 0.0f)`, i.e. the whole displacement is
-        # skipped -- not multiplied by zero. Multiplying by zero happens to agree here
-        # because each component is `snoise(...) * distortion`, so the mask is a cost
-        # question rather than a correctness one.
-        dist_p = [c + snoise(_shift(p, random_offset(k, d)), d) * distortion
-                  for k, c in enumerate(p)]
-        p = [dr.select(distortion != 0.0, a, b) for a, b in zip(dist_p, p)]
-
-        value = self._select(p, detail, roughness, lacunarity, offset, gain)
-        if not want_color:
-            return value, None
-        g = self._select(_shift(p, random_offset(d, d)),
-                         detail, roughness, lacunarity, offset, gain)
-        b = self._select(_shift(p, random_offset(d + 1, d)),
-                         detail, roughness, lacunarity, offset, gain)
-        return value, mi.Color3f(value, g, b)
+        differentiable = dr.grad_enabled(p, detail, roughness, lacunarity, offset, gain, distortion)
+        evaluate = _noise_call if d == 3 and self.noise_type == 'FBM' and not differentiable else _noise_values
+        return evaluate(p, detail, roughness, lacunarity, offset, gain, distortion,
+                        d, self.n_octaves, self.noise_type, self.normalize, want_color, active)
 
     def eval_color3(self, si, active=True):
         return self.eval_3(si, active)
