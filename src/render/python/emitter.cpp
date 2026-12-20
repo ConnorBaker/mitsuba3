@@ -17,6 +17,7 @@ MI_PY_EXPORT(EmitterExtras) {
         .value("NoBsdfSampling", EmitterFlags::NoBsdfSampling, "Continuous next-event emitter only.")
         .def_value(EmitterFlags, DistanceFalloff)
         .def_value(EmitterFlags, NeeBounceLimit)
+        .value("CyclesSpotInterior", EmitterFlags::CyclesSpotInterior, "Finite spotlight with inward interior emission.")
         .value("FiniteDisk", EmitterFlags::FiniteDisk, "Finite directional disk with reciprocal MIS.")
         .def_value(EmitterFlags, Delta);
 }

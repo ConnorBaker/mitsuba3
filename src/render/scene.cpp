@@ -145,6 +145,14 @@ MI_VARIANT Scene<Float, Spectrum>::Scene(const Properties &props)
 
     for (const Emitter *emitter : m_emitters) {
         m_has_nee_bounce_limits |= has_flag(emitter->flags(), EmitterFlags::NeeBounceLimit);
+        if (has_flag(emitter->flags(), EmitterFlags::CyclesSpotInterior)) {
+            const Shape *shape = emitter->shape();
+            if (!shape || shape->shape_type() != +ShapeType::Sphere ||
+                !shape->bsdf() || shape->bsdf()->class_name() != "Null" ||
+                shape->is_sensor() || shape->is_medium_transition())
+                Throw("Emitter '%s': Cycles spotlight interior requires a null sphere.", emitter->id());
+            m_has_cycles_spot_interior = true;
+        }
         if (has_flag(emitter->flags(), EmitterFlags::NoShadow)) {
             if (!emitter->shape() || !has_flag(emitter->flags(), EmitterFlags::Surface))
                 Throw("Emitter \"%s\": 'cast_shadow=false' requires a surface emitter.",
@@ -1220,6 +1228,8 @@ MI_VARIANT void Scene<Float, Spectrum>::validate_emitter_support(
         Throw("Emitters with 'cast_shadow=false' or 'nee_only=true' require the native path or direct integrator.");
     if (m_finite_directional_disk && (!integrator || integrator->class_name() != "PathIntegrator"))
         Throw("Finite directional disk MIS requires the native CUDA path integrator.");
+    if (m_has_cycles_spot_interior && (!integrator || integrator->class_name() != "PathIntegrator"))
+        Throw("Cycles spotlight interior requires the native surface path integrator.");
     if (m_has_nee_bounce_limits && (!integrator || !integrator->supports_nee_bounce_limits()))
         Throw("Emitters with next-event bounce limits require the native path or direct integrator.");
 }

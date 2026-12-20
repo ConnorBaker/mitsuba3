@@ -857,6 +857,7 @@ protected:
     bool m_has_shadowless_emitters = false;
     bool m_has_nee_only_emitters = false;
     bool m_has_nee_bounce_limits = false;
+    bool m_has_cycles_spot_interior = false;
 
     std::vector<ref<Shape>> m_shapes;
     DynamicBuffer<ShapePtr> m_shapes_dr;

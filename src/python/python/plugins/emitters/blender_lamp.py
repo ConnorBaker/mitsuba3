@@ -48,9 +48,10 @@ class BlenderLamp(mi.Emitter):
         (`SpotLight::copy_to_kernel`, intern/cycles/scene/light.cpp), and `smoothstepf`
         the CLAMPED cubic (intern/cycles/util/math_base.h).
 
-        One documented divergence, unchanged from the texture mechanism: Cycles skips the
-        attenuation for a shading point INSIDE the sphere (`d_sq > r_sq` guards it). A
-        camera or surface inside the bulb of a spot lamp is the only case that differs.
+        The optional cycles_spot_interior mode extends emission to
+        connections starting inside a sphere and aimed toward its center.
+        It uses the same support for next-event sampling and BSDF hits.
+        The exterior cone and the default one-sided law are unchanged.
 
     mode = 'AREA_SPREAD'
         `area_light_spread_attenuation` (intern/cycles/kernel/light/area.h):
@@ -66,8 +67,8 @@ class BlenderLamp(mi.Emitter):
     Sampling: both modes use the attached shape's own solid-angle sampling
     (`Shape::sample_direction` / `pdf_direction`), so `sample_direction`,
     `eval_direction`, `pdf_direction` and `eval` see the SAME attenuation by
-    construction -- MIS-consistency is structural, not patched in. The emitter is
-    one-sided, exactly as the `area`-emitter composition it replaces was.
+    construction. By default the emitter is one-sided, like the `area`
+    emitter composition it replaces.
     '''
 
     def __init__(self, props):
@@ -79,6 +80,11 @@ class BlenderLamp(mi.Emitter):
             raise ValueError(f"blender_lamp: unknown mode {self.mode}; expected one of "
                              f"{', '.join(MODES)}.")
         self.m_radiance = props.get_emissive_texture('radiance', 1.0)
+        self._cycles_spot_interior = props.get('cycles_spot_interior', False)
+        if self._cycles_spot_interior and mi.variant() != 'cuda_ad_rgb':
+            raise ValueError('blender_lamp: spotlight interiors require cuda_ad_rgb')
+        if self._cycles_spot_interior and self.mode != 'SPOT':
+            raise ValueError('blender_lamp: only finite spotlights support interior emission')
 
         if self.mode == 'SPOT':
             self.to_object = mi.Transform4f(_rows(props.get('to_object', None)))
@@ -89,6 +95,9 @@ class BlenderLamp(mi.Emitter):
             self.normalize_spread = float(props.get('normalize_spread'))
 
         self.m_flags = int(mi.EmitterFlags.Surface)
+        if self._cycles_spot_interior:
+            self.m_flags |= int(mi.EmitterFlags.DistanceFalloff)
+            self.m_flags |= int(mi.EmitterFlags.CyclesSpotInterior)
         if self.m_radiance.is_spatially_varying():
             self.m_flags |= int(mi.EmitterFlags.SpatiallyVarying)
 
@@ -111,11 +120,29 @@ class BlenderLamp(mi.Emitter):
         tan_a = s / dr.maximum(c, 1e-30)
         return dr.maximum((self.tan_half_spread - tan_a) * self.normalize_spread, 0.0)
 
+    def _interior(self, origin, direction):
+        # The spherical spot accepts BSDF hits only along rays directed
+        # toward its center. Match that support on both sampling paths.
+        if not self._cycles_spot_interior:
+            return mi.Mask(False)
+        bounds = self.get_shape().bbox()
+        radius = 0.5 * (bounds.max.x - bounds.min.x)
+        offset = origin - bounds.center()
+        return (dr.squared_norm(offset) < dr.square(radius)) & (dr.dot(direction, offset) < 0.0)
+
     # ------------------------------------------------------------------ radiance paths
 
     def eval(self, si, active=True):
-        visible = mi.Frame3f.cos_theta(si.wi) > 0.0
-        atten = self._attenuation(si.to_world(si.wi), mi.Frame3f.cos_theta(si.wi))
+        cosine = mi.Frame3f.cos_theta(si.wi)
+        direction = si.to_world(si.wi)
+        interior = mi.Mask(False)
+        if self._cycles_spot_interior:
+            # The native path carries the distance from the last real scatter
+            # through null crossings.
+            origin = dr.fma(direction, si.t, si.p)
+            interior = self._interior(origin, -direction)
+        visible = (cosine > 0.0) | interior
+        atten = dr.select(interior, 1.0, self._attenuation(direction, cosine))
         spec = self.m_radiance.eval(si, active) * atten
         return dr.select(mi.Mask(active) & visible, spec, 0.0)
 
@@ -125,16 +152,17 @@ class BlenderLamp(mi.Emitter):
         # `Shape::sample_direction` converts to solid angle through `abs_dot`, so the
         # density is side-agnostic; the front-side test lives here.
         dp = dr.dot(ds.d, ds.n)
-        active = mi.Mask(active) & (dp < 0.0) & (ds.pdf != 0.0)
+        interior = self._interior(it.p, ds.d)
+        active = mi.Mask(active) & ((dp < 0.0) | interior) & (ds.pdf != 0.0)
 
         si = mi.SurfaceInteraction3f(ds, it.wavelengths)
         # `ds.d` points from the receiver TO the emitter; the emitted direction is its
         # negation. Supplied to the radiance texture too, so an ordinary texture reads
         # `si.uv` as always and a direction-aware one is not lied to.
         si.wi = si.to_local(-ds.d)
-        # Reject back-facing proposals in both MIS strategies, like area.cpp.
         # Avoid a division by zero for inactive or degenerate samples.
-        radiance = self.m_radiance.eval(si, active) * self._attenuation(-ds.d, -dp)
+        attenuation = dr.select(interior, 1.0, self._attenuation(-ds.d, -dp))
+        radiance = self.m_radiance.eval(si, active) * attenuation
         spec = radiance / dr.select(active, ds.pdf, 1.0)
 
         ds.pdf = dr.select(active, ds.pdf, 0.0)
@@ -143,15 +171,18 @@ class BlenderLamp(mi.Emitter):
 
     def pdf_direction(self, it, ds, active=True):
         dp = dr.dot(ds.d, ds.n)
-        active = mi.Mask(active) & (dp < 0.0)
+        interior = self._interior(it.p, ds.d)
+        active = mi.Mask(active) & ((dp < 0.0) | interior)
         return dr.select(active, self.get_shape().pdf_direction(it, ds, active), 0.0)
 
     def eval_direction(self, it, ds, active=True):
         dp = dr.dot(ds.d, ds.n)
-        active = mi.Mask(active) & (dp < 0.0)
+        interior = self._interior(it.p, ds.d)
+        active = mi.Mask(active) & ((dp < 0.0) | interior)
         si = mi.SurfaceInteraction3f(ds, it.wavelengths)
         si.wi = si.to_local(-ds.d)
-        spec = self.m_radiance.eval(si, active) * self._attenuation(-ds.d, -dp)
+        attenuation = dr.select(interior, 1.0, self._attenuation(-ds.d, -dp))
+        spec = self.m_radiance.eval(si, active) * attenuation
         return dr.select(active, spec, 0.0)
 
     # ------------------------------------------------------------------ endpoint rest

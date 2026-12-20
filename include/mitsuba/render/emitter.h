@@ -66,6 +66,9 @@ enum class EmitterFlags : uint32_t {
     /// Next-event sampling has an inclusive scattering-bounce limit.
     NeeBounceLimit       = 0x00800,
 
+    /// One-sided interior hit support on a finite Blender spotlight.
+    CyclesSpotInterior   = 0x02000,
+
     // =============================================================
     //                  Compound lobe attributes
     // =============================================================
