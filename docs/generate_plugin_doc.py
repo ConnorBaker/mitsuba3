@@ -96,7 +96,8 @@ SAMPLER_ORDERING = [
     'stratified',
     'multijitter',
     'orthogonal',
-    'ldsampler'
+    'ldsampler',
+    'indexed_sobol'
 ]
 
 INTEGRATOR_ORDERING = [
