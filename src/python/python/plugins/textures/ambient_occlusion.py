@@ -151,6 +151,9 @@ class AmbientOcclusion(TextureBase):
         py = mi.Float(si.p.y)
         pz = mi.Float(si.p.z)
         unoccluded = mi.Float(0.0)
+        # Cycles queries shadow-visible geometry for AO, including transparent
+        # surfaces. Analytic lamps participate in BSDF hits but cast no shadow.
+        shadow = int(mi.RayMask.Secondary) | int(mi.RayMask.Shadow)
         for k in range(self.samples):
             kf = mi.Float(float(k) + 1.0)
             u1 = hash_float4_to_float(px, py, pz, kf)
@@ -163,7 +166,7 @@ class AmbientOcclusion(TextureBase):
                             dr.sqrt(dr.maximum(1.0 - u1, 0.0)))
             ray = si.spawn_ray(frame.to_world(d))
             ray.maxt = max_dist
-            hit = scene.ray_test(ray, live)
+            hit = scene.ray_test(ray, False, ray_mask=shadow, active=live)
             unoccluded += dr.select(live & ~hit, 1.0, 0.0)
 
         frac = unoccluded * (1.0 / self.samples)
