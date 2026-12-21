@@ -92,6 +92,7 @@ public:
         if constexpr (is_spectral_v<Spectrum>)
             require_field_spectral_evaluable(m_reflectance.get(), "reflectance");
         m_flags = BSDFFlags::DiffuseReflection | BSDFFlags::FrontSide;
+        this->m_has_zero_weight_pdf = true;
         m_components.push_back(m_flags);
     }
 
@@ -115,7 +116,7 @@ public:
             return { bs, 0.f };
 
         bs.wo = warp::square_to_cosine_hemisphere(sample2);
-        bs.pdf = warp::square_to_cosine_hemisphere_pdf(bs.wo);
+        bs.pdf = dr::select(active, warp::square_to_cosine_hemisphere_pdf(bs.wo), 0.f);
         bs.eta = 1.f;
         bs.sampled_type = +BSDFFlags::DiffuseReflection;
         bs.sampled_component = 0;

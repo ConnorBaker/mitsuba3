@@ -97,6 +97,8 @@ public:
                 m_components.push_back(m_nested_bsdf[i]->flags(j));
 
         m_flags = m_nested_bsdf[0]->flags() | m_nested_bsdf[1]->flags();
+        this->m_has_zero_weight_pdf = m_nested_bsdf[0]->has_zero_weight_pdf() &&
+                                      m_nested_bsdf[1]->has_zero_weight_pdf();
     }
 
     void traverse(TraversalCallback *cb) override {
