@@ -585,7 +585,8 @@ public:
             // make a directly visible surface an indirect scattering vertex.
             if (m_controls.filter_glossy != 0.f || m_regularize_enabled)
                 dr::masked(ls.min_ray_pdf, scattered && active_next) =
-                    dr::minimum(ls.min_ray_pdf, bsdf_sample.pdf);
+                    dr::minimum(ls.min_ray_pdf,
+                        m_controls.history_pdf(bsdf_sample.pdf, bsdf_sample.is_delta()));
 
             ls.valid_ray |= scattered && si.is_valid();
             UInt32 event = dr::select(

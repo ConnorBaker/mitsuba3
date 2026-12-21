@@ -478,7 +478,8 @@ public:
                 dr::masked(depth, non_null_bsdf) += 1;
                 if (m_controls.filter_glossy != 0.f)
                     dr::masked(ls.min_ray_pdf, non_null_bsdf) =
-                        dr::minimum(ls.min_ray_pdf, bs.pdf);
+                        dr::minimum(ls.min_ray_pdf,
+                            m_controls.history_pdf(bs.pdf, bs.is_delta()));
 
                 UInt32 event = dr::select(has_flag(bs.sampled_type, BSDFFlags::Diffuse),
                                           UInt32(+RayMask::Diffuse), UInt32(+RayMask::Glossy));
