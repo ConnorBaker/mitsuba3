@@ -459,8 +459,9 @@ public:
      *
      *     - ``value`` is the BSDF value divided by the probability
      *       (multiplied by the cosine foreshortening factor when a non-delta
-     *       component is sampled). A zero spectrum indicates that sampling
-     *       failed.
+     *       component is sampled). Treat a zero spectrum as a failed sample
+     *       unless \ref has_zero_weight_pdf is true and the PDF is positive.
+     *       In that case a sibling lobe can still contribute.
      */
     virtual std::pair<BSDFSample3f, Spectrum>
     sample(const BSDFContext &ctx,
@@ -680,6 +681,13 @@ public:
     // BSDF property accessors (components, flags, etc)
     // -----------------------------------------------------------------------
 
+    /**
+     * Does sample() preserve a valid proposal at zero spectral weight?
+     * Implementations opting in must return a zero PDF for rejected samples,
+     * even on individual active lanes of a vectorized call.
+     */
+    bool has_zero_weight_pdf() const { return m_has_zero_weight_pdf; }
+
     /// Flags for all components combined.
     uint32_t flags(Mask /*active*/ = true) const { return m_flags; }
 
@@ -726,6 +734,9 @@ protected:
 protected:
     /// Combined flags for all components of this BSDF.
     uint32_t m_flags;
+
+    /// Host-side capability. Leave disabled for unverified or custom BSDFs.
+    bool m_has_zero_weight_pdf = false;
 
     /// Flags for each component of this BSDF.
     std::vector<uint32_t> m_components;

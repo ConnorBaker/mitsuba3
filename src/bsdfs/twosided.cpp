@@ -86,6 +86,9 @@ public:
         if (!m_brdf[1])
             m_brdf[1] = m_brdf[0];
 
+        this->m_has_zero_weight_pdf = m_brdf[0]->has_zero_weight_pdf() &&
+                                      m_brdf[1]->has_zero_weight_pdf();
+
         // Add all nested components, overwriting any front / back side flag.
         for (size_t i = 0; i < m_brdf[0]->component_count(); ++i) {
             auto c = (m_brdf[0]->flags(i) & ~BSDFFlags::BackSide);

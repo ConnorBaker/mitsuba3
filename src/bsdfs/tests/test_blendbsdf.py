@@ -272,3 +272,28 @@ def test08_chi2_roughconductor_roughdielectric(variants_vec_backends_once_rgb):
     )
 
     assert chi2.run()
+
+
+@pytest.mark.parametrize("visible", [True, False])
+def test09_conductor_rejection(variants_vec_backends_once_rgb, visible):
+    """A rejected reflection must not acquire a transmitting sibling's weight."""
+    ctx = mi.BSDFContext()
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.wi = mi.Vector3f(0., 0., 1.)
+    mat = mi.load_dict({
+        "type": "blendbsdf", "weight": .5,
+        "a": {"type": "roughconductor", "distribution": "ggx",
+              "material": "Al", "alpha": .8, "sample_visible": visible},
+        "b": {"type": "translucent", "color": 1.},
+    })
+    # Pair both proposals at each point. Transmission integrates to 1/2
+    # irrespective of the rejected fraction of the conductor proposal.
+    k = dr.arange(mi.UInt32, 512)
+    uv = mi.Point2f((mi.Float(k % 256) + .5) / 256, .5)
+    bs, w = mat.sample(ctx, si, dr.select(k < 256, .25, .75), uv)
+    assert dr.any(bs.pdf == 0.)
+    assert dr.count((bs.pdf > 0.) & (bs.wo.z < 0.)) == 256
+    value, pdf = mat.eval_pdf(ctx, si, bs.wo, bs.pdf > 0.)
+    dr.assert_allclose(bs.pdf, pdf)
+    dr.assert_allclose(w * bs.pdf, value)
+    dr.assert_allclose(dr.mean(dr.select(bs.wo.z < 0., w[0], 0.)), .5)

@@ -213,6 +213,7 @@ public:
         if (m_alpha_u != m_alpha_v)
             m_flags = m_flags | BSDFFlags::Anisotropic;
 
+        this->m_has_zero_weight_pdf = true;
         m_components.clear();
         m_components.push_back(m_flags);
 
@@ -305,8 +306,13 @@ public:
             weight = distr.G(si.wi, bs.wo, m) * dr::dot(si.wi, m) /
                      (cos_theta_i * Frame3f::cos_theta(m));
 
-        // Jacobian of the half-direction mapping
-        bs.pdf /= 4.f * dr::dot(bs.wo, m);
+        // A below-horizon reflection rejects the proposal, even if the
+        // sampled normal had nonzero density. Otherwise a mixture may
+        // weight a transmitting sibling at a direction excluded by pdf().
+        Float jacobian = 4.f * dr::dot(bs.wo, m);
+        active &= jacobian > 0.f;
+        bs.pdf = dr::select(active, bs.pdf, 0.f) /
+                 dr::select(active, jacobian, 1.f);
 
         // Evaluate the Fresnel factor
         dr::Complex<UnpolarizedSpectrum> eta_c(m_eta->eval(si, active),

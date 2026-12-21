@@ -50,7 +50,12 @@ public:
         auto [perturbed_si, frame_p_local] = perturb(si, active);
         auto [bs, weight] = m_nested_bsdf->sample(ctx, perturbed_si, sample1,
                                                   sample2, active);
-        active &= dr::any(unpolarized_spectrum(weight) != 0.f);
+        // A black diffuse proposal can sample a direction where another
+        // lobe contributes. Keep its PDF without reviving failed samples.
+        if (this->m_has_zero_weight_pdf)
+            active &= bs.pdf > 0.f;
+        else
+            active &= dr::any(unpolarized_spectrum(weight) != 0.f);
 
         // Transform the sampled direction back and check its orientation
         Vector3f wo = frame_p_local.to_world(bs.wo);
@@ -143,6 +148,7 @@ protected:
         m_use_shadowing_function = props.get<bool>("use_shadowing_function", true);
 
         m_flags = m_nested_bsdf->flags() | extra_flags;
+        this->m_has_zero_weight_pdf = m_nested_bsdf->has_zero_weight_pdf();
         m_components.clear();
         for (size_t i = 0; i < m_nested_bsdf->component_count(); ++i)
             m_components.push_back(m_nested_bsdf->flags(i) | extra_flags);

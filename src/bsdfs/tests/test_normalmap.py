@@ -346,3 +346,67 @@ def test09_generic_field_outputs_work_as_normalmaps(variant_scalar_rgb):
 
         assert dr.allclose(bsdf.eval(ctx, si, wo),
                            nested.eval(ctx, si, wo), atol=1e-6)
+
+
+def _flat_perturbation(kind, nested):
+    if kind == "normalmap":
+        field = {"normalmap": {"type": "srgb", "color": [.5, .5, 1.]}}
+    else:
+        field = {"texture": {"type": "bitmap", "raw": True,
+                             "bitmap": mi.Bitmap(np.full((4, 4), .5, np.float32))}}
+    return mi.load_dict({"type": kind, "nested_bsdf": nested,
+                         "use_shadowing_function": False, **field})
+
+
+def _smooth_hit():
+    si = dr.zeros(mi.SurfaceInteraction3f)
+    si.n = mi.Normal3f(0., 0., 1.)
+    si.sh_frame = mi.Frame3f(si.n)
+    si.dp_du = mi.Vector3f(1., 0., 0.)
+    si.dp_dv = mi.Vector3f(0., 1., 0.)
+    si.wi = mi.Vector3f(0., 0., 1.)
+    return si
+
+
+@pytest.mark.parametrize("kind", ["normalmap", "bumpmap"])
+def test10_black_diffuse_in_mixture(variants_vec_backends_once_rgb, kind):
+    """A valid black proposal must still sample the white sibling."""
+    def child(value):
+        return _flat_perturbation(kind, {
+            "type": "twosided",
+            "bsdf": {"type": "diffuse", "reflectance": value}
+        })
+
+    mat = mi.load_dict({"type": "blendbsdf", "weight": .5,
+                        "a": child(0.), "b": child(1.)})
+    ctx = mi.BSDFContext()
+    si = _smooth_hit()
+    for side in (-1., 1.):
+        si.wi.z = side
+        sample, weight = mat.sample(ctx, si, mi.Float([.25, .75]), mi.Point2f(.35, .61))
+        assert dr.all(sample.pdf > 0.)
+        value, pdf = mat.eval_pdf(ctx, si, sample.wo)
+        dr.assert_allclose(sample.pdf, pdf)
+        dr.assert_allclose(weight, mi.Spectrum(.5))
+        dr.assert_allclose(weight * pdf, value)
+
+
+@pytest.mark.parametrize("kind", ["normalmap", "bumpmap"])
+def test11_preserve_rejections(variants_vec_backends_once_rgb, kind):
+    """A rejected direction is distinct from a zero-valued valid proposal."""
+    mat = _flat_perturbation(kind, {"type": "diffuse", "reflectance": 0.})
+    si = _smooth_hit()
+    si.wi = mi.Vector3f([0., 0., 1., 0.], 0., [1., -1., 0., 1.])
+    mask = mi.Bool([True, True, True, False])
+    bs, w = mat.sample(mi.BSDFContext(), si, .5, mi.Point2f(.5), mask)
+    assert dr.all((bs.pdf > 0.) == mi.Bool([True, False, False, False]))
+    dr.assert_allclose(w, mi.Spectrum(0.))
+
+    # Some rejected rough conductor directions carry a provisional
+    # microfacet density. They must stay rejected after perturbation.
+    rough = _flat_perturbation(kind, {"type": "roughconductor", "distribution": "ggx",
+                                     "alpha": .8, "material": "Al"})
+    u = (dr.arange(mi.Float, 128) + .5) / 128
+    bs, w = rough.sample(mi.BSDFContext(), _smooth_hit(), .5, mi.Point2f(u, .5))
+    assert dr.any(bs.wo.z < 0.) and dr.any(bs.pdf > 0.)
+    assert dr.all((bs.wo.z > 0.) | (bs.pdf == 0.))
