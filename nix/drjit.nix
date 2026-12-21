@@ -79,6 +79,7 @@ buildPythonPackage (finalAttrs: {
     ./drjit-import-error.patch
     ./drjit-filtered-texture-grad.patch
     ./drjit-optix-sbt-coherence-hint.patch
+    ./drjit-cuda-texture-mask.patch
   ];
 
   build-system = [
