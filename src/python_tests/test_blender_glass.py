@@ -119,3 +119,65 @@ def test_unpolarized_spectral_tint(variant_cuda_ad_spectral, node, distribution,
         ev, pdf = bsdf.eval_pdf(ctx, si, sample.wo)
         dr.assert_allclose(ev, value * sample.pdf, rtol=5.e-5)
         dr.assert_allclose(pdf, sample.pdf, rtol=5.e-5)
+
+
+@pytest.mark.parametrize('side', [1., -1.])
+def test_smooth_glass_horizon(variant_cuda_ad_rgb, side):
+    # Normal incidence on the geometric surface, but 53 degrees off the
+    # smooth normal. Cycles raises the reflected direction to Ng.wo = .01.
+    si, ctx = _hit(side), mi.BSDFContext()
+    si.n = mi.Normal3f(.8, 0., .6)
+    si.wi = side * mi.Vector3f(si.n)
+    shader = _glass(ior=1.25, bump_map_correction=True)
+    mu = math.sqrt(.505)
+    n = mu * mi.Vector3f(si.n) + math.sqrt(.495) * mi.Vector3f(-.6, 0., .8)
+    eta = 1.25 if side > 0. else .8
+    f, cos_t, _, inv_eta = mi.fresnel(mi.Float(mu), mi.Float(eta))
+    for sample, event, expected, prob in [
+        (.001, 1., mi.reflect(side * si.wi, n), f),
+        (.99, eta, mi.refract(side * si.wi, n, cos_t, inv_eta), 1. - f)
+    ]:
+        bs, weight = shader.sample(ctx, si, sample, [.45, .6])
+        dr.assert_allclose(bs.wo, side * expected, atol=2.e-6)
+        dr.assert_allclose(bs.eta, event)
+        dr.assert_allclose(bs.pdf, prob)
+        dr.assert_allclose(weight, [.1, .5, .8])
+    for props in [{}, {'bump_map_correction': False}]:
+        original = _glass(ior=1.25, **props)
+        bs, weight = original.sample(ctx, si, .001, [.45, .6])
+        dr.assert_allclose(bs.pdf, 0.)
+        dr.assert_allclose(weight, 0.)
+
+
+@pytest.mark.parametrize('distribution', ['ggx', 'beckmann', 'multi_ggx'])
+def test_rough_glass_both_sides(variant_cuda_ad_rgb, distribution):
+    si, ctx = _hit(1.), mi.BSDFContext()
+    si.n = mi.Normal3f(.8, 0., .6)
+    side = mi.Float([1., -1.])
+    si.wi = side * mi.Vector3f(si.n)
+    shader = _glass(ior=1.25, distribution=distribution, roughness=.28,
+                    bump_map_correction=True)
+    bs, weight = shader.sample(ctx, si, .99, [.52, .49])
+    assert dr.all((bs.pdf > 0.) & (side * bs.wo.z < 0.))
+    dr.assert_allclose(bs.eta, mi.Float([1.25, .8]))
+    value, pdf = shader.eval_pdf(ctx, si, bs.wo)
+    dr.assert_allclose(shader.pdf(ctx, si, bs.wo), pdf)
+    dr.assert_allclose(pdf, bs.pdf, rtol=3.e-4)
+    dr.assert_allclose(value, weight * bs.pdf, rtol=3.e-4)
+
+
+def test_glass_geometric_facing(variant_cuda_ad_rgb):
+    # The two smooth backfaces face the opposite way at the mesh.
+    si, ctx = _hit(1.), mi.BSDFContext()
+    si.n = mi.Normal3f(.8, 0., .6)
+    side = mi.Float([1., -1.])
+    si.wi = side * mi.Vector3f(math.sqrt(.96), 0., -.2)
+    off = _glass(bump_map_correction=False)
+    bs, weight = off.sample(ctx, si, .99, [.3, .7])
+    dr.assert_allclose(bs.pdf, 0.)
+    dr.assert_allclose(weight, 0.)
+    corrected = _glass(ior=1.05, bump_map_correction=True)
+    bs, weight = corrected.sample(ctx, si, .99, [.3, .7])
+    assert dr.all(bs.pdf > 0.)
+    dr.assert_allclose(bs.eta, mi.Float([1.05, 1. / 1.05]))
+    dr.assert_allclose(weight, [.1, .5, .8])
