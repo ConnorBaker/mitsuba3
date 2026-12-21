@@ -36,11 +36,10 @@ class BlenderReflection(mi.BSDF):
 
         self.has_anisotropy = is_active(props, 'anisotropy')
         # Older scenes omit the property and use the smooth incident side.
-        self.geometric_incident = ('bump_map_correction' in props and
-                                   not glass and not self.has_anisotropy)
+        self.geometric_incident = ('bump_map_correction' in props and not self.has_anisotropy)
         self.bump_map_correction = bool(props.get('bump_map_correction', False))
-        if self.bump_map_correction and (glass or self.has_anisotropy):
-            raise ValueError('This reflection normal correction requires an isotropic non-transmitting lobe.')
+        if self.bump_map_correction and self.has_anisotropy:
+            raise ValueError('This reflection normal correction requires an isotropic lobe.')
         self.inputs = {}
         defaults = {'roughness': .5, 'anisotropy': 0., 'rotation': 0.}
         if glass:
@@ -136,6 +135,33 @@ class BlenderReflection(mi.BSDF):
         corrected = cycles_layers.valid_reflection_normal(normal, ng, side * si.wi)
         return side, eligible, tangent_frame(corrected, mi.Vector3f(1., 0., 0.))
 
+    def _sample_frame(self, si, s, c, active):
+        if self.bump_map_correction:
+            side, _, frame = self._reflection_frame(si)
+            return frame.to_local(side * si.wi), side, frame, active
+        wi, active = self._uncorrected_wi(si, s, c, active)
+        return wi, si.wi.z, None, active
+
+    def _sample_direction(self, si, s, c, side, frame, wo):
+        if self.bump_map_correction:
+            return side * frame.to_world(wo)
+        return dr.mulsign(self._rotate(wo, -s, c), si.wi.z)
+
+    def _eval_frame(self, si, wo, s, c, active):
+        if self.bump_map_correction:
+            side, _, frame = self._reflection_frame(si)
+            wo = side * mi.Vector3f(wo)
+            original_cos = wo.z
+            wi, wo = frame.to_local(side * si.wi), frame.to_local(wo)
+            # Cycles bump_shadowing_term's eval-side hemisphere test.
+            # Its separate soft term does not apply to glossy closures.
+            active = active & (original_cos * frame.n.z * wo.z >= 0.)
+        else:
+            side = si.wi.z
+            wi, active = self._uncorrected_wi(si, s, c, active)
+            wo = self._rotate(dr.mulsign(mi.Vector3f(wo), si.wi.z), s, c)
+        return wi, wo, side, active
+
     def _color(self, si, mu, wi_cos, roughness2, active):
         def read(name):
             field = self.inputs[name]
@@ -185,11 +211,7 @@ class BlenderReflection(mi.BSDF):
 
     def sample(self, ctx, si, sample1, sample2, active=True):
         dist, delta, s, c, rough2, table_alpha2 = self._axes(si, active)
-        if self.bump_map_correction:
-            side, use_geometric_side, frame = self._reflection_frame(si)
-            wi = frame.to_local(side * si.wi)
-        else:
-            wi, active = self._uncorrected_wi(si, s, c, active)
+        wi, side, frame, active = self._sample_frame(si, s, c, active)
         m, _ = dist.sample(wi, sample2)
         m = dr.select(delta, mi.Vector3f(0, 0, 1), m)
         wo = mi.reflect(wi, m)
@@ -197,13 +219,8 @@ class BlenderReflection(mi.BSDF):
         enabled = dr.select(delta, mi.Bool(ctx.is_enabled(+mi.BSDFFlags.DeltaReflection)),
                             mi.Bool(ctx.is_enabled(+mi.BSDFFlags.GlossyReflection)))
         bs = mi.BSDFSample3f()
-        incident_side = si.wi.z
-        if self.bump_map_correction:
-            bs.wo = side * frame.to_world(wo)
-            incident_side = dr.select(use_geometric_side, side, incident_side)
-        else:
-            bs.wo = dr.mulsign(self._rotate(wo, -s, c), si.wi.z)
-        geometric = dr.dot(si.n, si.to_world(bs.wo)) * incident_side
+        bs.wo = self._sample_direction(si, s, c, side, frame, wo)
+        geometric = dr.dot(si.n, si.to_world(bs.wo)) * side
         live = enabled & active & (wi.z > 0) & (delta | (pdf > 0))
         live &= (dr.squared_norm(si.n) == 0.) | (geometric > 0.)
         bs.pdf = dr.select(live, dr.select(delta, 1., pdf), 0.)
@@ -217,17 +234,7 @@ class BlenderReflection(mi.BSDF):
 
     def _eval(self, ctx, si, wo, active):
         dist, delta, s, c, _, table_alpha2 = self._axes(si, active)
-        if self.bump_map_correction:
-            side, _, frame = self._reflection_frame(si)
-            wo = side * mi.Vector3f(wo)
-            original_cos = wo.z
-            wi, wo = frame.to_local(side * si.wi), frame.to_local(wo)
-            # Cycles bump_shadowing_term's eval-side hemisphere test.
-            # Its separate soft term does not apply to glossy closures.
-            active = active & (original_cos * frame.n.z * wo.z >= 0.)
-        else:
-            wi, active = self._uncorrected_wi(si, s, c, active)
-            wo = self._rotate(dr.mulsign(mi.Vector3f(wo), si.wi.z), s, c)
+        wi, wo, _, active = self._eval_frame(si, wo, s, c, active)
         h = wi + wo
         m = h * dr.rsqrt(dr.maximum(dr.squared_norm(h), 1e-30))
         pdf, factor = self._density(dist, wi, wo, m)
