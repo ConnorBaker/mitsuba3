@@ -1,0 +1,103 @@
+--- a/ext/drjit-core/src/cuda_tex.cpp
++++ b/ext/drjit-core/src/cuda_tex.cpp
+@@ -451,7 +451,8 @@
+ }
+
+ Variable jitc_cuda_tex_check(VarType out_type, size_t ndim, const uint32_t *pos,
+-                             size_t n_extra = 0, const uint32_t *extra = nullptr) {
++                             uint32_t active, size_t n_extra = 0,
++                             const uint32_t *extra = nullptr) {
+     // Validate input types, determine size of the operation
+     uint32_t size = 0;
+     bool dirty = false, symbolic = false;
+@@ -460,20 +461,23 @@
+     if (ndim < 1 || ndim > 3)
+         jitc_raise("jit_cuda_tex_check(): invalid texture dimension!");
+
+-    // The coordinates, followed by any further float32 operands (LOD/gradients)
+-    uint32_t idx[9];
++    // The active mask can be wider than every floating-point operand.
++    // Include it in broadcasting, size checks, and symbolic/dirty tracking.
++    uint32_t idx[10]; // up to 3 coordinates + 6 gradients + mask
+     size_t n = 0;
+     for (size_t i = 0; i < ndim; ++i)
+         idx[n++] = pos[i];
+     for (size_t i = 0; i < n_extra; ++i)
+         idx[n++] = extra[i];
++    idx[n++] = active;
+
+     for (size_t i = 0; i < n; ++i) {
+         const Variable *v = jitc_var(idx[i]);
+-        if ((VarType) v->type != VarType::Float32)
++        VarType expected = i + 1 == n ? VarType::Bool : VarType::Float32;
++        if ((VarType) v->type != expected)
+             jitc_raise("jit_cuda_tex_check(): type mismatch for arg. %zu (got "
+                        "%s, expected %s)", i, type_name[v->type],
+-                       type_name[(int) VarType::Float32]);
++                       type_name[(int) expected]);
+         size = std::max(size, v->size);
+         dirty |= v->is_dirty();
+         symbolic |= (bool) v->symbolic;
+@@ -511,7 +515,7 @@
+                    "sampling it.");
+     size_t ndim = tex.ndim;
+     VarType out_type = VarType::Float32;
+-    Variable v = jitc_cuda_tex_check(out_type, ndim, pos);
++    Variable v = jitc_cuda_tex_check(out_type, ndim, pos, active);
+
+     for (size_t ti = 0; ti < tex.n_textures; ++ti) {
+         // Perform a fetch per texture ..
+@@ -564,7 +568,7 @@
+
+     size_t ndim = tex.ndim;
+     Variable tmpl =
+-        jitc_cuda_tex_check(VarType::Float32, ndim, pos, n_extra, extra);
++        jitc_cuda_tex_check(VarType::Float32, ndim, pos, active, n_extra, extra);
+
+     const Variable *active_v = jitc_var(active);
+     bool masked = !(active_v->is_literal() && active_v->literal == 1);
+@@ -724,7 +728,7 @@
+                    "before sampling it.");
+     size_t ndim = tex.ndim;
+     VarType out_type = VarType::Float32;
+-    Variable v = jitc_cuda_tex_check(out_type, ndim, pos);
++    Variable v = jitc_cuda_tex_check(out_type, ndim, pos, active);
+
+     for (size_t ti = 0; ti < tex.n_textures; ++ti) {
+         for (size_t ch = 0; ch < tex.channels(ti); ++ch) {
+--- a/tests/test_texture.py
++++ b/tests/test_texture.py
+@@ -8,6 +8,33 @@
+ def _skip_metal_f64(t, texture_type):
+     if dr.backend_v(t) == dr.JitBackend.Metal and 'f64' in texture_type:
+         pytest.skip("Metal does not support float64")
++
++@pytest.test_arrays("is_jit, float32, shape=(*)")
++def test_masked_texture_scalar_position(t):
++    """A mask is an input to texture operations, even for constant coordinates."""
++    if dr.backend_v(t) != dr.JitBackend.CUDA:
++        pytest.skip("CUDA texture hardware")
++    m = sys.modules[t.__module__]
++    active = m.Bool([True, False, True, True, False, True, False])
++    p = m.Array2f(0.375, 0.625)
++    tex = m.Texture2f([4, 4], 3)
++    tex.set_value(dr.arange(t, 48) / 48.)
++    mip = m.Texture2f([4, 4], 3, mip_filter=dr.MipFilter.Linear, max_aniso=4)
++    mip.set_value(dr.arange(t, 48) / 48.)
++    ops = [lambda a: tex.eval(p, a), lambda a: mip.eval_lod(p, 1., a),
++           lambda a: mip.eval_filtered(p, m.Array2f(.5, 0.), m.Array2f(0., .25), a)]
++    for op in ops:
++        x = op(active)
++        assert all(dr.width(v) == 7 for v in x)
++        assert dr.allclose(x, dr.select(active, op(True), 0))
++
++    for row, ref in zip(tex.eval_fetch(p, active), tex.eval_fetch(p)):
++        assert all(dr.width(v) == 7 for v in row)
++        assert dr.allclose(row, dr.select(active, ref, 0))
++
++    with pytest.raises(RuntimeError, match="incompatible size"):
++        tex.eval(m.Array2f(t([.1, .2]), .3), active)
++
+
+ @pytest.mark.parametrize("wrap_mode", wrap_modes)
+ @pytest.mark.parametrize("force_optix", [True, False])
