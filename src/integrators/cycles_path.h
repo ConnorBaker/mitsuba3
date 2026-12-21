@@ -46,6 +46,16 @@ template <typename Float> struct CyclesPathControls {
         volume = volumetric ? read_limit("volume_max_depth") : -1;
     }
 
+    // Cycles 5.3 uses a finite 1e6 factor on singular microfacet events.
+    // Keep this approximation local to Filter Glossy. A Mitsuba delta
+    // sample carries probability mass for transport, not a solid-angle PDF.
+    // Null crossings are excluded by the caller and never affect history.
+    Float history_pdf(const Float &pdf, const Mask &singular) const {
+        if (filter_glossy == 0.f)
+            return pdf;
+        return dr::select(singular, 1.e6f * pdf, pdf);
+    }
+
     struct State {
         UInt32 panes = 0u, diffuse = 0u, glossy = 0u, transmission = 0u, volume = 0u;
         Mask stop_next = false, stop_scattering = false;

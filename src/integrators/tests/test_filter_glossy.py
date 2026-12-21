@@ -312,3 +312,55 @@ def test07_negative_is_refused(variant):
     mi.set_variant(variant)
     with pytest.raises(RuntimeError, match="non-negative"):
         _glossy_scene(blur_glossy=-1.0)
+
+
+@pytest.mark.parametrize("variant", ["cuda_ad_rgb", "cuda_ad_spectral_1"])
+@pytest.mark.parametrize("kind", ["path", "volpath"])
+def test08_sharp_glass_preserves_the_next_interface(variant, kind):
+    """A specular slab stays sharp even at blur > 1 and across a null sheet."""
+    mi.set_variant(variant)
+    tf = mi.ScalarTransform4f
+    ior = 1.45
+
+    def glass():
+        return dict(type="blender_glass", roughness=0., ior=ior,
+                    distribution="beckmann", color=1.)
+
+    scene = mi.load_dict({
+        "type": "scene",
+        "front": dict(type="rectangle", to_world=tf.translate([0., 0., 2.]),
+                      bsdf=glass()),
+        "sheet": dict(type="rectangle", to_world=tf.translate([0., 0., 1.5]),
+                      bsdf=dict(type="null")),
+        "back": dict(type="rectangle", bsdf=glass(),
+                     to_world=tf.translate([0., 0., 1.]) @ tf.rotate([1., 0., 0.], 180.)),
+        "target": dict(type="rectangle", to_world=tf.scale([.05, .05, 1.]),
+                       emitter=dict(type="area", radiance=1.)),
+    })
+    n = 1024
+    ray = mi.Ray3f()
+    ray.o = mi.Point3f(dr.linspace(mi.Float, -.02, .02, n), 0., 3.)
+    ray.d = mi.Vector3f(0., 0., -1.)
+    if mi.is_spectral:
+        ray.wavelengths = mi.Spectrum(550.)
+
+    # The visibility filter needs a high density, but the BSDF sample and
+    # the transport estimator must still carry discrete Fresnel probability.
+    si = scene.ray_intersect(ray)
+    bs, _ = si.bsdf().sample(mi.BSDFContext(), si, mi.Float(.5), mi.Point2f(.5))
+    assert dr.all(mi.has_flag(bs.sampled_type, mi.BSDFFlags.DeltaTransmission))
+    mass = 1. - ((ior - 1.) / (ior + 1.)) ** 2
+    assert dr.all(dr.abs(bs.pdf - mass) < 1.e-6)
+
+    def trace(blur):
+        integrator = mi.load_dict(dict(type=kind, max_depth=9, rr_depth=12,
+                                       blur_glossy=blur))
+        sampler = mi.load_dict(dict(type="independent", sample_count=1))
+        sampler.set_samples_per_wavefront(1)
+        sampler.seed(16384, n)
+        value, _ = integrator.sample(scene, sampler, ray)
+        return np.asarray(value).copy()
+
+    reference = trace(0.)
+    assert np.isfinite(reference).all() and (reference > 0.).mean() > .8
+    np.testing.assert_array_equal(trace(1.2), reference)
