@@ -73,13 +73,19 @@ SceneIR SceneIRBuilder<Float, Spectrum>::build(Scene<Float, Spectrum> *scene) {
     std::vector<ShapeIR> top_noninst, inst_shapes;
     top_noninst.reserve(shapes.size());
     inst_shapes.reserve(shapes.size());
-    bool optix_shadow = dr::is_cuda_v<Float> && scene->has_shadow_only_visibility();
+    bool optix_shadow = dr::is_cuda_v<Float> && scene->has_optix_shadow_mask();
 
     // JIT variants intersect custom shapes through their recorded routines
     auto describe = [&](const Shape<Float, Spectrum> *shape, ShapeIR &g) {
         shape->describe(g);
         bool has_null = shape->has_null();
         g.visibility_mask = accel_mask(shape->visibility(), has_null);
+        // Keep the original coarse mask for singular continuation rays.
+        // A primary *camera* query uses the otherwise empty Hidden bits.
+        if (scene->has_optix_camera_mask() && g.kind != ShapeIR::Kind::Instance &&
+            (g.visibility_mask & +RayMask::Primary) &&
+            (shape->visibility_mask() & +RayMask::Camera))
+            g.visibility_mask |= accel_mask(ShapeVisibility::Hidden, has_null);
         if (optix_shadow && (shape->visibility_mask() & +RayMask::Shadow)) {
             // An instance owner contributes only its event switch. Its
             // child supplies the coarse and null/opaque classes.
