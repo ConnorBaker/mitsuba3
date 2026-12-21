@@ -797,6 +797,11 @@ Scene<Float, Spectrum>::ray_intersect_preliminary(const Ray3f &ray,
                                                  reorder_hint, reorder_hint_bits,
                                                  active, coarse);
 
+    // Hardware camera bits are private to the surface integrator. In
+    // this mode no geometry has Hidden visibility, even on mixed queries.
+    if (m_optix_camera_mask)
+        coarse &= +RayMask::Primary | +RayMask::Secondary;
+
     // An explicit All query bypasses all per-event exclusions.
     event = dr::select(event == 0x3f00u, UInt32(0u), event);
     struct State {
@@ -887,16 +892,25 @@ Scene<Float, Spectrum>::ray_intersect_preliminary_surface_path(
     if (has_shadow_only_visibility())
         return m_accel.ray_intersect_preliminary(
             this, ray, coherent, reorder, 0u, 0u, active, ray_mask & 0x3fu);
+    if (m_optix_camera_mask) {
+        // The surface path carries Camera through null crossings only.
+        // Ordinary and singular scatters continue with their coarse mask.
+        UInt32 coarse = ray_mask & (+RayMask::Primary | +RayMask::Secondary);
+        UInt32 camera = (coarse & +RayMask::Primary) << 2;
+        UInt32 mask = dr::select((ray_mask & +RayMask::Camera) != 0u, camera, coarse);
+        return m_accel.ray_intersect_preliminary(
+            this, ray, coherent, reorder, 0u, 0u, active, mask);
+    }
     return ray_intersect_preliminary(ray, coherent, ray_mask, active, reorder);
 }
 
 // The two spare OptiX bits represent a complete secondary shadow request.
 // Keep the visibility walk for partial, dynamic and mixed event masks.
 template <typename UInt32>
-static bool use_optix_shadow_mask(bool shadow_only, const UInt32 &ray_mask) {
+static bool use_optix_shadow_mask(bool enabled, const UInt32 &ray_mask) {
     if constexpr (dr::is_cuda_v<UInt32>) {
         constexpr uint32_t secondary_shadow = +RayMask::Secondary | +RayMask::Shadow;
-        return shadow_only && ray_mask.state() == VarState::Literal &&
+        return enabled && ray_mask.state() == VarState::Literal &&
                dr::width(ray_mask) == 1 && ray_mask[0] == secondary_shadow;
     }
     return false;
@@ -910,7 +924,7 @@ Scene<Float, Spectrum>::ray_test(const Ray3f &ray, Mask coherent,
 
     // Boolean occlusion (e.g. Blender AO) includes shadow-visible null
     // surfaces. Only the transmittance query below walks through them.
-    if (use_optix_shadow_mask(has_shadow_only_visibility(), ray_mask))
+    if (use_optix_shadow_mask(has_optix_shadow_mask(), ray_mask))
         return m_accel.ray_test(this, ray, coherent, active, UInt32(OptixShadowMask),
                                 /* skip_null = */ false).occluded;
 
@@ -973,7 +987,7 @@ MI_VARIANT Spectrum Scene<Float, Spectrum>::ray_test_tr_limited(
     Mask active, int max_null) const {
     MI_MASKED_FUNCTION(ProfilerPhase::RayTest, active);
 
-    bool optix_shadow = use_optix_shadow_mask(has_shadow_only_visibility(), ray_mask);
+    bool optix_shadow = use_optix_shadow_mask(has_optix_shadow_mask(), ray_mask);
     if (m_ray_visibility_exclusions != 0 && !optix_shadow) {
         // Keep the event tags on BOTH queries. Otherwise a hidden opaque
         // blocker or a hidden null pane still attenuates direct lighting.
@@ -1565,11 +1579,27 @@ MI_VARIANT void Scene<Float, Spectrum>::static_accel_shutdown() {
 
 MI_VARIANT void Scene<Float, Spectrum>::update_ray_visibility_exclusions() {
     m_ray_visibility_exclusions = 0;
-    for (auto &shape : m_shapes)
+    bool incompatible = false;
+    auto visit = [&](const auto &shape) {
         m_ray_visibility_exclusions |= +RayMask::All & ~shape->visibility_mask();
+        // All shapes participating in a local-ray group must have one
+        // native mask. Camera or shadow omissions could split the group.
+        incompatible |= shape->visibility() == ShapeVisibility::Hidden ||
+                        !shape->local_ray_group().empty();
+    };
+    for (auto &shape : m_shapes)
+        visit(shape);
     for (auto &group : m_shapegroups)
         for (auto &child : group->shapes())
-            m_ray_visibility_exclusions |= +RayMask::All & ~child->visibility_mask();
+            visit(child);
+
+    // Each child supplies its own primary visibility. If an instance
+    // excludes Camera, a shared child mask alone cannot implement it.
+    m_optix_camera_mask = dr::is_cuda_v<Float> && !incompatible &&
+        (m_ray_visibility_exclusions & ~(+RayMask::Shadow)) == +RayMask::Camera;
+    if (m_optix_camera_mask)
+        for (const Shape *instance : m_instances)
+            m_optix_camera_mask &= (instance->visibility_mask() & +RayMask::Camera) != 0u;
 }
 
 MI_VARIANT void Scene<Float, Spectrum>::clear_shapes_dirty() {

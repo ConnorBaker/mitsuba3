@@ -754,6 +754,15 @@ public:
     /// Does the scene contain shapes of the `RayMask.Null` classes?
     bool has_null_shapes() const { return m_has_null_shapes; }
 
+    /// Does OptiX have separate masks for primary rays carrying Camera?
+    bool has_optix_camera_mask() const { return m_optix_camera_mask; }
+
+    /// Can OptiX handle a complete secondary shadow request in hardware?
+    bool has_optix_shadow_mask() const {
+        return has_shadow_only_visibility() ||
+               (m_optix_camera_mask && (m_ray_visibility_exclusions & +RayMask::Shadow));
+    }
+
     /// At least one shape excludes Shadow, and no other event is excluded.
     bool has_shadow_only_visibility() const {
         return m_ray_visibility_exclusions == +RayMask::Shadow;
@@ -897,6 +906,8 @@ protected:
     bool m_compact_accel_auto;
     /// Does the scene contain shapes with 'null' BSDFs?
     bool m_has_null_shapes = false;
+    /// Reuse the two Hidden bits only if the scene has no Hidden geometry.
+    bool m_optix_camera_mask = false;
 
     // Union of event bits disabled on any shape or instance.
     uint32_t m_ray_visibility_exclusions = 0;

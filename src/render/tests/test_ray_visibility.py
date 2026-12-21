@@ -252,3 +252,88 @@ def test09_camera_exclusion_keeps_a_nearby_optix_hit(variant_cuda_ad_rgb):
         assert bool(dr.all(filtered.p == expected.p))
 
     assert not bool(dr.any(find(scene, 1. + gap / 2.).is_valid()))
+
+
+@pytest.mark.parametrize('shadow', [False, True])
+def test10_camera_visibility_after_specular_events(variant_cuda_ad_rgb, shadow):
+    """Null keeps Camera. Index-matched transmission and reflection consume it."""
+    def pane(x, z, **props):
+        return dict(type='rectangle', flip_normals=z > 0,
+                    to_world=mi.ScalarTransform4f().translate([x, 0, z]), **props)
+
+    scene = dict(type='scene', integrator=dict(type='path', max_depth=3, rr_depth=5))
+    for i in range(6):
+        # Direct, null, matching IOR, perfect mirror, visible control, and
+        # matching IOR with a coarse secondary-only emitter.
+        x = 4 * i
+        if i in (1, 2, 3, 5):
+            bsdf = dict(type='dielectric', int_ior=1., ext_ior=1.)
+            if i == 1:
+                bsdf = dict(type='null')
+            elif i == 3:
+                bsdf = dict(type='conductor')
+            scene[f'pane{i}'] = pane(x, 1, bsdf=bsdf)
+        scene[f'light{i}'] = pane(
+            x, -1 if i == 3 else 2, visible_camera=i == 4, visible_shadow=shadow,
+            visibility='secondary' if i == 5 else 'all', bsdf=dict(type='null'),
+            emitter=dict(type='area', radiance=dict(type='uniform', value=1.)))
+
+    s = mi.load_dict(scene)
+    x = mi.Float([0, 4, 8, 12, 16, 20])
+    ray = mi.Ray3f(mi.Point3f(x, 0, 0), mi.Vector3f(0, 0, 1))
+    if mi.is_spectral:
+        ray.wavelengths = dr.full(type(ray.wavelengths), 550., 6)
+    sampler = mi.load_dict(dict(type='independent'))
+    sampler.seed(17, 6)
+    signal, _ = s.integrator().sample(s, sampler, ray)
+    dr.assert_allclose(signal, mi.Spectrum(mi.Float([0, 0, 1, 1, 1, 0])), atol=1.e-6)
+
+
+@pytest.mark.parametrize('hidden', [False, True])
+def test11_camera_visibility_preserves_query_bits(variant_cuda_ad_rgb, hidden):
+    """The private traversal hint must never leak into explicit shape queries."""
+    def pane(z, **props):
+        return dict(type='rectangle', to_world=mi.ScalarTransform4f().translate([0, 0, z]),
+                    **props)
+
+    spec = dict(type='scene', near=pane(1, visible_camera=False, visible_shadow=False),
+                glass=pane(2, bsdf={'type': 'null'}, visible_shadow=False), wall=pane(3))
+    if hidden:
+        spec['hidden'] = pane(.5, visibility='hidden')
+    scene = mi.load_dict(spec)
+    r = mi.RayMask
+    camera = int(r.Primary) | int(r.Camera)
+    glossy = int(r.Primary) | int(r.Glossy) | int(r.Transmission)
+    shadow = int(r.Secondary) | int(r.Shadow)
+    # 4 and 32 are the opaque and null hidden-shape bits, respectively.
+    requests = mi.UInt32([camera, glossy, shadow, 4, 32, int(r.All), int(r.Primary)])
+    ray = mi.Ray3f([0, 0, 0], [0, 0, 1])
+    si = scene.ray_intersect(ray, mi.RayFlags.Default, ray_mask=requests)
+    expected = mi.Float([2, 1, 3, .5 if hidden else 0, 0, .5 if hidden else 1, 1])
+    dr.assert_allclose(dr.select(si.is_valid(), si.t, 0.), expected)
+    for stop, target in [(1.5, 1.), (2.5, 1.), (3.5, 0.)]:
+        segment = mi.Ray3f(ray, stop)
+        dr.assert_allclose(scene.ray_test_tr(segment, ray_mask=shadow), target)
+        assert bool(dr.all(scene.ray_test(segment, False, ray_mask=shadow))) == (target == 0.)
+
+
+@pytest.mark.parametrize('owner', [False, True])
+def test12_camera_visibility_on_instances(variant_cuda_ad_rgb, owner):
+    """The leaf or the instance may exclude the camera separately."""
+    near = dict(type='rectangle', visible_camera=owner, flip_normals=True,
+                to_world=mi.ScalarTransform4f().translate([0, 0, 1]),
+                bsdf=dict(type='diffuse', reflectance=0.))
+    obj = dict(type='instance', shapegroup={'type': 'ref', 'id': 'group'},
+               visible_camera=not owner)
+    target = dict(type='rectangle', flip_normals=True,
+                  to_world=mi.ScalarTransform4f().translate([0, 0, 2]),
+                  emitter=dict(type='area', radiance=dict(type='uniform', value=1.)))
+    scene = mi.load_dict(dict(type='scene', group=dict(type='shapegroup', near=near),
+                              obj=obj, target=target, integrator=dict(type='path', max_depth=1)))
+    sampler = mi.load_dict(dict(type='independent'))
+    sampler.seed(27, 1)
+    ray = mi.Ray3f([0, 0, 0], [0, 0, 1])
+    if mi.is_spectral:
+        ray.wavelengths = dr.full(type(ray.wavelengths), 550., 1)
+    signal, _ = scene.integrator().sample(scene, sampler, ray)
+    dr.assert_allclose(signal, 1., atol=1.e-6)
